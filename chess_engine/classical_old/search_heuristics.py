@@ -127,6 +127,39 @@ def update_continuation_history(context, ply_offset, prev_move, prev_piece, curr
     new_val = np.int32(current_val) + clamped_bonus - trunc_div(np.int32(current_val) * abs(clamped_bonus), HISTORY_MAX_CONTINUATION)
     context.continuation_history[ply_offset, prev_piece, prev_to, curr_piece, curr_to] = new_val
 
+@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
+def update_continuation_histories_all(search_context, target_ply, move, piece_type, bonus):
+    """
+    Update all 5 continuation history slots (ply offsets 1, 2, 3, 4, 6 -> indices 0..4)
+    for (move, piece_type) relative to target_ply.
+    """
+    if target_ply >= 1:
+        pm = search_context.move_stack[target_ply - 1]
+        pp = search_context.piece_stack[target_ply - 1]
+        if pm != NO_MOVE and pp != -1:
+            update_continuation_history(search_context, 0, pm, pp, move, piece_type, bonus)
+    if target_ply >= 2:
+        pm = search_context.move_stack[target_ply - 2]
+        pp = search_context.piece_stack[target_ply - 2]
+        if pm != NO_MOVE and pp != -1:
+            update_continuation_history(search_context, 1, pm, pp, move, piece_type, bonus)
+    if target_ply >= 3:
+        pm = search_context.move_stack[target_ply - 3]
+        pp = search_context.piece_stack[target_ply - 3]
+        if pm != NO_MOVE and pp != -1:
+            update_continuation_history(search_context, 2, pm, pp, move, piece_type, bonus)
+    if target_ply >= 4:
+        pm = search_context.move_stack[target_ply - 4]
+        pp = search_context.piece_stack[target_ply - 4]
+        if pm != NO_MOVE and pp != -1:
+            update_continuation_history(search_context, 3, pm, pp, move, piece_type, bonus)
+    if target_ply >= 6:
+        pm = search_context.move_stack[target_ply - 6]
+        pp = search_context.piece_stack[target_ply - 6]
+        if pm != NO_MOVE and pp != -1:
+            update_continuation_history(search_context, 4, pm, pp, move, piece_type, bonus)
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply):
     """
@@ -139,31 +172,7 @@ def update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, p
     update_pawn_history(search_context.pawn_history, pawn_key_idx, tt_aggressor, tt_to, tt_bonus)
 
     # Continuation History
-    if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            update_continuation_history(search_context, 0, prev_move, prev_piece, tt_move, tt_aggressor, tt_bonus)
-    if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            update_continuation_history(search_context, 1, prev_move, prev_piece, tt_move, tt_aggressor, tt_bonus)
-    if ply > 2:
-        prev_move = search_context.move_stack[ply - 3]
-        prev_piece = search_context.piece_stack[ply - 3]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            update_continuation_history(search_context, 2, prev_move, prev_piece, tt_move, tt_aggressor, tt_bonus)
-    if ply > 3:
-        prev_move = search_context.move_stack[ply - 4]
-        prev_piece = search_context.piece_stack[ply - 4]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            update_continuation_history(search_context, 3, prev_move, prev_piece, tt_move, tt_aggressor, tt_bonus)
-    if ply > 5:
-        prev_move = search_context.move_stack[ply - 6]
-        prev_piece = search_context.piece_stack[ply - 6]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            update_continuation_history(search_context, 4, prev_move, prev_piece, tt_move, tt_aggressor, tt_bonus)
+    update_continuation_histories_all(search_context, ply, tt_move, tt_aggressor, tt_bonus)
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def get_quiet_stat_score(

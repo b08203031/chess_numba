@@ -73,6 +73,7 @@ from chess_engine.classical_old.constants import (
     TT_CUTOFF_HALFMOVE_MAX, TT_CONSISTENCY_MIN_DEPTH, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH,
     HISTORY_BONUS_SCALE, HISTORY_BONUS_CAP, HISTORY_MALUS_CAP, HISTORY_NODE_WIDTH_DIV,
     CAPTURE_MALUS_SCALE_NUM, CAPTURE_MALUS_SCALE_DEN, FAIL_LOW_MIN_LEGAL_MOVES,
+    TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC,
     NMP_MIN_DEPTH, NMP_BETA_FLOOR,
     NMP_EVAL_MARGIN_DIV, NMP_EVAL_MARGIN_MAX,
     IIR_MIN_DEPTH, FP_MAX_DEPTH, LMP_MIN_LIMIT, STOP_CHECK_MASK,
@@ -186,7 +187,7 @@ from chess_engine.classical_old.move import move_to_uci
 from chess_engine.classical_old.search_heuristics import (
     trunc_div,
     update_history, update_butterfly_history, update_capture_history,
-    update_continuation_history, update_pawn_history,
+    update_continuation_history, update_continuation_histories_all, update_pawn_history,
     score_captures_lazy, score_captures_with_tt_lazy,
     score_quiets, update_quiet_stats_on_tt_hit, partial_insertion_sort_moves,
     get_quiet_stat_score, get_quiet_stat_components,
@@ -1598,6 +1599,18 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                         _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
                                         _diag_add(search_context, DIAG_HIST_PAWN_UPD)
                                         _diag_add(search_context, DIAG_HIST_CONT_UPD)
+
+                                # Wave 3-6 (S-7a): SF19 search.cpp:886-888 extra continuation penalty for early prior quiet move
+                                if ply > 0:
+                                    tt_prev_m = search_context.move_stack[ply - 1]
+                                    tt_prev_pc = search_context.piece_stack[ply - 1]
+                                    if (tt_prev_m != NO_MOVE and tt_prev_pc != -1
+                                            and search_context.move_count_stack[ply - 1] < TT_CUT_PRIOR_QUIET_MAX_MC
+                                            and not search_context.move_is_capture_stack[ply - 1]
+                                            and get_special_move_flag(tt_prev_m) != SPECIAL_MOVE_FLAG_PROMOTION):
+                                        update_continuation_histories_all(
+                                            search_context, ply - 1, tt_prev_m, tt_prev_pc, -TT_CUT_PRIOR_QUIET_MALUS
+                                        )
 
                             search_context.pv_table[ply, ply] = NO_MOVE
                             _diag_add(search_context, DIAG_TT_CUT)
@@ -3343,33 +3356,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 parent_tt_hit = search_context.tt_hit_stack[ply - 1]
 
                 if parent_move_count == 1 + (1 if parent_tt_hit else 0):
-                    refute_malus = malus
-
-                    if ply > 1:
-                        prev_move_1 = search_context.move_stack[ply - 2]
-                        prev_piece_1 = search_context.piece_stack[ply - 2]
-                        if prev_move_1 != NO_MOVE and prev_piece_1 != -1:
-                            update_continuation_history(search_context, 0, prev_move_1, prev_piece_1, parent_move, parent_aggressor, -refute_malus)
-                    if ply > 2:
-                        prev_move_2 = search_context.move_stack[ply - 3]
-                        prev_piece_2 = search_context.piece_stack[ply - 3]
-                        if prev_move_2 != NO_MOVE and prev_piece_2 != -1:
-                            update_continuation_history(search_context, 1, prev_move_2, prev_piece_2, parent_move, parent_aggressor, -refute_malus)
-                    if ply > 3:
-                        prev_move_3 = search_context.move_stack[ply - 4]
-                        prev_piece_3 = search_context.piece_stack[ply - 4]
-                        if prev_move_3 != NO_MOVE and prev_piece_3 != -1:
-                            update_continuation_history(search_context, 2, prev_move_3, prev_piece_3, parent_move, parent_aggressor, -refute_malus)
-                    if ply > 4:
-                        prev_move_4 = search_context.move_stack[ply - 5]
-                        prev_piece_4 = search_context.piece_stack[ply - 5]
-                        if prev_move_4 != NO_MOVE and prev_piece_4 != -1:
-                            update_continuation_history(search_context, 3, prev_move_4, prev_piece_4, parent_move, parent_aggressor, -refute_malus)
-                    if ply > 6:
-                        prev_move_6 = search_context.move_stack[ply - 7]
-                        prev_piece_6 = search_context.piece_stack[ply - 7]
-                        if prev_move_6 != NO_MOVE and prev_piece_6 != -1:
-                            update_continuation_history(search_context, 4, prev_move_6, prev_piece_6, parent_move, parent_aggressor, -refute_malus)
+                    update_continuation_histories_all(
+                        search_context, ply - 1, parent_move, parent_aggressor, -malus
+                    )
 
         # --- Best Move Capture History Bonus ---
         if best_is_capture and best_moved_piece != -1:
@@ -3406,35 +3395,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             _diag_add(search_context, DIAG_HIST_CONT_UPD)
 
             # Continuation History Update (Bonus)
-            if ply > 0:
-                prev_move_played = search_context.move_stack[ply - 1]
-                prev_piece_played = search_context.piece_stack[ply - 1]
-                if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                    update_continuation_history(search_context, 0, prev_move_played, prev_piece_played, best_move, aggressor_type, bonus)
-
-            if ply > 1:
-                prev_move_played = search_context.move_stack[ply - 2]
-                prev_piece_played = search_context.piece_stack[ply - 2]
-                if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                    update_continuation_history(search_context, 1, prev_move_played, prev_piece_played, best_move, aggressor_type, bonus)
-
-            if ply > 2:
-                prev_move_played = search_context.move_stack[ply - 3]
-                prev_piece_played = search_context.piece_stack[ply - 3]
-                if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                    update_continuation_history(search_context, 2, prev_move_played, prev_piece_played, best_move, aggressor_type, bonus)
-
-            if ply > 3:
-                prev_move_played = search_context.move_stack[ply - 4]
-                prev_piece_played = search_context.piece_stack[ply - 4]
-                if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                    update_continuation_history(search_context, 3, prev_move_played, prev_piece_played, best_move, aggressor_type, bonus)
-
-            if ply > 5:
-                prev_move_played = search_context.move_stack[ply - 6]
-                prev_piece_played = search_context.piece_stack[ply - 6]
-                if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                    update_continuation_history(search_context, 4, prev_move_played, prev_piece_played, best_move, aggressor_type, bonus)
+            update_continuation_histories_all(
+                search_context, ply, best_move, aggressor_type, bonus
+            )
 
             if ply < 5:
                 lph_bonus = trunc_div(bonus * HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN)
@@ -3470,35 +3433,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 _diag_add(search_context, DIAG_HIST_CONT_UPD)
 
                 # Continuation History Update (Malus)
-                if ply > 0:
-                    prev_move_played = search_context.move_stack[ply - 1]
-                    prev_piece_played = search_context.piece_stack[ply - 1]
-                    if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                        update_continuation_history(search_context, 0, prev_move_played, prev_piece_played, bad_move, bad_aggressor, -actual_malus)
-
-                if ply > 1:
-                    prev_move_played = search_context.move_stack[ply - 2]
-                    prev_piece_played = search_context.piece_stack[ply - 2]
-                    if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                        update_continuation_history(search_context, 1, prev_move_played, prev_piece_played, bad_move, bad_aggressor, -actual_malus)
-
-                if ply > 2:
-                    prev_move_played = search_context.move_stack[ply - 3]
-                    prev_piece_played = search_context.piece_stack[ply - 3]
-                    if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                        update_continuation_history(search_context, 2, prev_move_played, prev_piece_played, bad_move, bad_aggressor, -actual_malus)
-
-                if ply > 3:
-                    prev_move_played = search_context.move_stack[ply - 4]
-                    prev_piece_played = search_context.piece_stack[ply - 4]
-                    if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                        update_continuation_history(search_context, 3, prev_move_played, prev_piece_played, bad_move, bad_aggressor, -actual_malus)
-
-                if ply > 5:
-                    prev_move_played = search_context.move_stack[ply - 6]
-                    prev_piece_played = search_context.piece_stack[ply - 6]
-                    if prev_move_played != NO_MOVE and prev_piece_played != -1:
-                        update_continuation_history(search_context, 4, prev_move_played, prev_piece_played, bad_move, bad_aggressor, -actual_malus)
+                update_continuation_histories_all(
+                    search_context, ply, bad_move, bad_aggressor, -actual_malus
+                )
 
                 if ply < 5:
                     lph_malus = trunc_div(actual_malus * HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN)
@@ -3533,36 +3470,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
                 _diag_add(search_context, DIAG_HIST_PAWN_UPD)
                 _diag_add(search_context, DIAG_HIST_CONT_UPD)
-                
-                if ply > 1:
-                    our_prev_move = search_context.move_stack[ply - 2]
-                    our_prev_piece = search_context.piece_stack[ply - 2]
-                    if our_prev_move != NO_MOVE and our_prev_piece != -1:
-                        update_continuation_history(search_context, 0, our_prev_move, our_prev_piece, prev_move, prev_piece, sub_bonus)
-
-                if ply > 2:
-                    opp_prev_move = search_context.move_stack[ply - 3]
-                    opp_prev_piece = search_context.piece_stack[ply - 3]
-                    if opp_prev_move != NO_MOVE and opp_prev_piece != -1:
-                        update_continuation_history(search_context, 1, opp_prev_move, opp_prev_piece, prev_move, prev_piece, sub_bonus)
-
-                if ply > 3:
-                    our_prev_move_2 = search_context.move_stack[ply - 4]
-                    our_prev_piece_2 = search_context.piece_stack[ply - 4]
-                    if our_prev_move_2 != NO_MOVE and our_prev_piece_2 != -1:
-                        update_continuation_history(search_context, 2, our_prev_move_2, our_prev_piece_2, prev_move, prev_piece, sub_bonus)
-
-                if ply > 4:
-                    opp_prev_move_2 = search_context.move_stack[ply - 5]
-                    opp_prev_piece_2 = search_context.piece_stack[ply - 5]
-                    if opp_prev_move_2 != NO_MOVE and opp_prev_piece_2 != -1:
-                        update_continuation_history(search_context, 3, opp_prev_move_2, opp_prev_piece_2, prev_move, prev_piece, sub_bonus)
- 
-                if ply > 6:
-                    opp_prev_move_3 = search_context.move_stack[ply - 7]
-                    opp_prev_piece_3 = search_context.piece_stack[ply - 7]
-                    if opp_prev_move_3 != NO_MOVE and opp_prev_piece_3 != -1:
-                        update_continuation_history(search_context, 4, opp_prev_move_3, opp_prev_piece_3, prev_move, prev_piece, sub_bonus)
+                update_continuation_histories_all(search_context, ply - 1, prev_move, prev_piece, sub_bonus)
 
     # --- Update Correction History ---
     if (not is_exclusion_search and depth >= CORRECTION_HISTORY_UPDATE_DEPTH
