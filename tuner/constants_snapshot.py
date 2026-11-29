@@ -1044,6 +1044,9 @@ HISTORY_NODE_WIDTH_DIV = 256     # non-PV: bonus += bonus * (q+c) // div
 CAPTURE_MALUS_SCALE_NUM = 1126
 CAPTURE_MALUS_SCALE_DEN = 1024
 FAIL_LOW_MIN_LEGAL_MOVES = 4     # gate fail-low feedback (1a); reduce noise
+# Wave 3-6 (S-7a): SF19 search.cpp:886-888 TT fail-high prior early quiet continuation malus
+TT_CUT_PRIOR_QUIET_MALUS = 1100  # SF19 -2210 scaled to unweighted 5-slot HCE cont ceiling
+TT_CUT_PRIOR_QUIET_MAX_MC = 5    # apply when parent move_count < 5 (early quiet candidate)
 
 # --- Quiet move ordering (score_quiets additive bonuses; killer 2 uses midpoint of killer 1 & counter) ---
 QUIET_ORDER_KILLER_1 = 400000

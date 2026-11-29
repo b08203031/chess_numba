@@ -14,6 +14,9 @@ Currently covers:
 - Wave 3-5 (S-2): SF19 capture/promotion ordering scale (K*MG[victim]+cap_hist),
   quiet underpromotions moved from captures_buffer to quiets_buffer, and
   history-guided STAGE_GOOD_CAPTURES SEE threshold (-score // CAPTURE_GOOD_SEE_DIV).
+- Wave 3-6 (S-7a): SF19 TT-cutoff prior early quiet continuation penalty
+  (update_continuation_histories_all helper + TT_CUT_PRIOR_QUIET_MALUS=1100
+  when parent move_count < TT_CUT_PRIOR_QUIET_MAX_MC=5).
 """
 import random
 import unittest
@@ -49,6 +52,8 @@ from chess_engine.classical.constants import (
     STAGE_BAD_CAPTURES,
     STAGE_GEN_CAPTURES,
     STAGE_GOOD_CAPTURES,
+    TT_CUT_PRIOR_QUIET_MALUS,
+    TT_CUT_PRIOR_QUIET_MAX_MC,
     TUNE_DELTA_MARGIN,
     VALUE_KNOWN_WIN,
 )
@@ -71,8 +76,12 @@ from chess_engine.classical.move_generator import (
     generate_pseudo_legal_quiets_buffer,
 )
 from chess_engine.classical.search import (
+    _b_false,
+    _b_true,
     _i32,
     _is_qs_stalemate_jit,
+    _search,
+    _u16,
     _update_aspiration_average_score,
     collect_hist_diag_dict,
     get_next_move,
@@ -84,6 +93,8 @@ from chess_engine.classical.search_heuristics import (
     _is_repetition_jit,
     score_captures_lazy,
     score_captures_with_tt_lazy,
+    update_continuation_histories_all,
+    update_continuation_history,
 )
 from chess_engine.classical.transposition_table import (
     TT_FLAG_ALPHA,
@@ -270,7 +281,7 @@ class TestWave3S5QSearchRefinement(unittest.TestCase):
         tt, ctx = _make_context(tt_mb=2)
         fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1"
         pb, ob, gs = parse_fen(fen)
-        tt_key = get_tt_key(gs[4], int(gs[3]))
+        tt_key = np.uint64(get_tt_key(gs[4], int(gs[3])))
 
         # Compute unrefined stand_pat first
         clear_transposition_table(tt)
@@ -722,6 +733,149 @@ class TestWave3S2CaptureOrderingAndUnderpromotions(unittest.TestCase):
             mv, _sc, ns, _qs, _th, d = iterative_deepening_search(
                 pb, ob, gs, 6, {"optimum_time": 0, "maximum_time": 0},
                 ctx, verbose=False, num_threads=1,
+            )
+            self.assertEqual(int(d), 6)
+            self.assertGreater(int(ns), 0)
+            self.assertIn(int(mv), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+
+
+class TestWave3S7HistoryFeedback(unittest.TestCase):
+    def test_s7_source_contracts_and_no_temporary_sweep_hooks(self):
+        search_src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
+        heur_src = (ROOT / "chess_engine" / "classical" / "search_heuristics.py").read_text(encoding="utf-8")
+
+        self.assertEqual(TT_CUT_PRIOR_QUIET_MALUS, 1100)
+        self.assertEqual(TT_CUT_PRIOR_QUIET_MAX_MC, 5)
+        self.assertNotIn("len(search_context.tune) >= 53", search_src)
+        self.assertNotIn("len(search_context.tune) >= 53", heur_src)
+        self.assertIn("TT_CUT_PRIOR_QUIET_MALUS", search_src)
+        self.assertIn("TT_CUT_PRIOR_QUIET_MAX_MC", search_src)
+        self.assertGreaterEqual(search_src.count("update_continuation_histories_all("), 5)
+        self.assertIn("update_continuation_histories_all(", heur_src)
+
+    def test_update_continuation_histories_all_matches_manual_offsets_and_null_guard(self):
+        _, ctx = _make_context(tt_mb=1)
+        _, ctx_ref = _make_context(tt_mb=1)
+        reset_search_context(ctx)
+        reset_search_context(ctx_ref)
+
+        # Build move/piece history at plies 0..5, then test target_ply=6 (offsets 1,2,3,4,6 exist)
+        sample_moves = [
+            (encode_move(12, 28, 0, int(SPECIAL_MOVE_FLAG_NORMAL)), 0),   # ply 0 -> dist 6
+            (encode_move(52, 36, 0, int(SPECIAL_MOVE_FLAG_NORMAL)), 6),   # ply 1 -> ignored (dist 5)
+            (encode_move(6, 21, 0, int(SPECIAL_MOVE_FLAG_NORMAL)), 1),    # ply 2 -> dist 4
+            (encode_move(57, 42, 0, int(SPECIAL_MOVE_FLAG_NORMAL)), 7),   # ply 3 -> dist 3
+            (encode_move(5, 26, 0, int(SPECIAL_MOVE_FLAG_NORMAL)), 2),    # ply 4 -> dist 2
+            (encode_move(62, 45, 0, int(SPECIAL_MOVE_FLAG_NORMAL)), 7),   # ply 5 -> dist 1
+        ]
+        for idx, (mv, pc) in enumerate(sample_moves):
+            for c in (ctx, ctx_ref):
+                c.move_stack[idx] = np.uint16(mv)
+                c.piece_stack[idx] = np.int8(pc)
+
+        target_move = encode_move(11, 27, 0, int(SPECIAL_MOVE_FLAG_NORMAL))
+        update_continuation_histories_all(ctx, 6, target_move, 0, -1100)
+        for slot, dist in ((0, 1), (1, 2), (2, 3), (3, 4), (4, 6)):
+            pm, pp = sample_moves[6 - dist]
+            update_continuation_history(ctx_ref, slot, pm, pp, target_move, 0, -1100)
+
+        np.testing.assert_array_equal(ctx.continuation_history, ctx_ref.continuation_history)
+        self.assertLess(int(ctx.continuation_history[0, 7, 45, 0, 27]), 0)
+        self.assertLess(int(ctx.continuation_history[4, 0, 28, 0, 27]), 0)
+
+        # Null move (NO_MOVE / -1) in a slot skips only that slot cleanly
+        reset_search_context(ctx)
+        for idx, (mv, pc) in enumerate(sample_moves):
+            ctx.move_stack[idx] = np.uint16(mv)
+            ctx.piece_stack[idx] = np.int8(pc)
+        ctx.move_stack[3] = np.uint16(NO_MOVE)  # dist 3 -> slot 2 skipped
+        ctx.piece_stack[3] = np.int8(-1)
+        update_continuation_histories_all(ctx, 6, target_move, 0, 500)
+        self.assertEqual(int(ctx.continuation_history[2, 7, 42, 0, 27]), 0)
+        self.assertGreater(int(ctx.continuation_history[0, 7, 45, 0, 27]), 0)
+
+    def test_tt_cutoff_penalizes_early_quiet_prior_move_only(self):
+        tt, ctx = _make_context(tt_mb=2)
+        pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        m_d2d4 = encode_move(11, 27, 0, int(SPECIAL_MOVE_FLAG_NORMAL))
+        m_d7d5 = encode_move(51, 35, 0, int(SPECIAL_MOVE_FLAG_NORMAL))
+        m_e2e4 = encode_move(12, 28, 0, int(SPECIAL_MOVE_FLAG_NORMAL))
+
+        make_move(pb, ob, gs, m_d2d4)
+        k0 = np.uint64(gs[4])
+        make_move(pb, ob, gs, m_d7d5)
+        k2 = np.uint64(gs[4])
+        tt_key = np.uint64(get_tt_key(gs[4], int(gs[3])))
+
+        # Case 1: early quiet prior move (move_count=2 < 5, non-capture) gets -TT_CUT_PRIOR_QUIET_MALUS
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        store_tt(tt, tt_key, 8, 250, 50, int(TT_FLAG_BETA), int(m_e2e4), 0, False)
+        ctx.ply_path_stack[0] = np.uint64(k0)
+        ctx.ply_path_stack[1] = np.uint64(k0)
+        ctx.ply_path_stack[2] = k2
+        ctx.move_stack[0] = np.uint16(m_d2d4)
+        ctx.piece_stack[0] = np.int8(PAWN)
+        ctx.move_stack[1] = np.uint16(m_d7d5)
+        ctx.piece_stack[1] = np.int8(6 + PAWN)
+        ctx.move_count_stack[1] = np.int32(2)
+        ctx.move_is_capture_stack[1] = False
+
+        res = _search(
+            pb, ob, gs, _i32(4), _i32(99), _i32(100),
+            ctx, _i32(2), _u16(NO_MOVE), _b_false(), _b_true(),
+        )
+        self.assertEqual(int(res[0]), 250)
+        self.assertEqual(int(ctx.continuation_history[0, PAWN, 27, 6 + PAWN, 35]), -TT_CUT_PRIOR_QUIET_MALUS)
+
+        # Case 2: late prior move (move_count >= 5) must NOT receive extra TT cutoff malus
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        store_tt(tt, tt_key, 8, 250, 50, int(TT_FLAG_BETA), int(m_e2e4), 0, False)
+        ctx.ply_path_stack[0] = np.uint64(k0)
+        ctx.ply_path_stack[1] = np.uint64(k0)
+        ctx.ply_path_stack[2] = k2
+        ctx.move_stack[0] = np.uint16(m_d2d4)
+        ctx.piece_stack[0] = np.int8(PAWN)
+        ctx.move_stack[1] = np.uint16(m_d7d5)
+        ctx.piece_stack[1] = np.int8(6 + PAWN)
+        ctx.move_count_stack[1] = np.int32(TT_CUT_PRIOR_QUIET_MAX_MC)
+        ctx.move_is_capture_stack[1] = False
+        _search(
+            pb, ob, gs, _i32(4), _i32(99), _i32(100),
+            ctx, _i32(2), _u16(NO_MOVE), _b_false(), _b_true(),
+        )
+        self.assertEqual(int(ctx.continuation_history[0, PAWN, 27, 6 + PAWN, 35]), 0)
+
+        # Case 3: prior capture move must NOT receive quiet TT cutoff malus
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        store_tt(tt, tt_key, 8, 250, 50, int(TT_FLAG_BETA), int(m_e2e4), 0, False)
+        ctx.ply_path_stack[0] = np.uint64(k0)
+        ctx.ply_path_stack[1] = np.uint64(k0)
+        ctx.ply_path_stack[2] = k2
+        ctx.move_stack[0] = np.uint16(m_d2d4)
+        ctx.piece_stack[0] = np.int8(PAWN)
+        ctx.move_stack[1] = np.uint16(m_d7d5)
+        ctx.piece_stack[1] = np.int8(6 + PAWN)
+        ctx.move_count_stack[1] = np.int32(1)
+        ctx.move_is_capture_stack[1] = True
+        _search(
+            pb, ob, gs, _i32(4), _i32(99), _i32(100),
+            ctx, _i32(2), _u16(NO_MOVE), _b_false(), _b_true(),
+        )
+        self.assertEqual(int(ctx.continuation_history[0, PAWN, 27, 6 + PAWN, 35]), 0)
+
+    def test_s7_search_smoke_1t_and_2t(self):
+        tt, ctx = _make_context(tt_mb=4)
+        pb, ob, gs = parse_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
+        for n_thr in (1, 2):
+            clear_transposition_table(tt)
+            reset_search_context(ctx)
+            pb2, ob2, gs2 = pb.copy(), ob.copy(), gs.copy()
+            mv, _sc, ns, _qs, _th, d = iterative_deepening_search(
+                pb2, ob2, gs2, 6, {"optimum_time": 0, "maximum_time": 0},
+                ctx, verbose=False, num_threads=n_thr,
             )
             self.assertEqual(int(d), 6)
             self.assertGreater(int(ns), 0)

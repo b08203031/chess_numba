@@ -30,6 +30,8 @@
 | **Wave 3-3 (`S-3`)** | 2026-11-28 | Cuckoo `upcoming_repetition` 早期重複和棋偵測（80 KiB 表＋`_has_upcoming_repetition_jit`＋`_search` `alpha < 0` 入口） | 20 FENs D15 `+15.34%`、24×8 暖序列 `+7.36%`；120 FENs 多核 D15 `-7.30%`（`gm=0.9237`）；Oracle `8,350/8,350` `0 FP/0 FN` | **Colab `300k nodes` 終局 2,216 局（1,108 對）：`New 1106.0 - 1110.0 Old`（`398W 1416D 402L`, `49.91%`, `Elo=-0.63 ± 8.47`, CI `[-9.10, +7.85]`, `SPRT[0,+10]=-3.01 H0`, `[-3,+3]=-0.20`, `[-5,0]=+0.50`, `mean_d +0.06 p=2.42e-5`）；統計持平並續留作 `S-5` 基準** | ✅ **無退化持平 & 續留基準** |
 | **Wave 3-4 (`S-5`)** | 2026-11-28 | QSearch 戰術剪枝與精化（Non-PV TT 守衛、TT 界限精化 `best_eval`、`moveCount > 2`＋`prev_sq`/將軍/升變豁免、SEE-vs-Alpha delta、非吃子逃將略過、吃子後逼和檢查；嚴守 E82 無 Correction History） | 對 `S-10`：120 FENs D15 `-21.73%`, 24×8 `-9.03%`, 300k 深度 `+0.30 ply`；**對 `S-3`（`S-3 + S-5` vs `S-3`）：120 FENs D15 `37.67M → 36.04M`（`-4.33%`, `gm=0.9622`, `68W/52L`, Open `-5.88%`）、24×8 D12 暖序列 `24.29M → 19.84M`（`-18.34%`, `gm=0.8255`）、300k 平均深度 `16.55 → 16.75`（`+0.20 ply`）** | **135 / 135** 測試全過（`13.077s`）；`warm_import = 7.21s` / 各 `1` 過載 / `0` `.numba.unresolved$`；**Colab `300k nodes` 972 局（486 對）`New 513.0 - 459.0 Old`（`222W 582D 168L`, `52.78%`, `Elo=+19.32 ± 13.63`, CI `[+5.72, +32.99]`, `SPRT[0,+10]=+2.98` H1 Accepted, `mean_d +0.36 p=4.75e-66`, `NPS +2.2%`）；已同步 `classical_old/`** | ✅ **SPRT H1 通過 & 已同步基準** |
 | **Wave 3-5 (`S-2`)** | 2026-11-29 | SF19 吃子／升變排序尺度（`14 * MG[victim] + cap_hist`）、安靜欠升變拆出吃子生成／QS、歷史導引 `STAGE_GOOD_CAPTURES` SEE 門檻（`-score // 50`） | **120 FENs 多核 D15 `36.04M → 32.29M`（`-10.39%`, `gm=0.8870`, `74W/46L`）**；**24×8 D12 暖序列 `19.84M → 17.88M`（`-9.84%`, `gm=0.8994`）**；300k 平均深度 `16.75 → 16.80`（`+0.05 ply`） | **140 / 140** 測試全過（`8.574s`）；`warm_import = 6.56s` / 各 `1` 過載 / `0` `.numba.unresolved$`；**Colab `300k nodes` 4,056 局（2,028 對）`New 2077.5 - 1978.5 Old`（`785W 2585D 686L`, `51.22%`, `Elo=+8.48 ± 6.44`, CI `[+2.31, +14.66]`, `SPRT[0,+10]=+3.01` H1 Accepted, `mean_d +0.04 p=6.34e-4`, `NPS +1.5% p=1.70e-31`）；已同步 `classical_old/`** | ✅ **SPRT H1 通過 & 已同步基準** |
+| **Wave 3-6a (`S-8` 評估)** | 2026-11-29 | 20 組 12 核消融驗證 SF19 `S-8`（LMR 負延伸、`smaller`/`SE`、`MC` 深度校正、`shuffling` 等）；所有非恆等組皆在 `24×8 D12` 暖序列膨脹（`+3.94%..+133.51%`），不合入搜尋 | —（已完整還原暫時 hook，基準無改動） | 20 組消融（120-FEN D14 + 24×8 D12）顯示於目前 HCE 引擎全面回歸，暫緩並轉入 `S-7` | ⏸️ **暫緩（未改實作）** |
+| **Wave 3-6 (`S-7`)** | 2026-11-29 | 18 組消融 + 5 點掃描後採單贏項 **`S-7a`**：TT fail-high 對早期安靜前步（`mc < 5`）追加 5 槽連續歷史懲罰 `TT_CUT_PRIOR_QUIET_MALUS = 1100`；抽出共用 `update_continuation_histories_all`（捨棄 `S-7b..e` 膨脹項） | **120 FENs 多核 D15 `32.29M → 30.49M`（`-5.59%`, `gm=0.9818`, `61W/58L/1T`）**；**24×8 D12 暖序列 `17.88M → 17.40M`（`-2.70%`, `gm=0.9722`）**；300k 平均深度 `16.80 → 16.75`（`-0.05 ply`） | **146 / 146** 測試全過（13 套件 `14.604s`）；`warm_import = 5.93s` / `warmup_search_jit = 0.19s` / 各 `1` 過載 / `0` `.numba.unresolved$`；**待 Colab `S-3+S-5+S-2+S-7 vs S-3+S-5+S-2` SPRT** | ⏳ **待 Colab SPRT** |
 
 ---
 
@@ -888,4 +890,41 @@
   * **Pentanomial `[0, 0.5, 1, 1.5, 2]`**：**`[48, 414, 1028, 467, 71]`**（`WW:71 | WD:276 | WL:117 | DW:191 | DD:852 | DL:249 | LW:59 | LD:165 | LL:48`；**`Elo = +8.48 ± 6.44`**，95% CI **`[+2.31, +14.66]`** 下界 `> 0`）。
   * **多區間 SPRT（Penta 常態）**：**`[0, +10] = +3.01`（H1 ✅ `@2028對/4056局`**，多項式全配對檢定 `+3.51`）、**`[0, +5] = +3.01`（H1 ✅）**、**`[-3, +3] = +5.13`（H1 ✅）**、**`[-5, 0] = +5.53`（H1 ✅）**、**`[-3, +1] = +3.82`（H1 ✅）**、**`[-2, +2] = +3.42`（H1 ✅）**、`[0, +3] = +2.11`。
   * **搜尋遙測（`New` 202,249 步 vs `Old` 202,358 步）**：平均深度 **`16.78` vs `16.74`（`+0.04 ply`, Welch `t = +3.417, p = 6.34e-4` 顯著加深，`d>=14: 93.5% vs 93.0%`）**、平均完成步數節點 `197,198 vs 196,052 (+0.6%)`、**NPS `276,624 vs 272,641`（`+1.5%`, Welch `t = +11.677, p = 1.70e-31` 顯著提速）**、每步耗時 `775.2 vs 783.4 ms`。
-  * **處置決議**：正式通過 **`SPRT[0, +10] H1 Accepted`**，已執行 `python tools/sync_classical_old.py --sync-code` 並驗證 `--diff-code` 一致，[`classical_old/`](../classical_old/) 已同步為 **Wave 1C + `S-10` + `S-3` + `S-5` + `S-2`**，作為 **Wave 3-6（`S-8`）** 單軸基準。
+  * **處置決議**：正式通過 **`SPRT[0, +10] H1 Accepted`**，已執行 `python tools/sync_classical_old.py --sync-code` 並驗證 `--diff-code` 一致，[`classical_old/`](../classical_old/) 已同步為 **Wave 1C + `S-10` + `S-3` + `S-5` + `S-2`**，作為 **Wave 3-6（`S-8`／`S-7`）** 單軸基準。
+
+---
+
+### Wave 3-6a：`S-8` 消融評估（LMR 負延伸與 SE 精細化 — 暫緩）
+
+* **研究動機**：對照 [`stockfish_repo/`](../../stockfish_repo/)（SF19）評估 `S-8`（LMR 負延伸 `negExt`、`smaller`／奇異搜尋 `SE` 條件強化、multi-cut 深度校正 `mcCorr`、`cutoffGuard` 與 `shuffling` 等）是否能進一步降低節點數並保留搜尋精度。
+* **20 組 12 核消融實測**（相對已同步 `classical_old` 基準 `D14 = 21,744,178 (6.51s)` / `24×8 D12 暖序列 = 17,882,662`）：
+  * `S8_identity`：`D14 +0.00% (gm=1.0000)` / `Warm24x8 +0.00% (1.000)`（hook 零偏差驗證）。
+  * `S8a_negExt2` / `S8a_negExt3`：`D14 -3.09% (gm=0.9719, 59W/45L)` / `-4.48% (gm=0.9618, 57W/47L)`，但 **`Warm24x8` 分別膨脹 `+13.49% (1.128)` / `+14.30% (1.138)`**。
+  * `S8b_minD6/D7/D8_ttpv1`：`D14 +12.49% / +3.57% / +7.50%`；`Warm24x8 +32.05% / +8.43% / +21.60%`。
+  * `S8c_shuffling`：`0.00% / 0.00%`（無實質增益）。
+  * `S8d_seDepthInc`：`D14 +13.61% (gm=1.1082)`、`Warm24x8 +19.34% (1.201)`；`S8e_mcCorr`：`+4.57%` / `+9.43%`；`S8f_cutoffGuard`：`+3.10%` / `+3.94%`。
+  * `S8g_lmrNeg1 / Neg2 / Neg1_pv / Neg2_pv`：`D14 +8.95%..+93.20%`、`Warm24x8 +29.39%..+133.51%`；所有 6 組組合態（`S8_SE_d6_n3`..`S8_full_d7_n3_lmr3`）亦全數膨脹（`D14 +12.11%..+87.42%`、`Warm24x8 +21.42%..+102.79%`）。
+* **結論與處置**：目前 HCE 搜索樹下 `S-8` 所有非恆等組皆使暖序列樹規模惡化，故 **暫緩 `S-8` 且未改動正式搜尋實作**（所有暫時消融 hook 已完整還原），直接轉進 **Wave 3-6（`S-7`）**。
+
+---
+
+### Wave 3-6：`S-7` 歷史回饋深化（`S-7a` TT Fail-High 前步安靜連續歷史懲罰）
+
+#### 1. 動機與消融設計
+* 對照 SF19 `search.cpp` 歷史更新路徑，針對 [`search.py`](search.py) 與 [`search_heuristics.py`](search_heuristics.py) 進行 **18 組 12 核消融＋5 點尺度微調**，獨立檢驗 5 類 `S-7` 子機制（基準 `D14 = 21,744,178 (5.94s)` / `Warm24x8 = 17,882,662`）：
+  * **`S7a`（TT fail-high 對早期安靜前步追加連續歷史懲罰）**：僅在 **`tt_cut_malus = 1100`** 同時於 **120-FEN D14（`-5.37%`, `gm=0.9721`, `63W/56L`, 開局 `-4.20%`, 殘局謎題 `-9.64%`）** 與 **24×8 D12 暖序列（`-2.70%`, `gm=0.972`）** 雙贏；微調兩側 `550 (+2.64%/+16.47%)`、`800 (-2.23%/+5.20%)`、`950 (-0.17%/+12.31%)`、`1250 (-0.65%/+5.80%)`、`1650 (-3.23%/+6.47%)`、`2210 (-3.97%/+8.87%)` 皆遜於 `1100`。
+  * **其餘子項全數淘汰**（暖序列皆明顯膨脹）：`S7b_inCheckCap`（`+2.30%/+8.95%`）、`S7b_plyWeights`（`+4.67%/+9.01%`）、`S7b_sf19CMHC`（`+0.62%/+12.22%`）、`S7c_ttMoveBoost`（`+8.95%/+30.85%`）、`S7d_failLowDyn1/2`（`+11.73%/+20.45%`、`+9.72%/+18.15%`）、`S7e_refute713`（`+3.16%/+11.68%`），以及全部 7 組複合組（`Warm24x8 +5.19%..+26.29%`）。
+
+#### 2. 核心實作與變更檔案
+1. [`constants.py`](constants.py) 與 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)：新增 **`TT_CUT_PRIOR_QUIET_MALUS = 1100`** 與 **`TT_CUT_PRIOR_QUIET_MAX_MC = 5`**（已同步 `python -m tuner.sync_constants_snapshot`）。
+2. [`search_heuristics.py`](search_heuristics.py)：抽出共用 `@numba.njit` 函式 **`update_continuation_histories_all(search_context, target_ply, move, piece_type, bonus)`**（同時服務 `update_quiet_stats_on_tt_hit` 與 `search.py` 多處連續歷史更新，消除重複 5 槽展開邏輯）。
+3. [`search.py`](search.py)：在 `tt_flag == TT_FLAG_BETA and tt_score >= beta and tt_move != NO_MOVE` 剪枝分支中，當 `ply > 0` 且前一手非空、為早期候選步（`move_count_stack[ply - 1] < TT_CUT_PRIOR_QUIET_MAX_MC`）、非吃子且非升變時，對 `ply - 1` 的 `(move_stack[ply - 1], piece_stack[ply - 1])` 施加 `-TT_CUT_PRIOR_QUIET_MALUS` 連續歷史懲罰；同步以 `update_continuation_histories_all` 取代搜尋內 4 處重複連續歷史更新區塊。
+4. [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)：新增 `TestWave3S7HistoryFeedback`（4 項測試，涵蓋常數契約、共用 5 槽更新、早／晚／吃子前步懲罰邊界與 1T／2T 冒煙搜尋），並統一以 `np.uint64(get_tt_key(...))` 避免 `store_tt` 產生 `int64` 過載與 `uint64` 鍵衝突。
+
+#### 3. 驗證與實測數據（相對 `S-3+S-5+S-2` `classical_old` 基準）
+* **單元測試**：13 套件聯合批次（`test_search_core_contracts`, `test_search`, `test_history`, `test_see`, `test_lazy_smp`, `test_nodes_limit_reset`, `test_time_limit`, `test_wave1a_fixes`, `test_wave1b_fixes`, `test_wave1c_fixes`, `test_wave3_improvements`, `test_sync_constants_snapshot`, `test_sync_classical_old`）**`Ran 146 tests in 14.604s OK`**。
+* **JIT Cache / 過載驗證**：`warm_import = 5.93s`、`warmup_search_jit = 0.19s`；`_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit`、`_is_qs_stalemate_jit`、`_has_upcoming_repetition_jit` 皆為 **`1` 過載**、**`0` `.numba.unresolved$`**；`sync_classical_old.py --diff-code` 確認僅含預期 `S-7a` 差異（[`classical_old/`](../classical_old/) 維持 `S-3+S-5+S-2` 未同步）。
+* **120-FEN 多核 Depth 15**：`Old 32,293,013 (8.64s) → New 30,487,430 (7.15s)`，**`-5.59%`（`gm=0.9818`, `W/L/T = 61/58/1`, `m = 21`, `e = 105`）**；開局 `25.76M → 23.93M (-7.11%, gm=0.9162)`、殘局謎題 `6.53M → 6.56M (+0.41%, gm=1.0522)`。
+* **24×8 D12 暖序列（含 `game_history`）**：`Old 17,882,662 (4.35s) → New 17,400,158 (4.01s)`，**`-2.70%`（`gm=0.9722`）**。
+* **20 標準局面 300k Nodes 平均深度**：`OLD = 16.80 → NEW = 16.75 (-0.05 ply)`（不含將殺 `14.32 → 14.26`）。
+* **下一步（待使用者指示／Colab SPRT）**：維持 [`classical_old/`](../classical_old/) 於 `S-3+S-5+S-2`，提交 **Wave 3-6（`S-7a`）** 後可在 Colab 執行 **`S-3+S-5+S-2+S-7 vs S-3+S-5+S-2`** 單軸 SPRT 實戰對戰。
