@@ -33,6 +33,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--oracle", action="store_true", help="Run Stockfish Reference Oracle on the same positions.")
     p.add_argument("--oracle-depth", type=int, default=10, help="Stockfish Oracle MultiPV depth (default: 10).")
     p.add_argument("--workers", type=int, default=8, help="Worker threads for position analysis (default: 8).")
+    p.add_argument("--min-shallow-depth", type=int, default=2, help="Min shallow depth for forgotten-solution hits (default: 2).")
     p.add_argument("--version", type=str, default="classical", help="Version tag in output filenames.")
     p.add_argument("--out-dir", type=str, default="tournament_analysis/diagnostics", help="Output report directory.")
     return p
@@ -111,15 +112,25 @@ def render_markdown_report(payload: dict) -> str:
 
     # Forgotten Solutions Summary
     fg = payload["forgotten"]
-    lines.extend([
+    fg_lines = [
         "## Forgotten Solutions & Pruning Audit",
         "",
-        f"* Checked puzzles with `bm`: `{fg['summary']['total_with_bm']}`",
+        f"* Checked puzzles with `bm`: `{fg['summary']['total_with_bm']}` (`min_shallow_depth = {fg.get('min_shallow_depth', 2)}`)",
         f"* Solved at `D_max`: `{fg['summary']['solved_at_d_max']}`",
         f"* Never solved in scan: `{fg['summary']['never_solved']}`",
-        f"* **Forgotten Solutions**: `{fg['summary']['forgotten']}`",
-        "",
-    ])
+        f"* **Forgotten Solutions**: `{fg['summary']['forgotten']}` "
+        f"(child signals in `{fg.get('with_child_signals', 0)}` traces; "
+        f"neutral-TT noise in `{fg.get('neutral_restored_noise', 0)}` traces; "
+        f"determinism ok `{fg.get('determinism_ok_count', 0)}/{fg['summary']['forgotten']}`)",
+    ]
+    if "base_summary" in fg and fg["base_summary"]:
+        bs = fg["base_summary"]
+        fg_lines.append(
+            f"* Base (`classical_old`): forgotten=`{bs['forgotten']}` / "
+            f"solved=`{bs['solved_at_d_max']}` / never=`{bs['never_solved']}`"
+        )
+    fg_lines.append("")
+    lines.extend(fg_lines)
     if fg["by_category"]:
         lines.append("| Move Category | Forgotten Count | Top Toggle Fixes | Top Child Pruning Signals |")
         lines.append("| :--- | :---: | :--- | :--- |")
@@ -204,13 +215,32 @@ def run_pipeline(args: argparse.Namespace) -> tuple[Path, Path, dict]:
             oracle.close()
 
     bm_pool = [p for p in (tac + endg) if p.best_moves_uci]
-    traces, fg_summary = detect_forgotten_solutions(bm_pool, depths=depths, engine="classical", workers=args.workers)
+    traces, fg_summary = detect_forgotten_solutions(
+        bm_pool, depths=depths, engine="classical",
+        workers=args.workers, min_shallow_depth=args.min_shallow_depth,
+    )
+    base_fg_summary = None
+    if args.compare_old:
+        _, base_fg_summary = detect_forgotten_solutions(
+            bm_pool, depths=depths, engine="classical_old",
+            workers=args.workers, min_shallow_depth=args.min_shallow_depth,
+        )
 
     by_cat: dict[str, dict] = {}
+    with_child_signals = 0
+    neutral_restored_noise = 0
+    determinism_ok_count = 0
     for tr in traces:
         slot = by_cat.setdefault(tr.move_category, {"count": 0, "toggles": Counter(), "reasons": Counter()})
         slot["count"] += 1
-        slot["toggles"].update(tr.restored_by_toggles)
+        if tr.determinism_ok:
+            determinism_ok_count += 1
+        if tr.neutral_restored:
+            neutral_restored_noise += 1
+        else:
+            slot["toggles"].update(tr.restored_by_toggles)
+        if tr.pruned_reasons:
+            with_child_signals += 1
         for r in tr.pruned_reasons:
             slot["reasons"][r.split(":", 1)[0]] += 1
 
@@ -224,7 +254,12 @@ def run_pipeline(args: argparse.Namespace) -> tuple[Path, Path, dict]:
         "counts": {"tactical": len(tac), "endgame_passed": len(endg), "general": len(gen)},
         "strata": strata_out,
         "forgotten": {
+            "min_shallow_depth": args.min_shallow_depth,
             "summary": fg_summary,
+            "base_summary": base_fg_summary,
+            "with_child_signals": with_child_signals,
+            "neutral_restored_noise": neutral_restored_noise,
+            "determinism_ok_count": determinism_ok_count,
             "by_category": by_cat,
             "traces": [
                 {
@@ -243,6 +278,8 @@ def run_pipeline(args: argparse.Namespace) -> tuple[Path, Path, dict]:
                     "lmr_reduction_1024": t.lmr_reduction_1024,
                     "pruned_reasons": list(t.pruned_reasons),
                     "restored_by_toggles": list(t.restored_by_toggles),
+                    "determinism_ok": t.determinism_ok,
+                    "neutral_restored": t.neutral_restored,
                 }
                 for t in traces
             ],

@@ -79,6 +79,8 @@ class ForgottenSolutionTrace:
     pruned_reasons: tuple[str, ...]
     restored_by_toggles: tuple[str, ...]
     child_diag: dict[str, int]
+    determinism_ok: bool = True
+    neutral_restored: bool = False
 
 
 def classify_move_category(fen: str, uci: str) -> str:
@@ -232,13 +234,28 @@ def _trace_forgotten_move(
             ctx_diag, verbose=False, num_threads=1,
             game_history_list=[int(gs[4])],
         )
-        ctx_diag.diag_stats[:] = 0
+    # Clear TT after warmup so child subtree is actually searched with diag_enabled
+    clear_transposition_table(ctx_diag.transposition_table)
+    ctx_diag.diag_stats[:] = 0
 
     pb2, ob2, gs2 = parse_fen(pos.fen)
+    root_side = int(gs2[0])
+    opp_occ_before = int(ob2[1] if root_side == 0 else ob2[0])
+    to_sq_mv = int(get_to_square(eng_mv))
+    sp_flag_mv = int(get_special_move_flag(eng_mv))
+    mv_is_cap = bool(((opp_occ_before >> to_sq_mv) & 1) or (sp_flag_mv == int(SPECIAL_MOVE_FLAG_EN_PASSANT)))
+
     unm = make_move(pb2, ob2, gs2, np.uint16(eng_mv))
     ctx_diag.ply_path_stack[0] = gs[4]
+    ctx_diag.game_history[0] = gs[4]
+    ctx_diag.game_history_count = np.int32(1)
+    ctx_diag.stop_flag[0] = False
+    ctx_diag.end_time = 0.0
+    ctx_diag.nodes_searched = np.uint64(0)
     ctx_diag.move_stack[0] = np.uint16(eng_mv)
     ctx_diag.piece_stack[0] = np.int8(unm[0] + (6 if int(gs[0]) == 1 else 0))
+    ctx_diag.move_is_capture_stack[0] = mv_is_cap
+    ctx_diag.move_count_stack[0] = np.int32(1)
     _search(
         pb2, ob2, gs2, _i32(max(0, d_max - 1)), _i32(-INFINITY), _i32(INFINITY),
         ctx_diag, _i32(1), _u16(NO_MOVE), _b_true(), _b_false(),
@@ -293,6 +310,21 @@ def _trace_forgotten_move(
         if pol_t.ranked_moves and pol_t.ranked_moves[0][1] == solution_uci:
             restored.append(label)
 
+    # Controls: determinism check on fresh 8 MB ctx + neutral 16 MB TT perturbation check
+    tt_det, ctx_det = make_diag_context(engine="classical", tt_mb=8)
+    pol_det = extract_engine_policy(
+        pb, ob, gs, depth=d_max, multipv=3, temperature=50.0,
+        ctx=ctx_det, tt=tt_det, engine="classical",
+    )
+    determinism_ok = bool(pol_det.ranked_moves and pol_det.ranked_moves[0][1] == d_max_best_uci)
+
+    tt_n, ctx_n = make_diag_context(engine="classical", tt_mb=16)
+    pol_n = extract_engine_policy(
+        pb, ob, gs, depth=d_max, multipv=3, temperature=50.0,
+        ctx=ctx_n, tt=tt_n, engine="classical",
+    )
+    neutral_restored = bool(pol_n.ranked_moves and pol_n.ranked_moves[0][1] == solution_uci)
+
     return ForgottenSolutionTrace(
         epd_id=pos.epd_id,
         fen=pos.fen,
@@ -310,6 +342,8 @@ def _trace_forgotten_move(
         pruned_reasons=pruned_reasons,
         restored_by_toggles=tuple(restored),
         child_diag=child_diag,
+        determinism_ok=determinism_ok,
+        neutral_restored=neutral_restored,
     )
 
 
@@ -321,6 +355,7 @@ def detect_forgotten_solutions(
     ctx=None,
     tt=None,
     workers: int = 1,
+    min_shallow_depth: int = 2,
 ) -> tuple[list[ForgottenSolutionTrace], dict[str, int]]:
     """
     Scan EPD positions with known `best_moves_uci` across `depths` and flag any puzzle
@@ -356,7 +391,7 @@ def detect_forgotten_solutions(
             if not pol.ranked_moves:
                 break
             best_sc = pol.ranked_moves[0][2]
-            if d < d_max and shallow_hit is None:
+            if min_shallow_depth <= d < d_max and shallow_hit is None:
                 for _mv, uci, sc in pol.ranked_moves:
                     if uci in bm_set and (best_sc - sc) <= near_best_cp:
                         shallow_hit = (d, uci, sc)

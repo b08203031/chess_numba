@@ -43,6 +43,7 @@ from diagnostics.eval_breakdown import (
 )
 from diagnostics.forgotten_detector import classify_move_category, detect_forgotten_solutions
 from diagnostics.policy_extractor import make_diag_context
+from diagnostics.variant_ab import mcnemar_exact_p
 
 
 _EXTRA_ENDGAME_AND_LAZY_FENS = (
@@ -204,6 +205,11 @@ class TestDiagnosticsAcceptance(unittest.TestCase):
             self.assertEqual(tr.d_max, 6)
             self.assertGreaterEqual(tr.lmr_reduction_1024, 0)
             self.assertIn(tr.move_category, {"Sacrifice", "Check", "Capture", "PassedPawnPush", "Quiet"})
+
+    def test_5_mcnemar_exact(self):
+        self.assertEqual(mcnemar_exact_p(0, 0), 1.0)
+        self.assertAlmostEqual(mcnemar_exact_p(10, 2), 0.03857421875, delta=1e-4)
+        self.assertEqual(mcnemar_exact_p(3, 9), mcnemar_exact_p(9, 3))
 
 
 if __name__ == "__main__":

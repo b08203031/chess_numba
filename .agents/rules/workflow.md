@@ -84,6 +84,10 @@ python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-
 
 # 2. Full 5-module HCE concept shift, Oracle bias, and Forgotten Solutions pruning audit
 python -m diagnostics.run_diagnostics --depths 1,2,4,6 --multipv 5 --compare-old --oracle --limit 200 --workers 8 --out-dir tournament_analysis/diagnostics
+
+# 3. Isolated aging/tune variant A/B with exact McNemar test vs `old_aging` control
+#    (register any aging fn or `ctx.tune` override in `diagnostics/variant_ab.py` `VARIANTS`)
+python -m diagnostics.variant_ab --workers 12 --out-dir tournament_analysis/diagnostics
 ```
 
 Compare `Total / Early / Mid / Late` node ratios, tactical solve count (`Tactical Solve` & `Fortress Solve`), `Dev-Base Diff` concept shifts, `Oracle Bias`, and `Forgotten Solutions` counts against the previous baseline report under `tournament_analysis/diagnostics/`.

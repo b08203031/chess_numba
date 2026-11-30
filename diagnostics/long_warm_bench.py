@@ -207,6 +207,7 @@ def run_long_warm_sequence(
     plies: int = 24,
     depth: int = 13,
     workers: int = 12,
+    ctx_hook=None,
 ):
     """Run plies consecutive searches per FEN retaining TT with tt_generation++."""
     t0 = time.perf_counter()
@@ -217,6 +218,8 @@ def run_long_warm_sequence(
         if is_new:
             clear_transposition_table(tt)
             reset_search_context(ctx)
+            if ctx_hook is not None:
+                ctx_hook(ctx)
             pb, ob, gs = parse_fen(fen)
         else:
             clear_tt_old(tt)
