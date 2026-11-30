@@ -59,6 +59,7 @@ from chess_engine.classical_old.constants import (
     HISTORY_QUIET_MALUS_SCALE_NUM, HISTORY_QUIET_MALUS_SCALE_DEN,
     HISTORY_QUIET_MALUS_DECAY_NUM, HISTORY_QUIET_MALUS_DECAY_DEN,
     HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN,
+    HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN, LOW_PLY_HISTORY_AGE_RESET,
     ENABLE_MATE_DISTANCE_PRUNING,
     LMR_TTPV_INCREASE, LMR_TTPV_DECREASE_BASE, LMR_TTPV_PV_BONUS,
     LMR_CUTOFF_CNT_BASE, LMR_CUTOFF_CNT_EXTRA, LMR_ALLNODE_EXTRA,
@@ -4300,43 +4301,18 @@ def format_search_diagnostics(search_context, total_nodes=0, q_nodes=0) -> str:
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _age_history_tables_jit(search_context):
-    """Age all history tables in-place using integer trunc_div(..., 2) without float64 temporaries."""
+    """Age main/butterfly histories (729/1024) and reset low-ply history (102) per SF19 search.cpp:326-330."""
     ht = search_context.history_table
     for i in range(ht.shape[0]):
         for j in range(ht.shape[1]):
-            ht[i, j] = np.int32(trunc_div(ht[i, j], 2))
+            ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     bh = search_context.butterfly_history
     for i in range(bh.shape[0]):
         for j in range(bh.shape[1]):
-            bh[i, j] = np.int32(trunc_div(bh[i, j], 2))
+            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
-    ch = search_context.capture_history
-    for i in range(ch.shape[0]):
-        for j in range(ch.shape[1]):
-            for k in range(ch.shape[2]):
-                ch[i, j, k] = np.int32(trunc_div(ch[i, j, k], 2))
-
-    ph = search_context.pawn_history
-    for i in range(ph.shape[0]):
-        for j in range(ph.shape[1]):
-            for k in range(ph.shape[2]):
-                ph[i, j, k] = np.int16(trunc_div(ph[i, j, k], 2))
-
-    conth = search_context.continuation_history
-    for i0 in range(conth.shape[0]):
-        for i1 in range(conth.shape[1]):
-            for i2 in range(conth.shape[2]):
-                for i3 in range(conth.shape[3]):
-                    for i4 in range(conth.shape[4]):
-                        conth[i0, i1, i2, i3, i4] = np.int16(
-                            trunc_div(conth[i0, i1, i2, i3, i4], 2)
-                        )
-
-    lph = search_context.low_ply_history
-    for i in range(lph.shape[0]):
-        for j in range(lph.shape[1]):
-            lph[i, j] = np.int16(trunc_div(lph[i, j], 2))
+    search_context.low_ply_history.fill(LOW_PLY_HISTORY_AGE_RESET)
 
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)

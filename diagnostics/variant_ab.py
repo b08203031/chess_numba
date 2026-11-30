@@ -25,7 +25,6 @@ from chess_engine.classical.constants import (
     DIAG_SEE_QUIET_SKIP,
     HISTORY_AGE_MAIN_DEN,
     HISTORY_AGE_MAIN_NUM,
-    LOW_PLY_HISTORY_AGE_RESET,
     TUNE_CONT_PRUNE_THR,
 )
 from chess_engine.classical.engine_types import reset_search_context
@@ -90,6 +89,22 @@ def _age_old_full(ctx):
 
 
 @numba.njit(cache=False, nogil=True, boundscheck=False, fastmath=True)
+def _age_s9a_exact(ctx):
+    """Exact replica of Wave 3-7 S-9a (729/1024 main/bf, keep ph/cont/cap, lph=102)."""
+    ht = ctx.history_table
+    for i in range(ht.shape[0]):
+        for j in range(ht.shape[1]):
+            ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+
+    bh = ctx.butterfly_history
+    for i in range(bh.shape[0]):
+        for j in range(bh.shape[1]):
+            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+
+    ctx.low_ply_history.fill(102)
+
+
+@numba.njit(cache=False, nogil=True, boundscheck=False, fastmath=True)
 def _age_s9a_pawn_half(ctx):
     """S-9a main/butterfly aging + lph=102, restoring pawn_history halving."""
     ht = ctx.history_table
@@ -108,7 +123,7 @@ def _age_s9a_pawn_half(ctx):
             for k in range(ph.shape[2]):
                 ph[i, j, k] = np.int16(trunc_div(np.int32(ph[i, j, k]), 2))
 
-    ctx.low_ply_history.fill(LOW_PLY_HISTORY_AGE_RESET)
+    ctx.low_ply_history.fill(102)
 
 
 @numba.njit(cache=False, nogil=True, boundscheck=False, fastmath=True)
@@ -151,12 +166,12 @@ def _age_s9a_pawn_half_lph0(ctx):
 
 VARIANTS: dict[str, tuple] = {
     "old_aging": (_age_old_full, {}),
-    "s9a_prod": (None, {}),
+    "s9a_prod": (_age_s9a_exact, {}),
     "s9a_pawn_half": (_age_s9a_pawn_half, {}),
     "s9a_lph0": (_age_s9a_lph0, {}),
-    "s9a_pawn_half_lph0": (_age_s9a_pawn_half_lph0, {}),
-    "s9a_contthr_m2000": (None, {TUNE_CONT_PRUNE_THR: -2000}),
-    "s9a_contthr_m2600": (None, {TUNE_CONT_PRUNE_THR: -2600}),
+    "s9a_pawn_half_lph0": (None, {}),
+    "s9a_contthr_m2000": (_age_s9a_exact, {TUNE_CONT_PRUNE_THR: -2000}),
+    "s9a_contthr_m2600": (_age_s9a_exact, {TUNE_CONT_PRUNE_THR: -2600}),
 }
 
 

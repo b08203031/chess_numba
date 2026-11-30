@@ -886,22 +886,22 @@ class TestWave3S7HistoryFeedback(unittest.TestCase):
             self.assertIn(int(mv), [int(m) for m in generate_legal_moves(pb, ob, gs)])
 
 
-class TestWave3S9aHistoryAging(unittest.TestCase):
-    def test_s9a_constants_and_source_contracts(self):
+class TestWave3S9bHistoryAging(unittest.TestCase):
+    def test_s9b_constants_and_source_contracts(self):
         self.assertEqual(HISTORY_AGE_MAIN_NUM, 729)
         self.assertEqual(HISTORY_AGE_MAIN_DEN, 1024)
-        self.assertEqual(LOW_PLY_HISTORY_AGE_RESET, 102)
+        self.assertEqual(LOW_PLY_HISTORY_AGE_RESET, 0)
         src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
         start = src.index("def _age_history_tables_jit(")
         end = src.index("def _prepare_search_context_jit(", start)
         fn_src = src[start:end]
         self.assertIn("HISTORY_AGE_MAIN_NUM", fn_src)
         self.assertIn("LOW_PLY_HISTORY_AGE_RESET", fn_src)
+        self.assertIn("pawn_history", fn_src)
         self.assertNotIn("continuation_history", fn_src)
         self.assertNotIn("capture_history", fn_src)
-        self.assertNotIn("pawn_history", fn_src)
 
-    def test_age_history_tables_sf19_semantics(self):
+    def test_age_history_tables_s9b_semantics(self):
         _, ctx = _make_context(tt_mb=1)
         ctx.history_table[0, 12] = 1024
         ctx.history_table[1, 20] = -1024
@@ -912,6 +912,7 @@ class TestWave3S9aHistoryAging(unittest.TestCase):
         ctx.low_ply_history[3, 7] = -3000
         ctx.capture_history[0, 27, 0] = 512
         ctx.pawn_history[5, 0, 28] = 333
+        ctx.pawn_history[5, 0, 29] = -333
         ctx.continuation_history[0, 0, 28, 6, 36] = -777
 
         _age_history_tables_jit(ctx)
@@ -922,12 +923,13 @@ class TestWave3S9aHistoryAging(unittest.TestCase):
         self.assertEqual(int(ctx.history_table[2, 28]), -3)
         self.assertEqual(int(ctx.butterfly_history[12, 28]), 1458)
         self.assertEqual(int(ctx.butterfly_history[52, 36]), -711)
-        self.assertEqual(int(ctx.low_ply_history[0, 5]), LOW_PLY_HISTORY_AGE_RESET)
-        self.assertEqual(int(ctx.low_ply_history[3, 7]), LOW_PLY_HISTORY_AGE_RESET)
-        self.assertEqual(int(ctx.low_ply_history[4, 999]), LOW_PLY_HISTORY_AGE_RESET)
-        # Preserve capture, pawn, and continuation histories across searches
+        self.assertEqual(int(ctx.low_ply_history[0, 5]), 0)
+        self.assertEqual(int(ctx.low_ply_history[3, 7]), 0)
+        self.assertEqual(int(ctx.low_ply_history[4, 999]), 0)
+        # Pawn history halved toward zero; capture and continuation histories preserved
+        self.assertEqual(int(ctx.pawn_history[5, 0, 28]), 166)
+        self.assertEqual(int(ctx.pawn_history[5, 0, 29]), -166)
         self.assertEqual(int(ctx.capture_history[0, 27, 0]), 512)
-        self.assertEqual(int(ctx.pawn_history[5, 0, 28]), 333)
         self.assertEqual(int(ctx.continuation_history[0, 0, 28, 6, 36]), -777)
 
     def test_s9a_consecutive_searches_preserve_cont_and_smoke_1t_2t(self):

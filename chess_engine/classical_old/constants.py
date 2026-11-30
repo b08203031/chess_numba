@@ -753,9 +753,12 @@ HISTORY_PAWN_MALUS_NUM = 525
 HISTORY_PAWN_SCALE_DEN = 1024
 HISTORY_PAWN_MALUS_THRESHOLD = -7
 
-# Low-ply history write scale (SF)
+# Low-ply history write scale & SF19 per-search history aging (Wave 3-7 S-9a)
 HISTORY_LPH_SCALE_NUM = 663
 HISTORY_LPH_SCALE_DEN = 1024
+HISTORY_AGE_MAIN_NUM = 729
+HISTORY_AGE_MAIN_DEN = 1024
+LOW_PLY_HISTORY_AGE_RESET = 102
 
 # Quiet check ordering
 # E1 (2026-07-16): experiment CHECK_SEE_GATE=True (SEE >= -75 before CHECK_BONUS)

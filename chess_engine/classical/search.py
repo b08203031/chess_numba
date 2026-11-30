@@ -4301,7 +4301,7 @@ def format_search_diagnostics(search_context, total_nodes=0, q_nodes=0) -> str:
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _age_history_tables_jit(search_context):
-    """Age main/butterfly histories (729/1024) and reset low-ply history (102) per SF19 search.cpp:326-330."""
+    """Age main/butterfly histories (729/1024), halve pawn_history, reset lph=0, keep cont/cap."""
     ht = search_context.history_table
     for i in range(ht.shape[0]):
         for j in range(ht.shape[1]):
@@ -4311,6 +4311,12 @@ def _age_history_tables_jit(search_context):
     for i in range(bh.shape[0]):
         for j in range(bh.shape[1]):
             bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+
+    ph = search_context.pawn_history
+    for i in range(ph.shape[0]):
+        for j in range(ph.shape[1]):
+            for k in range(ph.shape[2]):
+                ph[i, j, k] = np.int16(trunc_div(np.int32(ph[i, j, k]), 2))
 
     search_context.low_ply_history.fill(LOW_PLY_HISTORY_AGE_RESET)
 
