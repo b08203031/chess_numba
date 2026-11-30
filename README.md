@@ -38,6 +38,7 @@ python tools/run_sts.py --suite v6 --limit n50000 -c 4   # Strategic Test Suite 
 | `tune_search/` | 搜尋常數 SPSA 調優器（44 軸 runtime `SearchContext.tune[]` 單次 JIT + UCI compile-time 路徑） |
 | `tune_eval_match/` | 對局式 HCE 評估權重 SPSA（單進程共享 JIT、`SearchContext.eval_weights`） |
 | `tools/` | `tournament.py`（New vs Old 成對換先 + SPRT）、`match_runner.py`（對外部 Stockfish）、`match_core.py`、`run_sts.py`（Strategic Test Suite 測試）、螢幕棋盤辨識 CNN |
+| `diagnostics/` | HCE 概念偏好與搜尋漂移審計（`eval_breakdown`、`policy_extractor`、`concept_analyzer`）、遺忘解法與剪枝追蹤（`forgotten_detector`）、TT 保留長暖序列基準（`long_warm_bench`） |
 | `tournament_analysis/` | 對戰棋譜 `tournament_results.pgn`、局級/著法級統計分析腳本與實驗日誌 |
 | `tests/`、`data/`、`external/` | 單元/謎題/效能測試、開局庫與 CNN 模型、外部 Stockfish 執行檔 |
 
