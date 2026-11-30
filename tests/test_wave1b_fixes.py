@@ -94,7 +94,7 @@ class TestBug1PartANegativeCorrectionHistory(unittest.TestCase):
         clear_transposition_table(tt)
         reset_search_context(ctx)
 
-        # Searching opening + middlegame positions (both White and Black to move) at depth 9
+        # Searching opening + middlegame positions (both White and Black to move) at depth 10
         # exercises both fail-high and fail-low nodes across all five correction tables.
         for fen in (
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -103,7 +103,7 @@ class TestBug1PartANegativeCorrectionHistory(unittest.TestCase):
         ):
             p_bbs, o_bbs, g_state = parse_fen(fen)
             iterative_deepening_search(
-                p_bbs, o_bbs, g_state, 9, {"optimum_time": 0, "maximum_time": 0}, ctx, verbose=False, num_threads=1
+                p_bbs, o_bbs, g_state, 10, {"optimum_time": 0, "maximum_time": 0}, ctx, verbose=False, num_threads=1
             )
 
         # Side-relative tables previously had 0 negative entries across the entire search!

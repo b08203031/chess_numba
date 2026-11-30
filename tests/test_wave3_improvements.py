@@ -39,7 +39,10 @@ from chess_engine.classical.constants import (
     CAPTURE_ORDER_VICTIM_MULT,
     CORRECTION_HISTORY_SIZE,
     DELTA_PRUNING_MARGIN,
+    HISTORY_AGE_MAIN_DEN,
+    HISTORY_AGE_MAIN_NUM,
     HISTORY_MAX_CAPTURE,
+    LOW_PLY_HISTORY_AGE_RESET,
     MATE_IN_MAX_PLY,
     MAX_PLY,
     NO_MOVE,
@@ -76,6 +79,7 @@ from chess_engine.classical.move_generator import (
     generate_pseudo_legal_quiets_buffer,
 )
 from chess_engine.classical.search import (
+    _age_history_tables_jit,
     _b_false,
     _b_true,
     _i32,
@@ -880,6 +884,72 @@ class TestWave3S7HistoryFeedback(unittest.TestCase):
             self.assertEqual(int(d), 6)
             self.assertGreater(int(ns), 0)
             self.assertIn(int(mv), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+
+
+class TestWave3S9aHistoryAging(unittest.TestCase):
+    def test_s9a_constants_and_source_contracts(self):
+        self.assertEqual(HISTORY_AGE_MAIN_NUM, 729)
+        self.assertEqual(HISTORY_AGE_MAIN_DEN, 1024)
+        self.assertEqual(LOW_PLY_HISTORY_AGE_RESET, 102)
+        src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
+        start = src.index("def _age_history_tables_jit(")
+        end = src.index("def _prepare_search_context_jit(", start)
+        fn_src = src[start:end]
+        self.assertIn("HISTORY_AGE_MAIN_NUM", fn_src)
+        self.assertIn("LOW_PLY_HISTORY_AGE_RESET", fn_src)
+        self.assertNotIn("continuation_history", fn_src)
+        self.assertNotIn("capture_history", fn_src)
+        self.assertNotIn("pawn_history", fn_src)
+
+    def test_age_history_tables_sf19_semantics(self):
+        _, ctx = _make_context(tt_mb=1)
+        ctx.history_table[0, 12] = 1024
+        ctx.history_table[1, 20] = -1024
+        ctx.history_table[2, 28] = -5
+        ctx.butterfly_history[12, 28] = 2048
+        ctx.butterfly_history[52, 36] = -1000
+        ctx.low_ply_history[0, 5] = 4000
+        ctx.low_ply_history[3, 7] = -3000
+        ctx.capture_history[0, 27, 0] = 512
+        ctx.pawn_history[5, 0, 28] = 333
+        ctx.continuation_history[0, 0, 28, 6, 36] = -777
+
+        _age_history_tables_jit(ctx)
+
+        self.assertEqual(int(ctx.history_table[0, 12]), 729)
+        self.assertEqual(int(ctx.history_table[1, 20]), -729)
+        # trunc_div(-5 * 729, 1024) == -3 (truncation toward zero, not floor -4)
+        self.assertEqual(int(ctx.history_table[2, 28]), -3)
+        self.assertEqual(int(ctx.butterfly_history[12, 28]), 1458)
+        self.assertEqual(int(ctx.butterfly_history[52, 36]), -711)
+        self.assertEqual(int(ctx.low_ply_history[0, 5]), LOW_PLY_HISTORY_AGE_RESET)
+        self.assertEqual(int(ctx.low_ply_history[3, 7]), LOW_PLY_HISTORY_AGE_RESET)
+        self.assertEqual(int(ctx.low_ply_history[4, 999]), LOW_PLY_HISTORY_AGE_RESET)
+        # Preserve capture, pawn, and continuation histories across searches
+        self.assertEqual(int(ctx.capture_history[0, 27, 0]), 512)
+        self.assertEqual(int(ctx.pawn_history[5, 0, 28]), 333)
+        self.assertEqual(int(ctx.continuation_history[0, 0, 28, 6, 36]), -777)
+
+    def test_s9a_consecutive_searches_preserve_cont_and_smoke_1t_2t(self):
+        tt, ctx = _make_context(tt_mb=4)
+        pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        ctx.continuation_history[2, 1, 18, 7, 45] = 432
+        ctx.capture_history[0, 63, 0] = 654
+        mv1, _sc1, ns1, _qs1, _th1, d1 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=1,
+        )
+        self.assertEqual(int(d1), 5)
+        self.assertGreater(int(ns1), 0)
+        self.assertEqual(int(ctx.continuation_history[2, 1, 18, 7, 45]), 432)
+        self.assertEqual(int(ctx.capture_history[0, 63, 0]), 654)
+        make_move(pb, ob, gs, mv1)
+        mv2, _sc2, _ns2, _qs2, _th2, d2 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=2,
+        )
+        self.assertEqual(int(d2), 5)
+        self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
 
 
 if __name__ == "__main__":
