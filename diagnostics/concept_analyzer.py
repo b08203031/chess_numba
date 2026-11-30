@@ -1,7 +1,9 @@
 """Module 3: Concept Preference Δc(D), Search-Eval Shift, and Oracle Alignment Analyzer."""
 from __future__ import annotations
 
+import concurrent.futures
 import math
+import threading
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
@@ -103,6 +105,7 @@ def analyze_concept_preferences(
     tt=None,
     oracle: Optional[StockfishOracle] = None,
     oracle_depth: int = 10,
+    workers: int = 1,
 ) -> EngineConceptProfile:
     """Measure Δc across depths for one engine and optional Stockfish Reference Oracle."""
     pos_list = list(positions)
@@ -117,25 +120,65 @@ def analyze_concept_preferences(
     per_depth_samples: dict[int, list[dict[str, float]]] = {d: [] for d in depths}
     oracle_samples: list[dict[str, float]] = []
 
-    for item in pos_list:
+    def _eval_one_pos(item, w_ctx, w_tt, w_eval_ctx, w_oracle):
         fen = item.fen if isinstance(item, EpdPosition) else item
         pb, ob, gs = parse_fen(fen)
         delta_cache: dict[int, dict[str, float]] = {}
-
+        d_out: dict[int, dict[str, float]] = {}
         for d in depths:
             policy = extract_engine_policy(
                 pb, ob, gs, depth=d, multipv=multipv,
-                temperature=temperature, ctx=ctx, tt=tt, engine=engine,
+                temperature=temperature, ctx=w_ctx, tt=w_tt, engine=engine,
             )
-            per_depth_samples[d].append(
-                expected_concept_delta(pb, ob, gs, policy, eval_ctx=eval_ctx, delta_cache=delta_cache)
-            )
+            d_out[d] = expected_concept_delta(pb, ob, gs, policy, eval_ctx=w_eval_ctx, delta_cache=delta_cache)
+        o_out = None
+        if w_oracle is not None:
+            sf_pol = w_oracle.extract_policy(fen, depth=oracle_depth, multipv=multipv, temperature=temperature)
+            o_out = expected_concept_delta(pb, ob, gs, sf_pol, eval_ctx=w_eval_ctx, delta_cache=delta_cache)
+        return d_out, o_out
 
-        if oracle is not None:
-            sf_pol = oracle.extract_policy(fen, depth=oracle_depth, multipv=multipv, temperature=temperature)
-            oracle_samples.append(
-                expected_concept_delta(pb, ob, gs, sf_pol, eval_ctx=eval_ctx, delta_cache=delta_cache)
-            )
+    if workers <= 1 or len(pos_list) <= 1:
+        for item in pos_list:
+            d_out, o_out = _eval_one_pos(item, ctx, tt, eval_ctx, oracle)
+            for d in depths:
+                per_depth_samples[d].append(d_out[d])
+            if o_out is not None:
+                oracle_samples.append(o_out)
+    else:
+        rest = pos_list[1:]
+        tls = threading.local()
+        pool_lock = threading.Lock()
+        spawned_oracles: list[StockfishOracle] = []
+        oracle_sf_path = oracle.sf_path if oracle is not None else None
+
+        def _worker(item):
+            if not hasattr(tls, "ctx"):
+                tls.tt, tls.ctx = make_diag_context(engine=engine, tt_mb=8)
+                tls.eval_ctx = tls.ctx if engine == "classical" else None
+                if oracle_sf_path is not None:
+                    tls.oracle = StockfishOracle(sf_path=oracle_sf_path, threads=1, hash_mb=32)
+                    with pool_lock:
+                        spawned_oracles.append(tls.oracle)
+                else:
+                    tls.oracle = None
+            return _eval_one_pos(item, tls.ctx, tls.tt, tls.eval_ctx, tls.oracle)
+
+        try:
+            # Warmup JIT paths on main thread before parallel workers launch
+            d0, o0 = _eval_one_pos(pos_list[0], ctx, tt, eval_ctx, oracle)
+            for d in depths:
+                per_depth_samples[d].append(d0[d])
+            if o0 is not None:
+                oracle_samples.append(o0)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+                for d_out, o_out in ex.map(_worker, rest):
+                    for d in depths:
+                        per_depth_samples[d].append(d_out[d])
+                    if o_out is not None:
+                        oracle_samples.append(o_out)
+        finally:
+            for sf in spawned_oracles:
+                sf.close()
 
     by_depth: dict[int, dict[str, ConceptStats]] = {}
     for d in depths:

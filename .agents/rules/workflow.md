@@ -71,3 +71,19 @@ Apply on every development, refactor, debug, or documentation task.
 
 * **Do NOT silently overwrite an active/running `.ipynb`**: Before editing a `.ipynb` on disk, check whether it is the user's open `Active Document` or executing a long run (tuning/tournament). Finish `.py`/`.md`/test edits first and defer `.ipynb` writes until the user saves/closes or confirms, avoiding IDE `[Overwrite] / [Revert]` save-conflict races.
 * **Lossless JSON & syntax check**: Match existing `.ipynb` JSON formatting (`indent=1, ensure_ascii=False`, trailing `\n`, `LF` without `\r\r\n`), verify round-trip preservation of untouched cell `outputs`/`execution_count`, and `ast.parse` all code cells after patching.
+
+---
+
+## 7. Pre-Match HCE & Search Diagnostic Protocol (MUST)
+
+For **any future modification** to `chess_engine/classical/{search,search_heuristics,evaluation,pawns,material,constants}.py`, run the standardized large-sample diagnostic suite (zero edits to hot paths needed) before proposing Colab Elo runs or `--sync`, and record key deltas alongside tournament logs:
+
+```bash
+# 1. TT-retaining long warm sequence (48x24 @ D13) + full EPD tactical/fortress solve check
+python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --workers 12
+
+# 2. Full 5-module HCE concept shift, Oracle bias, and Forgotten Solutions pruning audit
+python -m diagnostics.run_diagnostics --depths 1,2,4,6 --multipv 5 --compare-old --oracle --limit 200 --workers 8 --out-dir tournament_analysis/diagnostics
+```
+
+Compare `Total / Early / Mid / Late` node ratios, tactical solve count (`Tactical Solve` & `Fortress Solve`), `Dev-Base Diff` concept shifts, `Oracle Bias`, and `Forgotten Solutions` counts against the previous baseline report under `tournament_analysis/diagnostics/`.

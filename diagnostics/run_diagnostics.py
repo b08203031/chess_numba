@@ -32,6 +32,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--compare-old", action="store_true", help="Also run classical_old and emit Dev-vs-Base diffs.")
     p.add_argument("--oracle", action="store_true", help="Run Stockfish Reference Oracle on the same positions.")
     p.add_argument("--oracle-depth", type=int, default=10, help="Stockfish Oracle MultiPV depth (default: 10).")
+    p.add_argument("--workers", type=int, default=8, help="Worker threads for position analysis (default: 8).")
     p.add_argument("--version", type=str, default="classical", help="Version tag in output filenames.")
     p.add_argument("--out-dir", type=str, default="tournament_analysis/diagnostics", help="Output report directory.")
     return p
@@ -165,6 +166,7 @@ def run_pipeline(args: argparse.Namespace) -> tuple[Path, Path, dict]:
             dev_prof = analyze_concept_preferences(
                 items, depths=depths, multipv=args.multipv, temperature=args.temperature,
                 engine="classical", oracle=oracle, oracle_depth=args.oracle_depth,
+                workers=args.workers,
             )
             s_entry: dict = {
                 "n": len(items),
@@ -185,7 +187,7 @@ def run_pipeline(args: argparse.Namespace) -> tuple[Path, Path, dict]:
             if args.compare_old:
                 base_prof = analyze_concept_preferences(
                     items, depths=depths, multipv=args.multipv, temperature=args.temperature,
-                    engine="classical_old", oracle=None,
+                    engine="classical_old", oracle=None, workers=args.workers,
                 )
                 s_entry["base"] = {
                     "by_depth": {
@@ -202,7 +204,7 @@ def run_pipeline(args: argparse.Namespace) -> tuple[Path, Path, dict]:
             oracle.close()
 
     bm_pool = [p for p in (tac + endg) if p.best_moves_uci]
-    traces, fg_summary = detect_forgotten_solutions(bm_pool, depths=depths, engine="classical")
+    traces, fg_summary = detect_forgotten_solutions(bm_pool, depths=depths, engine="classical", workers=args.workers)
 
     by_cat: dict[str, dict] = {}
     for tr in traces:

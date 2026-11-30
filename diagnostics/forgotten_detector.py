@@ -1,6 +1,8 @@
 """Module 4: Forgotten Solutions detector and RootMoveTrace pruning auditor."""
 from __future__ import annotations
 
+import concurrent.futures
+import threading
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
@@ -318,6 +320,7 @@ def detect_forgotten_solutions(
     engine: str = "classical",
     ctx=None,
     tt=None,
+    workers: int = 1,
 ) -> tuple[list[ForgottenSolutionTrace], dict[str, int]]:
     """
     Scan EPD positions with known `best_moves_uci` across `depths` and flag any puzzle
@@ -333,13 +336,13 @@ def detect_forgotten_solutions(
     elif tt is None:
         tt = ctx.transposition_table
 
+    bm_positions = [p for p in positions if p.best_moves_uci]
     traces: list[ForgottenSolutionTrace] = []
-    summary = {"total_with_bm": 0, "solved_at_d_max": 0, "never_solved": 0, "forgotten": 0}
+    summary = {"total_with_bm": len(bm_positions), "solved_at_d_max": 0, "never_solved": 0, "forgotten": 0}
+    if not bm_positions:
+        return traces, summary
 
-    for pos in positions:
-        if not pos.best_moves_uci:
-            continue
-        summary["total_with_bm"] += 1
+    def _scan_one(pos: EpdPosition, w_ctx, w_tt) -> tuple[str, Optional[ForgottenSolutionTrace]]:
         pb, ob, gs = parse_fen(pos.fen)
         bm_set = set(pos.best_moves_uci)
 
@@ -348,7 +351,7 @@ def detect_forgotten_solutions(
         for d in depths:
             pol = extract_engine_policy(
                 pb, ob, gs, depth=d, multipv=0, temperature=50.0,
-                ctx=ctx, tt=tt, engine=engine,
+                ctx=w_ctx, tt=w_tt, engine=engine,
             )
             if not pol.ranked_moves:
                 break
@@ -362,56 +365,73 @@ def detect_forgotten_solutions(
                 final_pol = pol
 
         if final_pol is None or not final_pol.ranked_moves:
-            continue
+            return "skip", None
 
         top_uci = final_pol.ranked_moves[0][1]
         top_sc = final_pol.ranked_moves[0][2]
         if top_uci in bm_set:
-            summary["solved_at_d_max"] += 1
-            continue
+            return "solved", None
 
         if shallow_hit is None:
-            summary["never_solved"] += 1
-            continue
+            return "never", None
 
-        summary["forgotten"] += 1
         sh_d, sh_uci, sh_sc = shallow_hit
         sc_dmax = next((sc for _m, uci, sc in final_pol.ranked_moves if uci == sh_uci), top_sc)
         if engine == "classical":
-            traces.append(
-                _trace_forgotten_move(
-                    pos=pos,
-                    solution_uci=sh_uci,
-                    shallow_d=sh_d,
-                    d_max=d_max,
-                    d_max_best_uci=top_uci,
-                    score_shallow=sh_sc,
-                    score_d_max=sc_dmax,
-                    winner_score_d_max=top_sc,
-                    ctx=ctx,
-                    tt=tt,
-                )
+            tr = _trace_forgotten_move(
+                pos=pos,
+                solution_uci=sh_uci,
+                shallow_d=sh_d,
+                d_max=d_max,
+                d_max_best_uci=top_uci,
+                score_shallow=sh_sc,
+                score_d_max=sc_dmax,
+                winner_score_d_max=top_sc,
+                ctx=w_ctx,
+                tt=w_tt,
             )
         else:
-            traces.append(
-                ForgottenSolutionTrace(
-                    epd_id=pos.epd_id,
-                    fen=pos.fen,
-                    category=pos.category,
-                    solution_uci=sh_uci,
-                    best_shallow_depth=sh_d,
-                    d_max=d_max,
-                    d_max_best_uci=top_uci,
-                    score_at_shallow=sh_sc,
-                    score_at_d_max=sc_dmax,
-                    winner_score_at_d_max=top_sc,
-                    move_category=classify_move_category(pos.fen, sh_uci),
-                    move_picker_rank=-1,
-                    lmr_reduction_1024=0,
-                    pruned_reasons=(),
-                    restored_by_toggles=(),
-                    child_diag={},
-                )
+            tr = ForgottenSolutionTrace(
+                epd_id=pos.epd_id,
+                fen=pos.fen,
+                category=pos.category,
+                solution_uci=sh_uci,
+                best_shallow_depth=sh_d,
+                d_max=d_max,
+                d_max_best_uci=top_uci,
+                score_at_shallow=sh_sc,
+                score_at_d_max=sc_dmax,
+                winner_score_at_d_max=top_sc,
+                move_category=classify_move_category(pos.fen, sh_uci),
+                move_picker_rank=-1,
+                lmr_reduction_1024=0,
+                pruned_reasons=(),
+                restored_by_toggles=(),
+                child_diag={},
             )
+        return "forgotten", tr
+
+    if workers <= 1 or len(bm_positions) <= 1:
+        results = [_scan_one(pos, ctx, tt) for pos in bm_positions]
+    else:
+        first_res = _scan_one(bm_positions[0], ctx, tt)
+        tls = threading.local()
+
+        def _worker(pos: EpdPosition):
+            if not hasattr(tls, "ctx"):
+                tls.tt, tls.ctx = make_diag_context(engine=engine, tt_mb=8)
+            return _scan_one(pos, tls.ctx, tls.tt)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            results = [first_res] + list(ex.map(_worker, bm_positions[1:]))
+
+    for status, tr in results:
+        if status == "solved":
+            summary["solved_at_d_max"] += 1
+        elif status == "never":
+            summary["never_solved"] += 1
+        elif status == "forgotten" and tr is not None:
+            summary["forgotten"] += 1
+            traces.append(tr)
 
     return traces, summary

@@ -289,13 +289,27 @@ def _print_comparison(label: str, new_games, new_sats, old_games, elapsed: float
 
 
 def run_tactical_solve_check(depth: int = 12, workers: int = 12) -> None:
-    puzzles = []
-    for name in ("bratko-kopec.epd", "kaufman.epd", "lct2.epd", "nolot.epd"):
+    tac_names = (
+        "bratko-kopec.epd",
+        "kaufman.epd",
+        "lct2.epd",
+        "nolot.epd",
+        "silent-but-deadly.epd",
+        "hard-mates-blass-uri.epd",
+    )
+    end_names = ("fortresses.epd",)
+    tac_puzzles = []
+    for name in tac_names:
         p = ROOT / "data" / "epd" / name
         if p.exists():
-            puzzles.extend(x for x in load_epd_file(p, category=name) if x.best_moves_uci)
+            tac_puzzles.extend(x for x in load_epd_file(p, category=name) if x.best_moves_uci)
+    end_puzzles = []
+    for name in end_names:
+        p = ROOT / "data" / "epd" / name
+        if p.exists():
+            end_puzzles.extend(x for x in load_epd_file(p, category=name) if x.best_moves_uci)
 
-    def _solve(is_new: bool):
+    def _solve(is_new: bool, puzzles):
         def _one(pos):
             tt, ctx = _make_new_ctx(16) if is_new else _make_old_ctx(16)
             if is_new:
@@ -319,14 +333,17 @@ def run_tactical_solve_check(depth: int = 12, workers: int = 12) -> None:
             res = list(ex.map(_one, puzzles))
         return sum(1 for ok, _ in res if ok), sum(n for _, n in res)
 
-    old_ok, old_nodes = _solve(False)
-    new_ok, new_nodes = _solve(True)
-    print(
-        f"Tactical Solve ({len(puzzles)} EPDs @ D{depth}): "
-        f"Old={old_ok}/{len(puzzles)} ({old_nodes:,} n) -> "
-        f"New S-9a={new_ok}/{len(puzzles)} ({new_nodes:,} n, {(new_nodes-old_nodes)/old_nodes*100:+.2f}%)",
-        flush=True,
-    )
+    for label, pset in (("Tactical Solve", tac_puzzles), ("Fortress Solve", end_puzzles)):
+        if not pset:
+            continue
+        old_ok, old_nodes = _solve(False, pset)
+        new_ok, new_nodes = _solve(True, pset)
+        print(
+            f"{label} ({len(pset)} EPDs @ D{depth}): "
+            f"Old={old_ok}/{len(pset)} ({old_nodes:,} n) -> "
+            f"New S-9a={new_ok}/{len(pset)} ({new_nodes:,} n, {(new_nodes-old_nodes)/old_nodes*100:+.2f}%)",
+            flush=True,
+        )
 
 
 def main() -> None:
