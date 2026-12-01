@@ -39,11 +39,13 @@ from chess_engine.classical.constants import (
     CAPTURE_ORDER_VICTIM_MULT,
     CORRECTION_HISTORY_SIZE,
     DELTA_PRUNING_MARGIN,
+    FIFTY_MOVE_RULE_LIMIT,
     HISTORY_AGE_MAIN_DEN,
     HISTORY_AGE_MAIN_NUM,
     HISTORY_MAX_CAPTURE,
     LOW_PLY_HISTORY_AGE_RESET,
     MATE_IN_MAX_PLY,
+    MATE_SCORE,
     MAX_PLY,
     NO_MOVE,
     PAWN,
@@ -87,6 +89,7 @@ from chess_engine.classical.search import (
     _search,
     _u16,
     _update_aspiration_average_score,
+    _value_from_tt,
     collect_hist_diag_dict,
     get_next_move,
     iterative_deepening_search,
@@ -945,6 +948,55 @@ class TestWave3S9bHistoryAging(unittest.TestCase):
         self.assertGreater(int(ns1), 0)
         self.assertEqual(int(ctx.continuation_history[2, 1, 18, 7, 45]), 432)
         self.assertEqual(int(ctx.capture_history[0, 63, 0]), 654)
+        make_move(pb, ob, gs, mv1)
+        mv2, _sc2, _ns2, _qs2, _th2, d2 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=2,
+        )
+        self.assertEqual(int(d2), 5)
+        self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+
+
+class TestWave3S12SearchRefinements(unittest.TestCase):
+    def test_s12_source_contracts(self):
+        src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
+        self.assertNotIn("DIAG_SIZE", src)
+        self.assertIn("def _value_from_tt(", src)
+        self.assertIn("if not is_currently_in_check and static_score != -INFINITY and static_score >= beta:\n        improving = True", src)
+
+    def test_value_from_tt_high_rule50_mate_downgrade(self):
+        # Mate in 12 at hmc=90 (12 > 100 - 90): downgrade to known-win band
+        raw_win = MATE_SCORE - 12
+        self.assertEqual(
+            int(_value_from_tt(np.int32(raw_win), np.int32(3), np.int32(90))),
+            VALUE_KNOWN_WIN,
+        )
+        # Mated in 12 at hmc=90: downgrade to known-loss band
+        raw_loss = -MATE_SCORE + 12
+        self.assertEqual(
+            int(_value_from_tt(np.int32(raw_loss), np.int32(3), np.int32(90))),
+            -VALUE_KNOWN_WIN,
+        )
+        # Reachable mate in 6 at hmc=90 (6 <= 10): preserve ply-adjusted mate score
+        raw_ok = MATE_SCORE - 6
+        self.assertEqual(
+            int(_value_from_tt(np.int32(raw_ok), np.int32(4), np.int32(90))),
+            MATE_SCORE - 6 - 4,
+        )
+        # Normal non-mate score untouched
+        self.assertEqual(int(_value_from_tt(np.int32(250), np.int32(4), np.int32(90))), 250)
+        self.assertGreater(FIFTY_MOVE_RULE_LIMIT, 90)
+
+    def test_s12_search_smoke_1t_2t(self):
+        _, ctx = _make_context(tt_mb=4)
+        pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 90 46")
+        mv1, _sc1, ns1, _qs1, _th1, d1 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=1,
+        )
+        self.assertEqual(int(d1), 5)
+        self.assertGreater(int(ns1), 0)
+        self.assertIn(int(mv1), [int(m) for m in generate_legal_moves(pb, ob, gs)])
         make_move(pb, ob, gs, mv1)
         mv2, _sc2, _ns2, _qs2, _th2, d2 = iterative_deepening_search(
             pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},

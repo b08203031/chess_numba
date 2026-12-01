@@ -538,6 +538,21 @@ def _is_qs_stalemate_jit(piece_bbs, occupancy_bbs, side_to_move):
     return True
 
 
+@numba.njit(cache=True, inline='always')
+def _value_from_tt(raw_score, ply, halfmove_clock):
+    """Adjust TT mate scores relative to ply, downgrading mates unreachable before 50-move draw."""
+    score = np.int32(min(max(np.int32(raw_score), np.int32(-MATE_SCORE)), np.int32(MATE_SCORE)))
+    if score > MATE_IN_MAX_PLY:
+        if (MATE_SCORE - score) > (FIFTY_MOVE_RULE_LIMIT - halfmove_clock):
+            return np.int32(VALUE_KNOWN_WIN)
+        return np.int32(score - ply)
+    if score < -MATE_IN_MAX_PLY:
+        if (MATE_SCORE + score) > (FIFTY_MOVE_RULE_LIMIT - halfmove_clock):
+            return np.int32(-VALUE_KNOWN_WIN)
+        return np.int32(score + ply)
+    return score
+
+
 @numba.njit(quiescence_search_return_type(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.int32, numba.int32, numba.int32, search_context_type, numba.int32, numba.boolean), cache=True, nogil=True, boundscheck=False, fastmath=True)
 def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, search_context, q_ply, is_pv):
     q_nodes = np.uint64(1)
@@ -593,9 +608,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
     )
     qs_tt_score = np.int32(0)
     if qs_tt_flag != TT_FLAG_NONE:
-        qs_tt_score = np.int32(min(max(qs_tt_score_raw, -MATE_SCORE), MATE_SCORE))
-        if qs_tt_score > MATE_IN_MAX_PLY: qs_tt_score -= ply
-        elif qs_tt_score < -MATE_IN_MAX_PLY: qs_tt_score += ply
+        qs_tt_score = _value_from_tt(qs_tt_score_raw, ply, halfmove_clock_qs)
 
         if not is_pv:
             should_cutoff = False
@@ -669,7 +682,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
 
         futility_base = np.int32(stand_pat + search_context.tune[TUNE_DELTA_MARGIN])
         best_eval = stand_pat
-        if qs_tt_flag != TT_FLAG_NONE and not is_decisive(qs_tt_score):
+        if qs_tt_flag != TT_FLAG_NONE and not is_win(qs_tt_score) and not is_loss(qs_tt_score):
             if qs_tt_flag == TT_FLAG_EXACT:
                 best_eval = qs_tt_score
             elif qs_tt_flag == TT_FLAG_BETA and qs_tt_score > best_eval:
@@ -1498,11 +1511,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         #       OR the TT move is NOT the excluded move.
         #    f. (P1) halfmove < TT_CUTOFF_HALFMOVE_MAX to avoid GHI pollution near 50-move rule.
         if ply > 0 and not is_pv and not is_exclusion_search and halfmove_clock < TT_CUTOFF_HALFMOVE_MAX:
-            tt_score = tt_score_raw
-
-            # Adjust mate scores relative to the current ply
-            if tt_score > MATE_IN_MAX_PLY: tt_score -= ply
-            elif tt_score < -MATE_IN_MAX_PLY: tt_score += ply
+            tt_score = _value_from_tt(tt_score_raw, ply, halfmove_clock)
 
             # Apply 50-move scale down immediately to TT scores to avoid overlooking impending draws
             if fifty_move_scale < FIFTY_MOVE_MAX_SCALE and abs(tt_score) < MATE_IN_MAX_PLY:
@@ -1548,9 +1557,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                     unmake_move(piece_bbs, occupancy_bbs, game_state, tt_move, unmake_info)
                                     
                                     if child_tt_flag != TT_FLAG_NONE:
-                                        child_score = np.int32(min(max(child_tt_score_raw, -MATE_SCORE), MATE_SCORE))
-                                        if child_score > MATE_IN_MAX_PLY: child_score -= (ply + 1)
-                                        elif child_score < -MATE_IN_MAX_PLY: child_score += (ply + 1)
+                                        child_score = _value_from_tt(child_tt_score_raw, ply + 1, child_halfmove_clock)
                                         
                                         if tt_score_ge_beta != (-child_score >= beta):
                                             run_cutoff = False
@@ -1665,11 +1672,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         
         # --- H2 Enhancement: Refine tt_refined_eval using trusted TT Score Bounds ---
         if tt_hit and not is_exclusion_search:
-            tt_score_adj = tt_score_raw
-            
-            # Adjust mate scores relative to current ply
-            if tt_score_adj > MATE_IN_MAX_PLY: tt_score_adj -= ply
-            elif tt_score_adj < -MATE_IN_MAX_PLY: tt_score_adj += ply
+            tt_score_adj = _value_from_tt(tt_score_raw, ply, halfmove_clock)
 
             trusted_bound_depth = tt_depth >= max(1, depth - 2)
             trusted_exact_depth = tt_depth >= depth
@@ -1803,7 +1806,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             if rfp_depth_factor < 1:
                 rfp_depth_factor = 1
             rfp_margin = rfp_multiplier * rfp_depth_factor
-                
+
             if tt_refined_eval - rfp_margin >= beta:
                 if not static_eval_is_full:
                     raw_static_eval, static_score, improving, cached_pinned_white, cached_pinned_black = compute_full_corrected_static_eval(
@@ -1977,6 +1980,10 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         _diag_add(search_context, DIAG_NMP_CUT)
                         return (np.int32(null_move_score), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
+    # Wave 3-9 S-12a: SF19 Step 10 improving |= staticEval >= beta
+    if not is_currently_in_check and static_score != -INFINITY and static_score >= beta:
+        improving = True
+
     # =========================================================================
     # Step 11. Internal Iterative Reduction (IIR) (SF19 Step 11)
     # =========================================================================
@@ -2004,11 +2011,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             probcut_beta_s12 = beta + PROBCUT_TT_SHORTCUT_MARGIN
             if tt_flag == TT_FLAG_BETA or tt_flag == TT_FLAG_EXACT:
                 if tt_depth >= depth - probcut_r:
-                    tt_score_s12 = tt_score_raw
-                    if tt_score_s12 > MATE_IN_MAX_PLY:
-                        tt_score_s12 -= ply
-                    elif tt_score_s12 < -MATE_IN_MAX_PLY:
-                        tt_score_s12 += ply
+                    tt_score_s12 = _value_from_tt(tt_score_raw, ply, halfmove_clock)
 
                     if fifty_move_scale < FIFTY_MOVE_MAX_SCALE and abs(tt_score_s12) < MATE_IN_MAX_PLY:
                         tt_score_s12 = tt_score_s12 * fifty_move_scale // FIFTY_MOVE_MAX_SCALE
