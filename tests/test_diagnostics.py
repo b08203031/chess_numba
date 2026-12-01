@@ -42,6 +42,7 @@ from diagnostics.eval_breakdown import (
     mirror_board,
 )
 from diagnostics.forgotten_detector import classify_move_category, detect_forgotten_solutions
+from diagnostics.long_warm_bench import run_fixed_nodes_warm_depth, run_long_warm_sequence
 from diagnostics.policy_extractor import make_diag_context
 from diagnostics.variant_ab import mcnemar_exact_p
 
@@ -210,6 +211,26 @@ class TestDiagnosticsAcceptance(unittest.TestCase):
         self.assertEqual(mcnemar_exact_p(0, 0), 1.0)
         self.assertAlmostEqual(mcnemar_exact_p(10, 2), 0.03857421875, delta=1e-4)
         self.assertEqual(mcnemar_exact_p(3, 9), mcnemar_exact_p(9, 3))
+
+    def test_6_fixed_replay_trajectory_and_depth_bench(self):
+        fens = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+        ]
+        old_g, _s, _t, moves = run_long_warm_sequence(
+            fens, False, plies=4, depth=5, workers=2, return_moves=True
+        )
+        new_g, _s2, _t2, new_moves = run_long_warm_sequence(
+            fens, True, plies=4, depth=5, workers=2, replay_moves=moves, return_moves=True
+        )
+        self.assertEqual([len(g) for g in old_g], [len(g) for g in new_g])
+        self.assertEqual(new_moves, moves)
+        d_res = run_fixed_nodes_warm_depth(
+            fens[:1], moves[:1], is_new=True, nodes_limit=5000, max_depth=32, workers=1
+        )
+        self.assertEqual(len(d_res["depths"]), len(moves[0]))
+        self.assertGreaterEqual(d_res["mean_d"], 1.0)
+        self.assertGreater(d_res["nps"], 0.0)
 
 
 if __name__ == "__main__":

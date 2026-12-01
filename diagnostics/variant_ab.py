@@ -42,6 +42,7 @@ from diagnostics.long_warm_bench import (
     _load_long_positions,
     _make_new_ctx,
     _make_old_ctx,
+    _matched_ply_stats,
     load_epd_file,
     run_long_warm_sequence,
 )
@@ -169,9 +170,10 @@ VARIANTS: dict[str, tuple] = {
     "s9a_prod": (_age_s9a_exact, {}),
     "s9a_pawn_half": (_age_s9a_pawn_half, {}),
     "s9a_lph0": (_age_s9a_lph0, {}),
-    "s9a_pawn_half_lph0": (None, {}),
+    "s9a_pawn_half_lph0": (_age_s9a_pawn_half_lph0, {}),
     "s9a_contthr_m2000": (_age_s9a_exact, {TUNE_CONT_PRUNE_THR: -2000}),
     "s9a_contthr_m2600": (_age_s9a_exact, {TUNE_CONT_PRUNE_THR: -2600}),
+    "live_prod": (None, {}),
 }
 
 
@@ -323,7 +325,7 @@ def _render_markdown(payload: dict) -> str:
         "# S-9a Component & Continuation-Pruning Ablation Report",
         "",
         f"* **Timestamp**: `{payload['timestamp']}`",
-        f"* **Warm Sequence**: `{payload['config']['games']}x{payload['config']['plies']} @ D{payload['config']['depth']}`",
+        f"* **Warm Sequence**: `{payload['config']['games']}x{payload['config']['plies']} @ D{payload['config']['depth']}` (fixed replay)",
         f"* **Solve Check**: `Tactical = {tac_n}`, `Fortress = {frt_n}` `@ D{payload['config']['puzzle_depth']}`",
         f"* **Pruning Counters**: First `{payload['config']['diag_puzzles']}` tactical EPDs `@ D{payload['config']['puzzle_depth']}` (`per 1k nodes`)",
         "",
@@ -341,13 +343,13 @@ def _render_markdown(payload: dict) -> str:
         delta_pct = (oa["warm_total"] - ext["warm_total"]) / ext["warm_total"] * 100.0
         lines.append(
             f"* `old_aging` (monkeypatch): Tactical=`{oa['tac_solved']}/{tac_n}`, Fortress=`{oa['frt_solved']}/{frt_n}`, "
-            f"Warm=`{oa['warm_total']:,} n` (`{delta_pct:+.3f}%` vs `classical_old`)"
+            f"Warm=`{oa['warm_total']:,} n` (`{delta_pct:+.3f}%` vs `classical_old`, gm_ply=`{oa.get('warm_gm_ply_vs_ext', 1.0):.4f}`)"
         )
     lines.extend([
         "",
-        "## Variant Summary (`McNemar b=ref_only, c=var_only`)",
+        "## Variant Summary (`McNemar b=ref_only, c=var_only`, `fixed replay`)",
         "",
-        "| Variant | Tac Solved | vs old_aging (b/c, p) | vs s9a_prod (b/c, p) | Frt Solved | Warm Nodes (vs old_aging) | E / M / L (%) | hist /1k | lmp /1k | lmr /1k | fp /1k | seeQ /1k |",
+        "| Variant | Tac Solved | vs old_aging (b/c, p) | vs s9a_prod (b/c, p) | Frt Solved | Warm Nodes (vs old_aging, gm_ply) | E / M / L (%) | hist /1k | lmp /1k | lmr /1k | fp /1k | seeQ /1k |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ])
     for name in payload["variant_order"]:
@@ -360,6 +362,7 @@ def _render_markdown(payload: dict) -> str:
         ts9_str = f"{ts9['b_ref_only']}/{ts9['c_var_only']} ({ts9['p']:.4f})" if ts9 else "ref"
         wb = v["warm_buckets"]
         w_pct = (v["warm_total"] - oa["warm_total"]) / oa["warm_total"] * 100.0 if oa else 0.0
+        gm_ply = v.get("warm_gm_ply", 1.0)
         eml = (
             f"{(wb['Early']-oa['warm_buckets']['Early'])/oa['warm_buckets']['Early']*100:+.1f} / "
             f"{(wb['Mid']-oa['warm_buckets']['Mid'])/oa['warm_buckets']['Mid']*100:+.1f} / "
@@ -369,7 +372,7 @@ def _render_markdown(payload: dict) -> str:
         pc = v["pruning"]
         lines.append(
             f"| `{name}` | `{v['tac_solved']}/{tac_n}` | `{to_str}` | `{ts9_str}` | `{v['frt_solved']}/{frt_n}` | "
-            f"`{v['warm_total']:,}` (`{w_pct:+.2f}%`) | `{eml}` | "
+            f"`{v['warm_total']:,}` (`{w_pct:+.2f}%`, `{gm_ply:.4f}`) | `{eml}` | "
             f"`{pc['hist_prune_per_1k']:.2f}` | `{pc['lmp_skip_per_1k']:.2f}` | `{pc['lmr_try_per_1k']:.2f}` | "
             f"`{pc['fp_skip_per_1k']:.2f}` | `{pc['see_quiet_skip_per_1k']:.2f}` |"
         )
@@ -390,11 +393,13 @@ def run_ablation(args: argparse.Namespace) -> tuple[Path, Path, dict]:
 
     _warmup_all([VARIANTS[n][0] for n in selected])
 
-    # External reference: real classical_old
+    # External reference: real classical_old (also captures shared fixed replay trajectories)
     t0 = time.perf_counter()
     ext_tac = _run_solve_set(tactical, args.puzzle_depth, args.workers, is_new=False)
     ext_frt = _run_solve_set(fortress, args.puzzle_depth, args.workers, is_new=False)
-    ext_warm, _, ext_warm_t = run_long_warm_sequence(warm_fens, False, plies=args.plies, depth=args.depth, workers=args.workers)
+    ext_warm, _, ext_warm_t, ext_moves = run_long_warm_sequence(
+        warm_fens, False, plies=args.plies, depth=args.depth, workers=args.workers, return_moves=True
+    )
     ext_info = {
         "tac_solved": sum(1 for ok, _ in ext_tac.values() if ok),
         "tac_nodes": sum(n for _, n in ext_tac.values()),
@@ -409,7 +414,7 @@ def run_ablation(args: argparse.Namespace) -> tuple[Path, Path, dict]:
         "elapsed_s": time.perf_counter() - t0,
     }
     print(
-        f"classical_old    | Tac={ext_info['tac_solved']}/{len(tactical)} Frt={ext_info['frt_solved']}/{len(fortress)} | Warm={ext_info['warm_total']:,}",
+        f"classical_old    | Tac={ext_info['tac_solved']}/{len(tactical)} Frt={ext_info['frt_solved']}/{len(fortress)} | Warm={ext_info['warm_total']:,} (fixed replay)",
         flush=True,
     )
 
@@ -417,6 +422,7 @@ def run_ablation(args: argparse.Namespace) -> tuple[Path, Path, dict]:
     var_results: dict[str, dict] = {}
     tac_maps: dict[str, dict[str, tuple[bool, int]]] = {}
     frt_maps: dict[str, dict[str, tuple[bool, int]]] = {}
+    warm_maps: dict[str, list[list[int]]] = {}
 
     try:
         for name in selected:
@@ -428,18 +434,23 @@ def run_ablation(args: argparse.Namespace) -> tuple[Path, Path, dict]:
             tac_res = _run_solve_set(tactical, args.puzzle_depth, args.workers, is_new=True, ctx_hook=hook)
             frt_res = _run_solve_set(fortress, args.puzzle_depth, args.workers, is_new=True, ctx_hook=hook)
             warm_g, _, _ = run_long_warm_sequence(
-                warm_fens, True, plies=args.plies, depth=args.depth, workers=args.workers, ctx_hook=hook
+                warm_fens, True, plies=args.plies, depth=args.depth, workers=args.workers, ctx_hook=hook, replay_moves=ext_moves
             )
             pruning = _run_pruning_counters(diag_subset, args.puzzle_depth, args.workers, ctx_hook=hook)
 
+            gm_ext, w_ext, l_ext = _matched_ply_stats(warm_g, ext_warm)
             tac_maps[name] = tac_res
             frt_maps[name] = frt_res
+            warm_maps[name] = warm_g
             var_results[name] = {
                 "tac_solved": sum(1 for ok, _ in tac_res.values() if ok),
                 "tac_nodes": sum(n for _, n in tac_res.values()),
                 "frt_solved": sum(1 for ok, _ in frt_res.values() if ok),
                 "frt_nodes": sum(n for _, n in frt_res.values()),
                 "warm_total": sum(sum(g) for g in warm_g),
+                "warm_gm_ply_vs_ext": gm_ext,
+                "warm_gm_ply": gm_ext,
+                "warm_wl_vs_ext": [w_ext, l_ext],
                 "warm_buckets": {
                     "Early": sum(_bucket_sum(warm_g, 0, seg)),
                     "Mid": sum(_bucket_sum(warm_g, seg, 2 * seg)),
@@ -451,12 +462,20 @@ def run_ablation(args: argparse.Namespace) -> tuple[Path, Path, dict]:
                 "fortress_per_puzzle": {k: {"solved": ok, "nodes": n} for k, (ok, n) in frt_res.items()},
             }
             print(
-                f"{name:17s} | Tac={var_results[name]['tac_solved']:3d}/{len(tactical)} Frt={var_results[name]['frt_solved']:2d}/{len(fortress)} "
-                f"| Warm={var_results[name]['warm_total']:,} | hist={pruning['hist_prune_per_1k']:.2f}/1k lmp={pruning['lmp_skip_per_1k']:.2f}/1k ({var_results[name]['elapsed_s']:.1f}s)",
+                f"{name:18s} | Tac={var_results[name]['tac_solved']:3d}/{len(tactical)} Frt={var_results[name]['frt_solved']:2d}/{len(fortress)} "
+                f"| Warm={var_results[name]['warm_total']:,} gm_ext={gm_ext:.4f} ({w_ext}W/{l_ext}L) "
+                f"| hist={pruning['hist_prune_per_1k']:.2f}/1k lmp={pruning['lmp_skip_per_1k']:.2f}/1k ({var_results[name]['elapsed_s']:.1f}s)",
                 flush=True,
             )
     finally:
         _search_mod._age_history_tables_jit = orig_age
+
+    if "old_aging" in warm_maps:
+        oa_warm = warm_maps["old_aging"]
+        for name in selected:
+            gm_oa, w_oa, l_oa = _matched_ply_stats(warm_maps[name], oa_warm)
+            var_results[name]["warm_gm_ply"] = gm_oa
+            var_results[name]["warm_wl_vs_old_aging"] = [w_oa, l_oa]
 
     # Compute McNemar exact tests vs old_aging and vs s9a_prod
     for ref_name, field in (("old_aging", "vs_old_aging"), ("s9a_prod", "vs_s9a_prod")):

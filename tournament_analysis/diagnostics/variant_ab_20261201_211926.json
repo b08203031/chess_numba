@@ -1,0 +1,8560 @@
+{
+  "timestamp": "20261201_211926",
+  "config": {
+    "games": 48,
+    "plies": 24,
+    "depth": 13,
+    "puzzle_depth": 12,
+    "diag_puzzles": 60,
+    "workers": 12
+  },
+  "counts": {
+    "tactical": 240,
+    "fortress": 154
+  },
+  "variant_order": [
+    "old_aging",
+    "s9a_prod",
+    "s9a_lph0",
+    "s9a_pawn_half_lph0",
+    "live_prod"
+  ],
+  "classical_old": {
+    "tac_solved": 164,
+    "tac_nodes": 25110182,
+    "frt_solved": 9,
+    "frt_nodes": 13102555,
+    "warm_total": 79184656,
+    "warm_buckets": {
+      "Early": 28718424,
+      "Mid": 26592711,
+      "Late": 23873521
+    },
+    "elapsed_s": 26.830018899869174
+  },
+  "variants": {
+    "old_aging": {
+      "tac_solved": 168,
+      "tac_nodes": 24696719,
+      "frt_solved": 8,
+      "frt_nodes": 13527081,
+      "warm_total": 101303190,
+      "warm_gm_ply_vs_ext": 1.2584200366823093,
+      "warm_gm_ply": 1.0,
+      "warm_wl_vs_ext": [
+        396,
+        698
+      ],
+      "warm_buckets": {
+        "Early": 35278730,
+        "Mid": 32980034,
+        "Late": 33044426
+      },
+      "pruning": {
+        "nodes": 6111825.0,
+        "hist_prune_cnt": 265559.0,
+        "hist_prune_per_1k": 43.45003333701472,
+        "lmp_skip_cnt": 11823520.0,
+        "lmp_skip_per_1k": 1934.5318296908044,
+        "lmr_try_cnt": 761617.0,
+        "lmr_try_per_1k": 124.61367922020018,
+        "fp_skip_cnt": 141013.0,
+        "fp_skip_per_1k": 23.072159297754762,
+        "see_quiet_skip_cnt": 173356.0,
+        "see_quiet_skip_per_1k": 28.36403201989586
+      },
+      "elapsed_s": 31.347889099735767,
+      "tactical_per_puzzle": {
+        "BK.01": {
+          "solved": false,
+          "nodes": 79480
+        },
+        "BK.02": {
+          "solved": true,
+          "nodes": 84872
+        },
+        "BK.03": {
+          "solved": false,
+          "nodes": 122648
+        },
+        "BK.04": {
+          "solved": true,
+          "nodes": 45048
+        },
+        "BK.05": {
+          "solved": true,
+          "nodes": 101116
+        },
+        "BK.06": {
+          "solved": true,
+          "nodes": 98319
+        },
+        "BK.07": {
+          "solved": false,
+          "nodes": 103183
+        },
+        "BK.08": {
+          "solved": true,
+          "nodes": 28456
+        },
+        "BK.09": {
+          "solved": false,
+          "nodes": 121528
+        },
+        "BK.10": {
+          "solved": false,
+          "nodes": 119829
+        },
+        "BK.11": {
+          "solved": true,
+          "nodes": 116425
+        },
+        "BK.12": {
+          "solved": true,
+          "nodes": 66215
+        },
+        "BK.13": {
+          "solved": true,
+          "nodes": 176277
+        },
+        "BK.14": {
+          "solved": true,
+          "nodes": 31313
+        },
+        "BK.15": {
+          "solved": true,
+          "nodes": 30106
+        },
+        "BK.16": {
+          "solved": true,
+          "nodes": 17096
+        },
+        "BK.17": {
+          "solved": false,
+          "nodes": 166428
+        },
+        "BK.18": {
+          "solved": true,
+          "nodes": 94783
+        },
+        "BK.19": {
+          "solved": true,
+          "nodes": 33586
+        },
+        "BK.20": {
+          "solved": false,
+          "nodes": 133545
+        },
+        "BK.21": {
+          "solved": true,
+          "nodes": 41407
+        },
+        "BK.22": {
+          "solved": false,
+          "nodes": 105214
+        },
+        "BK.23": {
+          "solved": false,
+          "nodes": 174404
+        },
+        "BK.24": {
+          "solved": false,
+          "nodes": 148497
+        },
+        "kaufman.1": {
+          "solved": false,
+          "nodes": 168470
+        },
+        "kaufman.2": {
+          "solved": false,
+          "nodes": 72141
+        },
+        "kaufman.3": {
+          "solved": true,
+          "nodes": 64767
+        },
+        "kaufman.5": {
+          "solved": true,
+          "nodes": 62822
+        },
+        "kaufman.8": {
+          "solved": false,
+          "nodes": 92546
+        },
+        "kaufman.9": {
+          "solved": true,
+          "nodes": 56099
+        },
+        "kaufman.11": {
+          "solved": true,
+          "nodes": 120037
+        },
+        "kaufman.12": {
+          "solved": false,
+          "nodes": 165802
+        },
+        "kaufman.16": {
+          "solved": true,
+          "nodes": 132670
+        },
+        "kaufman.18": {
+          "solved": true,
+          "nodes": 105444
+        },
+        "kaufman.22": {
+          "solved": false,
+          "nodes": 81595
+        },
+        "kaufman.23": {
+          "solved": true,
+          "nodes": 37512
+        },
+        "kaufman.24": {
+          "solved": false,
+          "nodes": 66447
+        },
+        "LCTII.POS.01": {
+          "solved": true,
+          "nodes": 142418
+        },
+        "LCTII.POS.02": {
+          "solved": true,
+          "nodes": 169247
+        },
+        "LCTII.POS.03": {
+          "solved": true,
+          "nodes": 85188
+        },
+        "LCTII.POS.04": {
+          "solved": false,
+          "nodes": 55054
+        },
+        "LCTII.POS.05": {
+          "solved": false,
+          "nodes": 97957
+        },
+        "LCTII.POS.06": {
+          "solved": false,
+          "nodes": 131333
+        },
+        "LCTII.POS.07": {
+          "solved": true,
+          "nodes": 114980
+        },
+        "LCTII.POS.08": {
+          "solved": false,
+          "nodes": 169247
+        },
+        "LCTII.POS.09 c0 Boissel - Del Gobbo, corr. 1994": {
+          "solved": true,
+          "nodes": 143265
+        },
+        "LCTII.POS.10": {
+          "solved": false,
+          "nodes": 82307
+        },
+        "LCTII.POS.11": {
+          "solved": false,
+          "nodes": 268144
+        },
+        "LCTII.POS.12": {
+          "solved": false,
+          "nodes": 158339
+        },
+        "LCTII.POS.13": {
+          "solved": false,
+          "nodes": 85267
+        },
+        "LCTII.POS.14": {
+          "solved": true,
+          "nodes": 102882
+        },
+        "LCTII.CMB.01": {
+          "solved": false,
+          "nodes": 134196
+        },
+        "LCTII.CMB.02": {
+          "solved": true,
+          "nodes": 29767
+        },
+        "LCTII.CMB.03": {
+          "solved": false,
+          "nodes": 94630
+        },
+        "LCTII.CMB.04": {
+          "solved": true,
+          "nodes": 17080
+        },
+        "LCTII.CMB.05": {
+          "solved": false,
+          "nodes": 118576
+        },
+        "LCTII.CMB.06": {
+          "solved": false,
+          "nodes": 122147
+        },
+        "LCTII.CMB.07": {
+          "solved": false,
+          "nodes": 20887
+        },
+        "LCTII.CMB.08": {
+          "solved": false,
+          "nodes": 241501
+        },
+        "LCTII.CMB.09": {
+          "solved": false,
+          "nodes": 61286
+        },
+        "LCTII.CMB.10": {
+          "solved": false,
+          "nodes": 225095
+        },
+        "LCTII.CMB.11": {
+          "solved": false,
+          "nodes": 52748
+        },
+        "LCTII.CMB.12": {
+          "solved": false,
+          "nodes": 104312
+        },
+        "LCTII.FIN.01": {
+          "solved": true,
+          "nodes": 11117
+        },
+        "LCTII.FIN.02": {
+          "solved": true,
+          "nodes": 16756
+        },
+        "LCTII.FIN.03": {
+          "solved": true,
+          "nodes": 8188
+        },
+        "LCTII.FIN.04": {
+          "solved": false,
+          "nodes": 189671
+        },
+        "LCTII.FIN.05": {
+          "solved": false,
+          "nodes": 36822
+        },
+        "LCTII.FIN.06": {
+          "solved": false,
+          "nodes": 39622
+        },
+        "LCTII.FIN.07": {
+          "solved": false,
+          "nodes": 39512
+        },
+        "LCTII.FIN.08": {
+          "solved": false,
+          "nodes": 21061
+        },
+        "LCTII.FIN.09": {
+          "solved": false,
+          "nodes": 42797
+        },
+        "Position 1": {
+          "solved": true,
+          "nodes": 160584
+        },
+        "Position 2": {
+          "solved": false,
+          "nodes": 189880
+        },
+        "Position 3": {
+          "solved": false,
+          "nodes": 53843
+        },
+        "Position 4": {
+          "solved": false,
+          "nodes": 144681
+        },
+        "Position 5": {
+          "solved": false,
+          "nodes": 104312
+        },
+        "Position 6": {
+          "solved": false,
+          "nodes": 129643
+        },
+        "Position 7": {
+          "solved": false,
+          "nodes": 29696
+        },
+        "Position 8": {
+          "solved": false,
+          "nodes": 176618
+        },
+        "Position 9": {
+          "solved": false,
+          "nodes": 78616
+        },
+        "Position 10": {
+          "solved": true,
+          "nodes": 121554
+        },
+        "Position 11": {
+          "solved": false,
+          "nodes": 129585
+        },
+        "sbd.001": {
+          "solved": true,
+          "nodes": 36114
+        },
+        "sbd.002": {
+          "solved": true,
+          "nodes": 118688
+        },
+        "sbd.003": {
+          "solved": true,
+          "nodes": 82823
+        },
+        "sbd.004": {
+          "solved": true,
+          "nodes": 24029
+        },
+        "sbd.005": {
+          "solved": false,
+          "nodes": 142805
+        },
+        "sbd.006": {
+          "solved": true,
+          "nodes": 75455
+        },
+        "sbd.007": {
+          "solved": true,
+          "nodes": 139692
+        },
+        "sbd.008": {
+          "solved": true,
+          "nodes": 102390
+        },
+        "sbd.009": {
+          "solved": true,
+          "nodes": 77067
+        },
+        "sbd.010": {
+          "solved": true,
+          "nodes": 73048
+        },
+        "sbd.011": {
+          "solved": true,
+          "nodes": 149807
+        },
+        "sbd.012": {
+          "solved": true,
+          "nodes": 74917
+        },
+        "sbd.013": {
+          "solved": true,
+          "nodes": 66127
+        },
+        "sbd.014": {
+          "solved": true,
+          "nodes": 98986
+        },
+        "sbd.015": {
+          "solved": true,
+          "nodes": 97651
+        },
+        "sbd.016": {
+          "solved": true,
+          "nodes": 142125
+        },
+        "sbd.017": {
+          "solved": true,
+          "nodes": 74127
+        },
+        "sbd.018": {
+          "solved": true,
+          "nodes": 33722
+        },
+        "sbd.019": {
+          "solved": true,
+          "nodes": 89278
+        },
+        "sbd.020": {
+          "solved": true,
+          "nodes": 114586
+        },
+        "sbd.021": {
+          "solved": true,
+          "nodes": 109227
+        },
+        "sbd.022": {
+          "solved": false,
+          "nodes": 31117
+        },
+        "sbd.023": {
+          "solved": true,
+          "nodes": 142229
+        },
+        "sbd.024": {
+          "solved": true,
+          "nodes": 105408
+        },
+        "sbd.025": {
+          "solved": true,
+          "nodes": 83749
+        },
+        "sbd.026": {
+          "solved": true,
+          "nodes": 36067
+        },
+        "sbd.027": {
+          "solved": true,
+          "nodes": 73140
+        },
+        "sbd.028": {
+          "solved": true,
+          "nodes": 40498
+        },
+        "sbd.029": {
+          "solved": true,
+          "nodes": 67297
+        },
+        "sbd.030": {
+          "solved": true,
+          "nodes": 33346
+        },
+        "sbd.031": {
+          "solved": true,
+          "nodes": 42892
+        },
+        "sbd.032": {
+          "solved": true,
+          "nodes": 87109
+        },
+        "sbd.033": {
+          "solved": true,
+          "nodes": 152450
+        },
+        "sbd.034": {
+          "solved": false,
+          "nodes": 119920
+        },
+        "sbd.035": {
+          "solved": true,
+          "nodes": 168574
+        },
+        "sbd.036": {
+          "solved": true,
+          "nodes": 188969
+        },
+        "sbd.037": {
+          "solved": true,
+          "nodes": 44861
+        },
+        "sbd.038": {
+          "solved": true,
+          "nodes": 177121
+        },
+        "sbd.039": {
+          "solved": true,
+          "nodes": 80947
+        },
+        "sbd.040": {
+          "solved": true,
+          "nodes": 124892
+        },
+        "sbd.041": {
+          "solved": true,
+          "nodes": 191989
+        },
+        "sbd.042": {
+          "solved": true,
+          "nodes": 95829
+        },
+        "sbd.043": {
+          "solved": true,
+          "nodes": 156574
+        },
+        "sbd.044": {
+          "solved": true,
+          "nodes": 220495
+        },
+        "sbd.045": {
+          "solved": true,
+          "nodes": 125546
+        },
+        "sbd.046": {
+          "solved": true,
+          "nodes": 245588
+        },
+        "sbd.047": {
+          "solved": true,
+          "nodes": 99178
+        },
+        "sbd.048": {
+          "solved": true,
+          "nodes": 74236
+        },
+        "sbd.049": {
+          "solved": true,
+          "nodes": 84004
+        },
+        "sbd.050": {
+          "solved": true,
+          "nodes": 111541
+        },
+        "sbd.051": {
+          "solved": true,
+          "nodes": 122475
+        },
+        "sbd.052": {
+          "solved": true,
+          "nodes": 130863
+        },
+        "sbd.053": {
+          "solved": true,
+          "nodes": 101242
+        },
+        "sbd.054": {
+          "solved": true,
+          "nodes": 106747
+        },
+        "sbd.055": {
+          "solved": true,
+          "nodes": 123290
+        },
+        "sbd.056": {
+          "solved": false,
+          "nodes": 132402
+        },
+        "sbd.057": {
+          "solved": false,
+          "nodes": 130412
+        },
+        "sbd.058": {
+          "solved": false,
+          "nodes": 84532
+        },
+        "sbd.059": {
+          "solved": true,
+          "nodes": 105338
+        },
+        "sbd.060": {
+          "solved": true,
+          "nodes": 154411
+        },
+        "sbd.061": {
+          "solved": true,
+          "nodes": 144783
+        },
+        "sbd.062": {
+          "solved": true,
+          "nodes": 134754
+        },
+        "sbd.063": {
+          "solved": true,
+          "nodes": 142219
+        },
+        "sbd.064": {
+          "solved": false,
+          "nodes": 92870
+        },
+        "sbd.065": {
+          "solved": true,
+          "nodes": 139505
+        },
+        "sbd.066": {
+          "solved": true,
+          "nodes": 91255
+        },
+        "sbd.067": {
+          "solved": true,
+          "nodes": 104724
+        },
+        "sbd.068": {
+          "solved": true,
+          "nodes": 123799
+        },
+        "sbd.069": {
+          "solved": true,
+          "nodes": 96305
+        },
+        "sbd.070": {
+          "solved": true,
+          "nodes": 114447
+        },
+        "sbd.071": {
+          "solved": true,
+          "nodes": 99512
+        },
+        "sbd.072": {
+          "solved": true,
+          "nodes": 190102
+        },
+        "sbd.073": {
+          "solved": true,
+          "nodes": 244349
+        },
+        "sbd.074": {
+          "solved": true,
+          "nodes": 107604
+        },
+        "sbd.075": {
+          "solved": true,
+          "nodes": 86546
+        },
+        "sbd.076": {
+          "solved": true,
+          "nodes": 119546
+        },
+        "sbd.077": {
+          "solved": true,
+          "nodes": 156800
+        },
+        "sbd.078": {
+          "solved": true,
+          "nodes": 74024
+        },
+        "sbd.079": {
+          "solved": false,
+          "nodes": 145462
+        },
+        "sbd.080": {
+          "solved": true,
+          "nodes": 121759
+        },
+        "sbd.081": {
+          "solved": true,
+          "nodes": 114734
+        },
+        "sbd.082": {
+          "solved": true,
+          "nodes": 130784
+        },
+        "sbd.083": {
+          "solved": true,
+          "nodes": 162221
+        },
+        "sbd.084": {
+          "solved": true,
+          "nodes": 217931
+        },
+        "sbd.085": {
+          "solved": true,
+          "nodes": 132610
+        },
+        "sbd.086": {
+          "solved": true,
+          "nodes": 147376
+        },
+        "sbd.087": {
+          "solved": true,
+          "nodes": 127707
+        },
+        "sbd.088": {
+          "solved": true,
+          "nodes": 230332
+        },
+        "sbd.089": {
+          "solved": true,
+          "nodes": 156832
+        },
+        "sbd.090": {
+          "solved": true,
+          "nodes": 96978
+        },
+        "sbd.091": {
+          "solved": true,
+          "nodes": 111401
+        },
+        "sbd.092": {
+          "solved": true,
+          "nodes": 35236
+        },
+        "sbd.093": {
+          "solved": true,
+          "nodes": 161982
+        },
+        "sbd.094": {
+          "solved": true,
+          "nodes": 116959
+        },
+        "sbd.095": {
+          "solved": true,
+          "nodes": 135674
+        },
+        "sbd.096": {
+          "solved": false,
+          "nodes": 93420
+        },
+        "sbd.097": {
+          "solved": true,
+          "nodes": 125510
+        },
+        "sbd.098": {
+          "solved": true,
+          "nodes": 36264
+        },
+        "sbd.099": {
+          "solved": true,
+          "nodes": 65392
+        },
+        "sbd.100": {
+          "solved": true,
+          "nodes": 70700
+        },
+        "sbd.101": {
+          "solved": true,
+          "nodes": 46586
+        },
+        "sbd.102": {
+          "solved": true,
+          "nodes": 76440
+        },
+        "sbd.103": {
+          "solved": false,
+          "nodes": 108740
+        },
+        "sbd.104": {
+          "solved": true,
+          "nodes": 74442
+        },
+        "sbd.105": {
+          "solved": true,
+          "nodes": 113565
+        },
+        "sbd.106": {
+          "solved": true,
+          "nodes": 109260
+        },
+        "sbd.107": {
+          "solved": false,
+          "nodes": 69984
+        },
+        "sbd.108": {
+          "solved": true,
+          "nodes": 138361
+        },
+        "sbd.109": {
+          "solved": true,
+          "nodes": 79770
+        },
+        "sbd.110": {
+          "solved": false,
+          "nodes": 157066
+        },
+        "sbd.111": {
+          "solved": true,
+          "nodes": 101507
+        },
+        "sbd.112": {
+          "solved": false,
+          "nodes": 22189
+        },
+        "sbd.113": {
+          "solved": true,
+          "nodes": 109469
+        },
+        "sbd.114": {
+          "solved": true,
+          "nodes": 161317
+        },
+        "sbd.115": {
+          "solved": true,
+          "nodes": 95020
+        },
+        "sbd.116": {
+          "solved": true,
+          "nodes": 99737
+        },
+        "sbd.117": {
+          "solved": true,
+          "nodes": 82137
+        },
+        "sbd.118": {
+          "solved": true,
+          "nodes": 138280
+        },
+        "sbd.119": {
+          "solved": true,
+          "nodes": 106489
+        },
+        "sbd.120": {
+          "solved": true,
+          "nodes": 26475
+        },
+        "sbd.121": {
+          "solved": true,
+          "nodes": 74064
+        },
+        "sbd.122": {
+          "solved": false,
+          "nodes": 140215
+        },
+        "sbd.123": {
+          "solved": true,
+          "nodes": 213258
+        },
+        "sbd.124": {
+          "solved": false,
+          "nodes": 113199
+        },
+        "sbd.125": {
+          "solved": true,
+          "nodes": 147013
+        },
+        "sbd.126": {
+          "solved": true,
+          "nodes": 123365
+        },
+        "sbd.127": {
+          "solved": true,
+          "nodes": 171420
+        },
+        "sbd.128": {
+          "solved": true,
+          "nodes": 126648
+        },
+        "sbd.129": {
+          "solved": true,
+          "nodes": 162748
+        },
+        "sbd.130": {
+          "solved": true,
+          "nodes": 125921
+        },
+        "sbd.131": {
+          "solved": true,
+          "nodes": 90126
+        },
+        "sbd.132": {
+          "solved": true,
+          "nodes": 43703
+        },
+        "sbd.133": {
+          "solved": true,
+          "nodes": 154058
+        },
+        "sbd.134": {
+          "solved": true,
+          "nodes": 109262
+        },
+        "hard-mates-blass-uri.1": {
+          "solved": false,
+          "nodes": 18655
+        },
+        "hard-mates-blass-uri.2": {
+          "solved": true,
+          "nodes": 37715
+        },
+        "hard-mates-blass-uri.3": {
+          "solved": false,
+          "nodes": 175075
+        },
+        "hard-mates-blass-uri.4": {
+          "solved": false,
+          "nodes": 36411
+        },
+        "hard-mates-blass-uri.5": {
+          "solved": true,
+          "nodes": 38239
+        },
+        "hard-mates-blass-uri.6": {
+          "solved": true,
+          "nodes": 58712
+        },
+        "hard-mates-blass-uri.7": {
+          "solved": true,
+          "nodes": 67950
+        },
+        "hard-mates-blass-uri.8": {
+          "solved": true,
+          "nodes": 63950
+        },
+        "hard-mates-blass-uri.9": {
+          "solved": false,
+          "nodes": 18811
+        },
+        "hard-mates-blass-uri.10": {
+          "solved": true,
+          "nodes": 51411
+        },
+        "hard-mates-blass-uri.11": {
+          "solved": false,
+          "nodes": 23586
+        },
+        "hard-mates-blass-uri.12": {
+          "solved": false,
+          "nodes": 141417
+        },
+        "hard-mates-blass-uri.13": {
+          "solved": true,
+          "nodes": 39161
+        },
+        "hard-mates-blass-uri.14": {
+          "solved": true,
+          "nodes": 79206
+        },
+        "hard-mates-blass-uri.15": {
+          "solved": true,
+          "nodes": 33541
+        },
+        "hard-mates-blass-uri.16": {
+          "solved": true,
+          "nodes": 146691
+        },
+        "hard-mates-blass-uri.17": {
+          "solved": false,
+          "nodes": 60126
+        },
+        "hard-mates-blass-uri.18": {
+          "solved": true,
+          "nodes": 25307
+        },
+        "hard-mates-blass-uri.19": {
+          "solved": true,
+          "nodes": 8343
+        },
+        "hard-mates-blass-uri.21": {
+          "solved": true,
+          "nodes": 141461
+        },
+        "hard-mates-blass-uri.22": {
+          "solved": true,
+          "nodes": 40683
+        },
+        "hard-mates-blass-uri.23": {
+          "solved": false,
+          "nodes": 71501
+        },
+        "hard-mates-blass-uri.24": {
+          "solved": true,
+          "nodes": 68045
+        }
+      },
+      "fortress_per_puzzle": {
+        "fortresses.11": {
+          "solved": false,
+          "nodes": 37492
+        },
+        "fortresses.12": {
+          "solved": false,
+          "nodes": 32988
+        },
+        "fortresses.15": {
+          "solved": false,
+          "nodes": 55641
+        },
+        "fortresses.17": {
+          "solved": false,
+          "nodes": 862
+        },
+        "fortresses.18": {
+          "solved": false,
+          "nodes": 6942
+        },
+        "fortresses.19": {
+          "solved": false,
+          "nodes": 26159
+        },
+        "fortresses.20": {
+          "solved": false,
+          "nodes": 176382
+        },
+        "fortresses.21": {
+          "solved": false,
+          "nodes": 57487
+        },
+        "fortresses.22": {
+          "solved": false,
+          "nodes": 83275
+        },
+        "fortresses.23": {
+          "solved": false,
+          "nodes": 111743
+        },
+        "fortresses.24": {
+          "solved": false,
+          "nodes": 28869
+        },
+        "fortresses.25": {
+          "solved": false,
+          "nodes": 129554
+        },
+        "fortresses.26": {
+          "solved": false,
+          "nodes": 101759
+        },
+        "fortresses.27": {
+          "solved": false,
+          "nodes": 45966
+        },
+        "fortresses.28": {
+          "solved": false,
+          "nodes": 84020
+        },
+        "fortresses.29": {
+          "solved": false,
+          "nodes": 238257
+        },
+        "fortresses.30": {
+          "solved": false,
+          "nodes": 68991
+        },
+        "fortresses.31": {
+          "solved": false,
+          "nodes": 70167
+        },
+        "fortresses.32": {
+          "solved": true,
+          "nodes": 88276
+        },
+        "fortresses.33": {
+          "solved": false,
+          "nodes": 84154
+        },
+        "fortresses.34": {
+          "solved": true,
+          "nodes": 40658
+        },
+        "fortresses.35": {
+          "solved": false,
+          "nodes": 92241
+        },
+        "fortresses.36": {
+          "solved": false,
+          "nodes": 90010
+        },
+        "arasan19.41": {
+          "solved": false,
+          "nodes": 88351
+        },
+        "fortresses.38": {
+          "solved": false,
+          "nodes": 100530
+        },
+        "fortresses.39": {
+          "solved": false,
+          "nodes": 75063
+        },
+        "fortresses.40": {
+          "solved": false,
+          "nodes": 21430
+        },
+        "fortresses.41": {
+          "solved": false,
+          "nodes": 10708
+        },
+        "fortresses.42": {
+          "solved": false,
+          "nodes": 31742
+        },
+        "fortresses.43": {
+          "solved": false,
+          "nodes": 21061
+        },
+        "fortresses.45": {
+          "solved": true,
+          "nodes": 98805
+        },
+        "fortresses.46": {
+          "solved": false,
+          "nodes": 89293
+        },
+        "fortresses.47": {
+          "solved": false,
+          "nodes": 94500
+        },
+        "fortresses.48": {
+          "solved": false,
+          "nodes": 69771
+        },
+        "fortresses.49": {
+          "solved": false,
+          "nodes": 153762
+        },
+        "fortresses.50": {
+          "solved": false,
+          "nodes": 116131
+        },
+        "fortresses.51": {
+          "solved": false,
+          "nodes": 46224
+        },
+        "fortresses.52": {
+          "solved": false,
+          "nodes": 209768
+        },
+        "fortresses.53": {
+          "solved": false,
+          "nodes": 29482
+        },
+        "fortresses.54": {
+          "solved": false,
+          "nodes": 34343
+        },
+        "fortresses.55": {
+          "solved": false,
+          "nodes": 19737
+        },
+        "fortresses.56": {
+          "solved": false,
+          "nodes": 56231
+        },
+        "fortresses.57": {
+          "solved": true,
+          "nodes": 62459
+        },
+        "fortresses.58": {
+          "solved": false,
+          "nodes": 103363
+        },
+        "arasan19.120": {
+          "solved": false,
+          "nodes": 158562
+        },
+        "fortresses.60": {
+          "solved": false,
+          "nodes": 73879
+        },
+        "fortresses.61": {
+          "solved": false,
+          "nodes": 44214
+        },
+        "fortresses.62": {
+          "solved": false,
+          "nodes": 54732
+        },
+        "arasan19.189": {
+          "solved": false,
+          "nodes": 26174
+        },
+        "fortresses.64": {
+          "solved": false,
+          "nodes": 76447
+        },
+        "fortresses.65": {
+          "solved": false,
+          "nodes": 45406
+        },
+        "fortresses.66": {
+          "solved": false,
+          "nodes": 37092
+        },
+        "fortresses.67": {
+          "solved": false,
+          "nodes": 82120
+        },
+        "fortresses.68": {
+          "solved": false,
+          "nodes": 29400
+        },
+        "fortresses.69": {
+          "solved": false,
+          "nodes": 85961
+        },
+        "fortresses.70": {
+          "solved": true,
+          "nodes": 160297
+        },
+        "fortresses.71": {
+          "solved": false,
+          "nodes": 109072
+        },
+        "fortresses.72": {
+          "solved": false,
+          "nodes": 79313
+        },
+        "fortresses.73": {
+          "solved": false,
+          "nodes": 29233
+        },
+        "fortresses.74": {
+          "solved": false,
+          "nodes": 91556
+        },
+        "fortresses.75": {
+          "solved": false,
+          "nodes": 9487
+        },
+        "fortresses.76": {
+          "solved": false,
+          "nodes": 38106
+        },
+        "fortresses.77": {
+          "solved": false,
+          "nodes": 146015
+        },
+        "fortresses.78": {
+          "solved": false,
+          "nodes": 46831
+        },
+        "fortresses.79": {
+          "solved": false,
+          "nodes": 111744
+        },
+        "fortresses.80": {
+          "solved": false,
+          "nodes": 143480
+        },
+        "fortresses.81": {
+          "solved": false,
+          "nodes": 32449
+        },
+        "fortresses.82": {
+          "solved": false,
+          "nodes": 2655
+        },
+        "fortresses.83": {
+          "solved": false,
+          "nodes": 102882
+        },
+        "fortresses.84": {
+          "solved": true,
+          "nodes": 31635
+        },
+        "fortresses.85": {
+          "solved": false,
+          "nodes": 42722
+        },
+        "fortresses.86": {
+          "solved": false,
+          "nodes": 42494
+        },
+        "fortresses.87": {
+          "solved": false,
+          "nodes": 235625
+        },
+        "fortresses.88": {
+          "solved": false,
+          "nodes": 28719
+        },
+        "fortresses.89": {
+          "solved": false,
+          "nodes": 56683
+        },
+        "fortresses.90": {
+          "solved": false,
+          "nodes": 10871
+        },
+        "fortresses.91": {
+          "solved": false,
+          "nodes": 151503
+        },
+        "fortresses.92": {
+          "solved": false,
+          "nodes": 64581
+        },
+        "fortresses.93": {
+          "solved": false,
+          "nodes": 32980
+        },
+        "fortresses.94": {
+          "solved": false,
+          "nodes": 53038
+        },
+        "fortresses.95": {
+          "solved": false,
+          "nodes": 65711
+        },
+        "fortresses.96": {
+          "solved": false,
+          "nodes": 100689
+        },
+        "fortresses.98": {
+          "solved": true,
+          "nodes": 27317
+        },
+        "fortresses.99": {
+          "solved": false,
+          "nodes": 26175
+        },
+        "fortresses.100": {
+          "solved": false,
+          "nodes": 41042
+        },
+        "fortresses.101": {
+          "solved": false,
+          "nodes": 30589
+        },
+        "fortresses.102": {
+          "solved": false,
+          "nodes": 90821
+        },
+        "fortresses.103": {
+          "solved": false,
+          "nodes": 12811
+        },
+        "fortresses.104": {
+          "solved": false,
+          "nodes": 10346
+        },
+        "fortresses.105": {
+          "solved": false,
+          "nodes": 23300
+        },
+        "fortresses.106": {
+          "solved": false,
+          "nodes": 37613
+        },
+        "fortresses.107": {
+          "solved": false,
+          "nodes": 44557
+        },
+        "fortresses.108": {
+          "solved": false,
+          "nodes": 20031
+        },
+        "fortresses.109": {
+          "solved": false,
+          "nodes": 49782
+        },
+        "fortresses.110": {
+          "solved": false,
+          "nodes": 9176
+        },
+        "fortresses.111": {
+          "solved": false,
+          "nodes": 20923
+        },
+        "fortresses.112": {
+          "solved": false,
+          "nodes": 90478
+        },
+        "fortresses.113": {
+          "solved": false,
+          "nodes": 131605
+        },
+        "fortresses.114": {
+          "solved": false,
+          "nodes": 90504
+        },
+        "fortresses.115": {
+          "solved": false,
+          "nodes": 46709
+        },
+        "fortresses.116": {
+          "solved": false,
+          "nodes": 35931
+        },
+        "fortresses.117": {
+          "solved": false,
+          "nodes": 71747
+        },
+        "fortresses.118": {
+          "solved": false,
+          "nodes": 157014
+        },
+        "fortresses.119": {
+          "solved": true,
+          "nodes": 15005
+        },
+        "fortresses.120": {
+          "solved": false,
+          "nodes": 195409
+        },
+        "fortresses.121": {
+          "solved": false,
+          "nodes": 242625
+        },
+        "fortresses.122": {
+          "solved": false,
+          "nodes": 142528
+        },
+        "fortresses.123": {
+          "solved": false,
+          "nodes": 189530
+        },
+        "fortresses.124": {
+          "solved": false,
+          "nodes": 30958
+        },
+        "fortresses.125": {
+          "solved": false,
+          "nodes": 217331
+        },
+        "arasan19.124": {
+          "solved": false,
+          "nodes": 49439
+        },
+        "arasan19.179": {
+          "solved": false,
+          "nodes": 132198
+        },
+        "fortresses.128": {
+          "solved": false,
+          "nodes": 278775
+        },
+        "fortresses.129": {
+          "solved": false,
+          "nodes": 106434
+        },
+        "fortresses.130": {
+          "solved": false,
+          "nodes": 110257
+        },
+        "fortresses.131": {
+          "solved": false,
+          "nodes": 85608
+        },
+        "fortresses.132": {
+          "solved": false,
+          "nodes": 210837
+        },
+        "fortresses.133": {
+          "solved": false,
+          "nodes": 115364
+        },
+        "fortresses.134": {
+          "solved": false,
+          "nodes": 149396
+        },
+        "fortresses.135": {
+          "solved": false,
+          "nodes": 106614
+        },
+        "fortresses.136": {
+          "solved": false,
+          "nodes": 48834
+        },
+        "fortresses.137": {
+          "solved": false,
+          "nodes": 112850
+        },
+        "fortresses.138": {
+          "solved": false,
+          "nodes": 181612
+        },
+        "fortresses.139": {
+          "solved": false,
+          "nodes": 233891
+        },
+        "fortresses.140": {
+          "solved": false,
+          "nodes": 110747
+        },
+        "fortresses.141": {
+          "solved": false,
+          "nodes": 144855
+        },
+        "fortresses.142": {
+          "solved": false,
+          "nodes": 147526
+        },
+        "fortresses.143": {
+          "solved": false,
+          "nodes": 53843
+        },
+        "fortresses.144": {
+          "solved": false,
+          "nodes": 108556
+        },
+        "fortresses.145": {
+          "solved": false,
+          "nodes": 57675
+        },
+        "fortresses.146": {
+          "solved": false,
+          "nodes": 96608
+        },
+        "fortresses.147": {
+          "solved": false,
+          "nodes": 163946
+        },
+        "fortresses.148": {
+          "solved": false,
+          "nodes": 38445
+        },
+        "fortresses.149": {
+          "solved": false,
+          "nodes": 205815
+        },
+        "fortresses.150": {
+          "solved": false,
+          "nodes": 95498
+        },
+        "fortresses.151": {
+          "solved": false,
+          "nodes": 154427
+        },
+        "fortresses.152": {
+          "solved": false,
+          "nodes": 176618
+        },
+        "fortresses.153": {
+          "solved": false,
+          "nodes": 117869
+        },
+        "fortresses.154": {
+          "solved": false,
+          "nodes": 134139
+        },
+        "fortresses.155": {
+          "solved": false,
+          "nodes": 106270
+        },
+        "fortresses.156": {
+          "solved": false,
+          "nodes": 93425
+        },
+        "fortresses.157": {
+          "solved": false,
+          "nodes": 197053
+        },
+        "fortresses.158": {
+          "solved": false,
+          "nodes": 117999
+        },
+        "fortresses.159": {
+          "solved": false,
+          "nodes": 104450
+        },
+        "fortresses.160": {
+          "solved": false,
+          "nodes": 111224
+        },
+        "fortresses.161": {
+          "solved": false,
+          "nodes": 158137
+        },
+        "fortresses.162": {
+          "solved": false,
+          "nodes": 65014
+        },
+        "fortresses.163": {
+          "solved": false,
+          "nodes": 60581
+        },
+        "fortresses.164": {
+          "solved": false,
+          "nodes": 126327
+        },
+        "fortresses.165": {
+          "solved": false,
+          "nodes": 93880
+        },
+        "fortresses.166": {
+          "solved": false,
+          "nodes": 95032
+        },
+        "fortresses.167": {
+          "solved": false,
+          "nodes": 244617
+        },
+        "fortresses.168": {
+          "solved": false,
+          "nodes": 40949
+        },
+        "fortresses.169": {
+          "solved": false,
+          "nodes": 62585
+        }
+      },
+      "warm_wl_vs_old_aging": [
+        0,
+        0
+      ],
+      "vs_s9a_prod": {
+        "tactical": {
+          "b_ref_only": 18,
+          "c_var_only": 22,
+          "p": 0.6358280026288412,
+          "ref_only_ids": [
+            "LCTII.POS.05",
+            "LCTII.POS.06",
+            "LCTII.POS.08",
+            "LCTII.FIN.04",
+            "Position 4",
+            "Position 7",
+            "sbd.034",
+            "sbd.056",
+            "sbd.064",
+            "sbd.079",
+            "sbd.096",
+            "sbd.103",
+            "sbd.107",
+            "sbd.112",
+            "sbd.122",
+            "sbd.124",
+            "hard-mates-blass-uri.1",
+            "hard-mates-blass-uri.12"
+          ],
+          "var_only_ids": [
+            "BK.02",
+            "LCTII.POS.01",
+            "LCTII.POS.14",
+            "Position 10",
+            "sbd.021",
+            "sbd.024",
+            "sbd.035",
+            "sbd.038",
+            "sbd.046",
+            "sbd.080",
+            "sbd.084",
+            "sbd.086",
+            "sbd.090",
+            "sbd.093",
+            "sbd.094",
+            "sbd.095",
+            "sbd.101",
+            "sbd.108",
+            "sbd.121",
+            "hard-mates-blass-uri.5",
+            "hard-mates-blass-uri.14",
+            "hard-mates-blass-uri.16"
+          ]
+        },
+        "fortress": {
+          "b_ref_only": 6,
+          "c_var_only": 2,
+          "p": 0.2890625,
+          "ref_only_ids": [
+            "fortresses.15",
+            "fortresses.18",
+            "fortresses.28",
+            "fortresses.101",
+            "fortresses.107",
+            "fortresses.160"
+          ],
+          "var_only_ids": [
+            "fortresses.34",
+            "fortresses.70"
+          ]
+        }
+      }
+    },
+    "s9a_prod": {
+      "tac_solved": 164,
+      "tac_nodes": 25258725,
+      "frt_solved": 12,
+      "frt_nodes": 13838092,
+      "warm_total": 89932373,
+      "warm_gm_ply_vs_ext": 1.1302833831819852,
+      "warm_gm_ply": 0.8981765628604078,
+      "warm_wl_vs_ext": [
+        471,
+        623
+      ],
+      "warm_buckets": {
+        "Early": 30727196,
+        "Mid": 30479601,
+        "Late": 28725576
+      },
+      "pruning": {
+        "nodes": 6351523.0,
+        "hist_prune_cnt": 312641.0,
+        "hist_prune_per_1k": 49.22299738188778,
+        "lmp_skip_cnt": 12699508.0,
+        "lmp_skip_per_1k": 1999.4429682455689,
+        "lmr_try_cnt": 789066.0,
+        "lmr_try_per_1k": 124.23256595307929,
+        "fp_skip_cnt": 144723.0,
+        "fp_skip_per_1k": 22.7855586762419,
+        "see_quiet_skip_cnt": 175769.0,
+        "see_quiet_skip_per_1k": 27.673520193503194
+      },
+      "elapsed_s": 29.04412030009553,
+      "tactical_per_puzzle": {
+        "BK.01": {
+          "solved": false,
+          "nodes": 75884
+        },
+        "BK.02": {
+          "solved": false,
+          "nodes": 141523
+        },
+        "BK.03": {
+          "solved": false,
+          "nodes": 114452
+        },
+        "BK.04": {
+          "solved": true,
+          "nodes": 56189
+        },
+        "BK.05": {
+          "solved": true,
+          "nodes": 49266
+        },
+        "BK.06": {
+          "solved": true,
+          "nodes": 42656
+        },
+        "BK.07": {
+          "solved": false,
+          "nodes": 168822
+        },
+        "BK.08": {
+          "solved": true,
+          "nodes": 26809
+        },
+        "BK.09": {
+          "solved": false,
+          "nodes": 138726
+        },
+        "BK.10": {
+          "solved": false,
+          "nodes": 99734
+        },
+        "BK.11": {
+          "solved": true,
+          "nodes": 96480
+        },
+        "BK.12": {
+          "solved": true,
+          "nodes": 49399
+        },
+        "BK.13": {
+          "solved": true,
+          "nodes": 163909
+        },
+        "BK.14": {
+          "solved": true,
+          "nodes": 27869
+        },
+        "BK.15": {
+          "solved": true,
+          "nodes": 22902
+        },
+        "BK.16": {
+          "solved": true,
+          "nodes": 47223
+        },
+        "BK.17": {
+          "solved": false,
+          "nodes": 147240
+        },
+        "BK.18": {
+          "solved": true,
+          "nodes": 89855
+        },
+        "BK.19": {
+          "solved": true,
+          "nodes": 47515
+        },
+        "BK.20": {
+          "solved": false,
+          "nodes": 165758
+        },
+        "BK.21": {
+          "solved": true,
+          "nodes": 44325
+        },
+        "BK.22": {
+          "solved": false,
+          "nodes": 94672
+        },
+        "BK.23": {
+          "solved": false,
+          "nodes": 179662
+        },
+        "BK.24": {
+          "solved": false,
+          "nodes": 244214
+        },
+        "kaufman.1": {
+          "solved": false,
+          "nodes": 108166
+        },
+        "kaufman.2": {
+          "solved": false,
+          "nodes": 82014
+        },
+        "kaufman.3": {
+          "solved": true,
+          "nodes": 90636
+        },
+        "kaufman.5": {
+          "solved": true,
+          "nodes": 97487
+        },
+        "kaufman.8": {
+          "solved": false,
+          "nodes": 114588
+        },
+        "kaufman.9": {
+          "solved": true,
+          "nodes": 122820
+        },
+        "kaufman.11": {
+          "solved": true,
+          "nodes": 102415
+        },
+        "kaufman.12": {
+          "solved": false,
+          "nodes": 175195
+        },
+        "kaufman.16": {
+          "solved": true,
+          "nodes": 131590
+        },
+        "kaufman.18": {
+          "solved": true,
+          "nodes": 91320
+        },
+        "kaufman.22": {
+          "solved": false,
+          "nodes": 92431
+        },
+        "kaufman.23": {
+          "solved": true,
+          "nodes": 30477
+        },
+        "kaufman.24": {
+          "solved": false,
+          "nodes": 88826
+        },
+        "LCTII.POS.01": {
+          "solved": false,
+          "nodes": 50339
+        },
+        "LCTII.POS.02": {
+          "solved": true,
+          "nodes": 126693
+        },
+        "LCTII.POS.03": {
+          "solved": true,
+          "nodes": 63225
+        },
+        "LCTII.POS.04": {
+          "solved": false,
+          "nodes": 52861
+        },
+        "LCTII.POS.05": {
+          "solved": true,
+          "nodes": 179490
+        },
+        "LCTII.POS.06": {
+          "solved": true,
+          "nodes": 166849
+        },
+        "LCTII.POS.07": {
+          "solved": true,
+          "nodes": 115051
+        },
+        "LCTII.POS.08": {
+          "solved": true,
+          "nodes": 169290
+        },
+        "LCTII.POS.09 c0 Boissel - Del Gobbo, corr. 1994": {
+          "solved": true,
+          "nodes": 105173
+        },
+        "LCTII.POS.10": {
+          "solved": false,
+          "nodes": 90689
+        },
+        "LCTII.POS.11": {
+          "solved": false,
+          "nodes": 186999
+        },
+        "LCTII.POS.12": {
+          "solved": false,
+          "nodes": 157331
+        },
+        "LCTII.POS.13": {
+          "solved": false,
+          "nodes": 72628
+        },
+        "LCTII.POS.14": {
+          "solved": false,
+          "nodes": 224151
+        },
+        "LCTII.CMB.01": {
+          "solved": false,
+          "nodes": 162610
+        },
+        "LCTII.CMB.02": {
+          "solved": true,
+          "nodes": 30126
+        },
+        "LCTII.CMB.03": {
+          "solved": false,
+          "nodes": 126948
+        },
+        "LCTII.CMB.04": {
+          "solved": true,
+          "nodes": 12004
+        },
+        "LCTII.CMB.05": {
+          "solved": false,
+          "nodes": 199396
+        },
+        "LCTII.CMB.06": {
+          "solved": false,
+          "nodes": 86069
+        },
+        "LCTII.CMB.07": {
+          "solved": false,
+          "nodes": 22214
+        },
+        "LCTII.CMB.08": {
+          "solved": false,
+          "nodes": 208981
+        },
+        "LCTII.CMB.09": {
+          "solved": false,
+          "nodes": 79357
+        },
+        "LCTII.CMB.10": {
+          "solved": false,
+          "nodes": 105143
+        },
+        "LCTII.CMB.11": {
+          "solved": false,
+          "nodes": 97162
+        },
+        "LCTII.CMB.12": {
+          "solved": false,
+          "nodes": 93456
+        },
+        "LCTII.FIN.01": {
+          "solved": true,
+          "nodes": 9029
+        },
+        "LCTII.FIN.02": {
+          "solved": true,
+          "nodes": 26628
+        },
+        "LCTII.FIN.03": {
+          "solved": true,
+          "nodes": 7147
+        },
+        "LCTII.FIN.04": {
+          "solved": true,
+          "nodes": 150579
+        },
+        "LCTII.FIN.05": {
+          "solved": false,
+          "nodes": 40188
+        },
+        "LCTII.FIN.06": {
+          "solved": false,
+          "nodes": 37845
+        },
+        "LCTII.FIN.07": {
+          "solved": false,
+          "nodes": 87004
+        },
+        "LCTII.FIN.08": {
+          "solved": false,
+          "nodes": 18275
+        },
+        "LCTII.FIN.09": {
+          "solved": false,
+          "nodes": 52748
+        },
+        "Position 1": {
+          "solved": true,
+          "nodes": 229066
+        },
+        "Position 2": {
+          "solved": false,
+          "nodes": 283077
+        },
+        "Position 3": {
+          "solved": false,
+          "nodes": 61891
+        },
+        "Position 4": {
+          "solved": true,
+          "nodes": 150114
+        },
+        "Position 5": {
+          "solved": false,
+          "nodes": 93456
+        },
+        "Position 6": {
+          "solved": false,
+          "nodes": 192435
+        },
+        "Position 7": {
+          "solved": true,
+          "nodes": 111073
+        },
+        "Position 8": {
+          "solved": false,
+          "nodes": 189675
+        },
+        "Position 9": {
+          "solved": false,
+          "nodes": 66223
+        },
+        "Position 10": {
+          "solved": false,
+          "nodes": 117685
+        },
+        "Position 11": {
+          "solved": false,
+          "nodes": 162189
+        },
+        "sbd.001": {
+          "solved": true,
+          "nodes": 66816
+        },
+        "sbd.002": {
+          "solved": true,
+          "nodes": 98948
+        },
+        "sbd.003": {
+          "solved": true,
+          "nodes": 103120
+        },
+        "sbd.004": {
+          "solved": true,
+          "nodes": 23695
+        },
+        "sbd.005": {
+          "solved": false,
+          "nodes": 111453
+        },
+        "sbd.006": {
+          "solved": true,
+          "nodes": 85679
+        },
+        "sbd.007": {
+          "solved": true,
+          "nodes": 80293
+        },
+        "sbd.008": {
+          "solved": true,
+          "nodes": 92911
+        },
+        "sbd.009": {
+          "solved": true,
+          "nodes": 54732
+        },
+        "sbd.010": {
+          "solved": true,
+          "nodes": 139422
+        },
+        "sbd.011": {
+          "solved": true,
+          "nodes": 172878
+        },
+        "sbd.012": {
+          "solved": true,
+          "nodes": 72008
+        },
+        "sbd.013": {
+          "solved": true,
+          "nodes": 145867
+        },
+        "sbd.014": {
+          "solved": true,
+          "nodes": 98064
+        },
+        "sbd.015": {
+          "solved": true,
+          "nodes": 59767
+        },
+        "sbd.016": {
+          "solved": true,
+          "nodes": 118535
+        },
+        "sbd.017": {
+          "solved": true,
+          "nodes": 74596
+        },
+        "sbd.018": {
+          "solved": true,
+          "nodes": 19119
+        },
+        "sbd.019": {
+          "solved": true,
+          "nodes": 95095
+        },
+        "sbd.020": {
+          "solved": true,
+          "nodes": 28541
+        },
+        "sbd.021": {
+          "solved": false,
+          "nodes": 89656
+        },
+        "sbd.022": {
+          "solved": false,
+          "nodes": 63264
+        },
+        "sbd.023": {
+          "solved": true,
+          "nodes": 101887
+        },
+        "sbd.024": {
+          "solved": false,
+          "nodes": 163506
+        },
+        "sbd.025": {
+          "solved": true,
+          "nodes": 103483
+        },
+        "sbd.026": {
+          "solved": true,
+          "nodes": 34710
+        },
+        "sbd.027": {
+          "solved": true,
+          "nodes": 29341
+        },
+        "sbd.028": {
+          "solved": true,
+          "nodes": 33754
+        },
+        "sbd.029": {
+          "solved": true,
+          "nodes": 93277
+        },
+        "sbd.030": {
+          "solved": true,
+          "nodes": 102618
+        },
+        "sbd.031": {
+          "solved": true,
+          "nodes": 34523
+        },
+        "sbd.032": {
+          "solved": true,
+          "nodes": 62493
+        },
+        "sbd.033": {
+          "solved": true,
+          "nodes": 152139
+        },
+        "sbd.034": {
+          "solved": true,
+          "nodes": 99013
+        },
+        "sbd.035": {
+          "solved": false,
+          "nodes": 140306
+        },
+        "sbd.036": {
+          "solved": true,
+          "nodes": 137512
+        },
+        "sbd.037": {
+          "solved": true,
+          "nodes": 47596
+        },
+        "sbd.038": {
+          "solved": false,
+          "nodes": 93502
+        },
+        "sbd.039": {
+          "solved": true,
+          "nodes": 97116
+        },
+        "sbd.040": {
+          "solved": true,
+          "nodes": 150307
+        },
+        "sbd.041": {
+          "solved": true,
+          "nodes": 121048
+        },
+        "sbd.042": {
+          "solved": true,
+          "nodes": 146322
+        },
+        "sbd.043": {
+          "solved": true,
+          "nodes": 275399
+        },
+        "sbd.044": {
+          "solved": true,
+          "nodes": 188447
+        },
+        "sbd.045": {
+          "solved": true,
+          "nodes": 140964
+        },
+        "sbd.046": {
+          "solved": false,
+          "nodes": 241068
+        },
+        "sbd.047": {
+          "solved": true,
+          "nodes": 109593
+        },
+        "sbd.048": {
+          "solved": true,
+          "nodes": 87280
+        },
+        "sbd.049": {
+          "solved": true,
+          "nodes": 70664
+        },
+        "sbd.050": {
+          "solved": true,
+          "nodes": 76032
+        },
+        "sbd.051": {
+          "solved": true,
+          "nodes": 101392
+        },
+        "sbd.052": {
+          "solved": true,
+          "nodes": 88638
+        },
+        "sbd.053": {
+          "solved": true,
+          "nodes": 158487
+        },
+        "sbd.054": {
+          "solved": true,
+          "nodes": 124936
+        },
+        "sbd.055": {
+          "solved": true,
+          "nodes": 133895
+        },
+        "sbd.056": {
+          "solved": true,
+          "nodes": 138831
+        },
+        "sbd.057": {
+          "solved": false,
+          "nodes": 86059
+        },
+        "sbd.058": {
+          "solved": false,
+          "nodes": 98955
+        },
+        "sbd.059": {
+          "solved": true,
+          "nodes": 117459
+        },
+        "sbd.060": {
+          "solved": true,
+          "nodes": 127822
+        },
+        "sbd.061": {
+          "solved": true,
+          "nodes": 139040
+        },
+        "sbd.062": {
+          "solved": true,
+          "nodes": 102440
+        },
+        "sbd.063": {
+          "solved": true,
+          "nodes": 149199
+        },
+        "sbd.064": {
+          "solved": true,
+          "nodes": 82223
+        },
+        "sbd.065": {
+          "solved": true,
+          "nodes": 153517
+        },
+        "sbd.066": {
+          "solved": true,
+          "nodes": 98133
+        },
+        "sbd.067": {
+          "solved": true,
+          "nodes": 136571
+        },
+        "sbd.068": {
+          "solved": true,
+          "nodes": 96348
+        },
+        "sbd.069": {
+          "solved": true,
+          "nodes": 110609
+        },
+        "sbd.070": {
+          "solved": true,
+          "nodes": 128661
+        },
+        "sbd.071": {
+          "solved": true,
+          "nodes": 127274
+        },
+        "sbd.072": {
+          "solved": true,
+          "nodes": 141095
+        },
+        "sbd.073": {
+          "solved": true,
+          "nodes": 181030
+        },
+        "sbd.074": {
+          "solved": true,
+          "nodes": 161494
+        },
+        "sbd.075": {
+          "solved": true,
+          "nodes": 60311
+        },
+        "sbd.076": {
+          "solved": true,
+          "nodes": 161715
+        },
+        "sbd.077": {
+          "solved": true,
+          "nodes": 174971
+        },
+        "sbd.078": {
+          "solved": true,
+          "nodes": 54245
+        },
+        "sbd.079": {
+          "solved": true,
+          "nodes": 142378
+        },
+        "sbd.080": {
+          "solved": false,
+          "nodes": 255459
+        },
+        "sbd.081": {
+          "solved": true,
+          "nodes": 129633
+        },
+        "sbd.082": {
+          "solved": true,
+          "nodes": 135129
+        },
+        "sbd.083": {
+          "solved": true,
+          "nodes": 135184
+        },
+        "sbd.084": {
+          "solved": false,
+          "nodes": 219503
+        },
+        "sbd.085": {
+          "solved": true,
+          "nodes": 232635
+        },
+        "sbd.086": {
+          "solved": false,
+          "nodes": 235354
+        },
+        "sbd.087": {
+          "solved": true,
+          "nodes": 190281
+        },
+        "sbd.088": {
+          "solved": true,
+          "nodes": 168858
+        },
+        "sbd.089": {
+          "solved": true,
+          "nodes": 121422
+        },
+        "sbd.090": {
+          "solved": false,
+          "nodes": 33744
+        },
+        "sbd.091": {
+          "solved": true,
+          "nodes": 95423
+        },
+        "sbd.092": {
+          "solved": true,
+          "nodes": 42457
+        },
+        "sbd.093": {
+          "solved": false,
+          "nodes": 117626
+        },
+        "sbd.094": {
+          "solved": false,
+          "nodes": 129355
+        },
+        "sbd.095": {
+          "solved": false,
+          "nodes": 142038
+        },
+        "sbd.096": {
+          "solved": true,
+          "nodes": 139502
+        },
+        "sbd.097": {
+          "solved": true,
+          "nodes": 168360
+        },
+        "sbd.098": {
+          "solved": true,
+          "nodes": 124621
+        },
+        "sbd.099": {
+          "solved": true,
+          "nodes": 118875
+        },
+        "sbd.100": {
+          "solved": true,
+          "nodes": 72175
+        },
+        "sbd.101": {
+          "solved": false,
+          "nodes": 31020
+        },
+        "sbd.102": {
+          "solved": true,
+          "nodes": 92568
+        },
+        "sbd.103": {
+          "solved": true,
+          "nodes": 116693
+        },
+        "sbd.104": {
+          "solved": true,
+          "nodes": 72754
+        },
+        "sbd.105": {
+          "solved": true,
+          "nodes": 118338
+        },
+        "sbd.106": {
+          "solved": true,
+          "nodes": 95902
+        },
+        "sbd.107": {
+          "solved": true,
+          "nodes": 120743
+        },
+        "sbd.108": {
+          "solved": false,
+          "nodes": 111171
+        },
+        "sbd.109": {
+          "solved": true,
+          "nodes": 44399
+        },
+        "sbd.110": {
+          "solved": false,
+          "nodes": 47510
+        },
+        "sbd.111": {
+          "solved": true,
+          "nodes": 99329
+        },
+        "sbd.112": {
+          "solved": true,
+          "nodes": 88142
+        },
+        "sbd.113": {
+          "solved": true,
+          "nodes": 142514
+        },
+        "sbd.114": {
+          "solved": true,
+          "nodes": 95043
+        },
+        "sbd.115": {
+          "solved": true,
+          "nodes": 68056
+        },
+        "sbd.116": {
+          "solved": true,
+          "nodes": 168145
+        },
+        "sbd.117": {
+          "solved": true,
+          "nodes": 94430
+        },
+        "sbd.118": {
+          "solved": true,
+          "nodes": 100834
+        },
+        "sbd.119": {
+          "solved": true,
+          "nodes": 119353
+        },
+        "sbd.120": {
+          "solved": true,
+          "nodes": 31902
+        },
+        "sbd.121": {
+          "solved": false,
+          "nodes": 165816
+        },
+        "sbd.122": {
+          "solved": true,
+          "nodes": 159266
+        },
+        "sbd.123": {
+          "solved": true,
+          "nodes": 97255
+        },
+        "sbd.124": {
+          "solved": true,
+          "nodes": 51771
+        },
+        "sbd.125": {
+          "solved": true,
+          "nodes": 110636
+        },
+        "sbd.126": {
+          "solved": true,
+          "nodes": 187839
+        },
+        "sbd.127": {
+          "solved": true,
+          "nodes": 125092
+        },
+        "sbd.128": {
+          "solved": true,
+          "nodes": 75937
+        },
+        "sbd.129": {
+          "solved": true,
+          "nodes": 106694
+        },
+        "sbd.130": {
+          "solved": true,
+          "nodes": 142426
+        },
+        "sbd.131": {
+          "solved": true,
+          "nodes": 145268
+        },
+        "sbd.132": {
+          "solved": true,
+          "nodes": 50435
+        },
+        "sbd.133": {
+          "solved": true,
+          "nodes": 107243
+        },
+        "sbd.134": {
+          "solved": true,
+          "nodes": 99535
+        },
+        "hard-mates-blass-uri.1": {
+          "solved": true,
+          "nodes": 31100
+        },
+        "hard-mates-blass-uri.2": {
+          "solved": true,
+          "nodes": 32366
+        },
+        "hard-mates-blass-uri.3": {
+          "solved": false,
+          "nodes": 136429
+        },
+        "hard-mates-blass-uri.4": {
+          "solved": false,
+          "nodes": 62945
+        },
+        "hard-mates-blass-uri.5": {
+          "solved": false,
+          "nodes": 46225
+        },
+        "hard-mates-blass-uri.6": {
+          "solved": true,
+          "nodes": 55373
+        },
+        "hard-mates-blass-uri.7": {
+          "solved": true,
+          "nodes": 75301
+        },
+        "hard-mates-blass-uri.8": {
+          "solved": true,
+          "nodes": 61188
+        },
+        "hard-mates-blass-uri.9": {
+          "solved": false,
+          "nodes": 17663
+        },
+        "hard-mates-blass-uri.10": {
+          "solved": true,
+          "nodes": 43488
+        },
+        "hard-mates-blass-uri.11": {
+          "solved": false,
+          "nodes": 20740
+        },
+        "hard-mates-blass-uri.12": {
+          "solved": true,
+          "nodes": 104999
+        },
+        "hard-mates-blass-uri.13": {
+          "solved": true,
+          "nodes": 39341
+        },
+        "hard-mates-blass-uri.14": {
+          "solved": false,
+          "nodes": 58079
+        },
+        "hard-mates-blass-uri.15": {
+          "solved": true,
+          "nodes": 42829
+        },
+        "hard-mates-blass-uri.16": {
+          "solved": false,
+          "nodes": 109991
+        },
+        "hard-mates-blass-uri.17": {
+          "solved": false,
+          "nodes": 59718
+        },
+        "hard-mates-blass-uri.18": {
+          "solved": true,
+          "nodes": 56940
+        },
+        "hard-mates-blass-uri.19": {
+          "solved": true,
+          "nodes": 45732
+        },
+        "hard-mates-blass-uri.21": {
+          "solved": true,
+          "nodes": 145192
+        },
+        "hard-mates-blass-uri.22": {
+          "solved": true,
+          "nodes": 20526
+        },
+        "hard-mates-blass-uri.23": {
+          "solved": false,
+          "nodes": 88866
+        },
+        "hard-mates-blass-uri.24": {
+          "solved": true,
+          "nodes": 72303
+        }
+      },
+      "fortress_per_puzzle": {
+        "fortresses.11": {
+          "solved": false,
+          "nodes": 42281
+        },
+        "fortresses.12": {
+          "solved": false,
+          "nodes": 27949
+        },
+        "fortresses.15": {
+          "solved": true,
+          "nodes": 54714
+        },
+        "fortresses.17": {
+          "solved": false,
+          "nodes": 862
+        },
+        "fortresses.18": {
+          "solved": true,
+          "nodes": 6256
+        },
+        "fortresses.19": {
+          "solved": false,
+          "nodes": 27602
+        },
+        "fortresses.20": {
+          "solved": false,
+          "nodes": 149862
+        },
+        "fortresses.21": {
+          "solved": false,
+          "nodes": 77977
+        },
+        "fortresses.22": {
+          "solved": false,
+          "nodes": 85435
+        },
+        "fortresses.23": {
+          "solved": false,
+          "nodes": 151203
+        },
+        "fortresses.24": {
+          "solved": false,
+          "nodes": 35310
+        },
+        "fortresses.25": {
+          "solved": false,
+          "nodes": 121644
+        },
+        "fortresses.26": {
+          "solved": false,
+          "nodes": 82055
+        },
+        "fortresses.27": {
+          "solved": false,
+          "nodes": 33969
+        },
+        "fortresses.28": {
+          "solved": true,
+          "nodes": 51457
+        },
+        "fortresses.29": {
+          "solved": false,
+          "nodes": 127114
+        },
+        "fortresses.30": {
+          "solved": false,
+          "nodes": 59103
+        },
+        "fortresses.31": {
+          "solved": false,
+          "nodes": 110016
+        },
+        "fortresses.32": {
+          "solved": true,
+          "nodes": 88576
+        },
+        "fortresses.33": {
+          "solved": false,
+          "nodes": 166600
+        },
+        "fortresses.34": {
+          "solved": false,
+          "nodes": 47351
+        },
+        "fortresses.35": {
+          "solved": false,
+          "nodes": 96907
+        },
+        "fortresses.36": {
+          "solved": false,
+          "nodes": 59715
+        },
+        "arasan19.41": {
+          "solved": false,
+          "nodes": 98128
+        },
+        "fortresses.38": {
+          "solved": false,
+          "nodes": 121036
+        },
+        "fortresses.39": {
+          "solved": false,
+          "nodes": 69947
+        },
+        "fortresses.40": {
+          "solved": false,
+          "nodes": 32842
+        },
+        "fortresses.41": {
+          "solved": false,
+          "nodes": 9985
+        },
+        "fortresses.42": {
+          "solved": false,
+          "nodes": 23547
+        },
+        "fortresses.43": {
+          "solved": false,
+          "nodes": 18275
+        },
+        "fortresses.45": {
+          "solved": true,
+          "nodes": 87719
+        },
+        "fortresses.46": {
+          "solved": false,
+          "nodes": 134161
+        },
+        "fortresses.47": {
+          "solved": false,
+          "nodes": 105031
+        },
+        "fortresses.48": {
+          "solved": false,
+          "nodes": 90923
+        },
+        "fortresses.49": {
+          "solved": false,
+          "nodes": 101235
+        },
+        "fortresses.50": {
+          "solved": false,
+          "nodes": 96394
+        },
+        "fortresses.51": {
+          "solved": false,
+          "nodes": 67478
+        },
+        "fortresses.52": {
+          "solved": false,
+          "nodes": 84085
+        },
+        "fortresses.53": {
+          "solved": false,
+          "nodes": 29432
+        },
+        "fortresses.54": {
+          "solved": false,
+          "nodes": 27155
+        },
+        "fortresses.55": {
+          "solved": false,
+          "nodes": 21870
+        },
+        "fortresses.56": {
+          "solved": false,
+          "nodes": 54434
+        },
+        "fortresses.57": {
+          "solved": true,
+          "nodes": 129606
+        },
+        "fortresses.58": {
+          "solved": false,
+          "nodes": 60066
+        },
+        "arasan19.120": {
+          "solved": false,
+          "nodes": 138689
+        },
+        "fortresses.60": {
+          "solved": false,
+          "nodes": 126184
+        },
+        "fortresses.61": {
+          "solved": false,
+          "nodes": 42239
+        },
+        "fortresses.62": {
+          "solved": false,
+          "nodes": 77201
+        },
+        "arasan19.189": {
+          "solved": false,
+          "nodes": 39088
+        },
+        "fortresses.64": {
+          "solved": false,
+          "nodes": 94407
+        },
+        "fortresses.65": {
+          "solved": false,
+          "nodes": 64213
+        },
+        "fortresses.66": {
+          "solved": false,
+          "nodes": 31327
+        },
+        "fortresses.67": {
+          "solved": false,
+          "nodes": 69603
+        },
+        "fortresses.68": {
+          "solved": false,
+          "nodes": 28957
+        },
+        "fortresses.69": {
+          "solved": false,
+          "nodes": 127296
+        },
+        "fortresses.70": {
+          "solved": false,
+          "nodes": 137907
+        },
+        "fortresses.71": {
+          "solved": false,
+          "nodes": 77638
+        },
+        "fortresses.72": {
+          "solved": false,
+          "nodes": 270609
+        },
+        "fortresses.73": {
+          "solved": false,
+          "nodes": 24574
+        },
+        "fortresses.74": {
+          "solved": false,
+          "nodes": 73151
+        },
+        "fortresses.75": {
+          "solved": false,
+          "nodes": 8423
+        },
+        "fortresses.76": {
+          "solved": false,
+          "nodes": 18174
+        },
+        "fortresses.77": {
+          "solved": false,
+          "nodes": 264852
+        },
+        "fortresses.78": {
+          "solved": false,
+          "nodes": 132615
+        },
+        "fortresses.79": {
+          "solved": false,
+          "nodes": 80943
+        },
+        "fortresses.80": {
+          "solved": false,
+          "nodes": 80942
+        },
+        "fortresses.81": {
+          "solved": false,
+          "nodes": 36707
+        },
+        "fortresses.82": {
+          "solved": false,
+          "nodes": 5783
+        },
+        "fortresses.83": {
+          "solved": false,
+          "nodes": 164447
+        },
+        "fortresses.84": {
+          "solved": true,
+          "nodes": 21654
+        },
+        "fortresses.85": {
+          "solved": false,
+          "nodes": 62096
+        },
+        "fortresses.86": {
+          "solved": false,
+          "nodes": 68243
+        },
+        "fortresses.87": {
+          "solved": false,
+          "nodes": 246361
+        },
+        "fortresses.88": {
+          "solved": false,
+          "nodes": 21667
+        },
+        "fortresses.89": {
+          "solved": false,
+          "nodes": 65417
+        },
+        "fortresses.90": {
+          "solved": false,
+          "nodes": 9252
+        },
+        "fortresses.91": {
+          "solved": false,
+          "nodes": 152205
+        },
+        "fortresses.92": {
+          "solved": false,
+          "nodes": 37702
+        },
+        "fortresses.93": {
+          "solved": false,
+          "nodes": 34938
+        },
+        "fortresses.94": {
+          "solved": false,
+          "nodes": 30210
+        },
+        "fortresses.95": {
+          "solved": false,
+          "nodes": 73483
+        },
+        "fortresses.96": {
+          "solved": false,
+          "nodes": 106687
+        },
+        "fortresses.98": {
+          "solved": true,
+          "nodes": 34838
+        },
+        "fortresses.99": {
+          "solved": false,
+          "nodes": 40830
+        },
+        "fortresses.100": {
+          "solved": false,
+          "nodes": 44236
+        },
+        "fortresses.101": {
+          "solved": true,
+          "nodes": 43513
+        },
+        "fortresses.102": {
+          "solved": false,
+          "nodes": 99111
+        },
+        "fortresses.103": {
+          "solved": false,
+          "nodes": 11856
+        },
+        "fortresses.104": {
+          "solved": false,
+          "nodes": 9220
+        },
+        "fortresses.105": {
+          "solved": false,
+          "nodes": 34845
+        },
+        "fortresses.106": {
+          "solved": false,
+          "nodes": 51287
+        },
+        "fortresses.107": {
+          "solved": true,
+          "nodes": 166838
+        },
+        "fortresses.108": {
+          "solved": false,
+          "nodes": 23295
+        },
+        "fortresses.109": {
+          "solved": false,
+          "nodes": 103257
+        },
+        "fortresses.110": {
+          "solved": false,
+          "nodes": 8114
+        },
+        "fortresses.111": {
+          "solved": false,
+          "nodes": 32754
+        },
+        "fortresses.112": {
+          "solved": false,
+          "nodes": 94154
+        },
+        "fortresses.113": {
+          "solved": false,
+          "nodes": 106498
+        },
+        "fortresses.114": {
+          "solved": false,
+          "nodes": 62214
+        },
+        "fortresses.115": {
+          "solved": false,
+          "nodes": 58023
+        },
+        "fortresses.116": {
+          "solved": false,
+          "nodes": 43287
+        },
+        "fortresses.117": {
+          "solved": false,
+          "nodes": 28137
+        },
+        "fortresses.118": {
+          "solved": false,
+          "nodes": 208101
+        },
+        "fortresses.119": {
+          "solved": true,
+          "nodes": 19041
+        },
+        "fortresses.120": {
+          "solved": false,
+          "nodes": 94554
+        },
+        "fortresses.121": {
+          "solved": false,
+          "nodes": 55773
+        },
+        "fortresses.122": {
+          "solved": false,
+          "nodes": 88378
+        },
+        "fortresses.123": {
+          "solved": false,
+          "nodes": 151905
+        },
+        "fortresses.124": {
+          "solved": false,
+          "nodes": 58067
+        },
+        "fortresses.125": {
+          "solved": false,
+          "nodes": 304976
+        },
+        "arasan19.124": {
+          "solved": false,
+          "nodes": 32190
+        },
+        "arasan19.179": {
+          "solved": false,
+          "nodes": 101994
+        },
+        "fortresses.128": {
+          "solved": false,
+          "nodes": 166318
+        },
+        "fortresses.129": {
+          "solved": false,
+          "nodes": 129201
+        },
+        "fortresses.130": {
+          "solved": false,
+          "nodes": 97925
+        },
+        "fortresses.131": {
+          "solved": false,
+          "nodes": 106516
+        },
+        "fortresses.132": {
+          "solved": false,
+          "nodes": 285374
+        },
+        "fortresses.133": {
+          "solved": false,
+          "nodes": 153219
+        },
+        "fortresses.134": {
+          "solved": false,
+          "nodes": 137642
+        },
+        "fortresses.135": {
+          "solved": false,
+          "nodes": 138882
+        },
+        "fortresses.136": {
+          "solved": false,
+          "nodes": 27899
+        },
+        "fortresses.137": {
+          "solved": false,
+          "nodes": 175678
+        },
+        "fortresses.138": {
+          "solved": false,
+          "nodes": 124475
+        },
+        "fortresses.139": {
+          "solved": false,
+          "nodes": 183010
+        },
+        "fortresses.140": {
+          "solved": false,
+          "nodes": 123258
+        },
+        "fortresses.141": {
+          "solved": false,
+          "nodes": 133398
+        },
+        "fortresses.142": {
+          "solved": false,
+          "nodes": 110414
+        },
+        "fortresses.143": {
+          "solved": false,
+          "nodes": 61891
+        },
+        "fortresses.144": {
+          "solved": false,
+          "nodes": 141490
+        },
+        "fortresses.145": {
+          "solved": false,
+          "nodes": 63509
+        },
+        "fortresses.146": {
+          "solved": false,
+          "nodes": 89725
+        },
+        "fortresses.147": {
+          "solved": false,
+          "nodes": 76535
+        },
+        "fortresses.148": {
+          "solved": false,
+          "nodes": 48937
+        },
+        "fortresses.149": {
+          "solved": false,
+          "nodes": 186421
+        },
+        "fortresses.150": {
+          "solved": false,
+          "nodes": 63232
+        },
+        "fortresses.151": {
+          "solved": false,
+          "nodes": 150910
+        },
+        "fortresses.152": {
+          "solved": false,
+          "nodes": 189675
+        },
+        "fortresses.153": {
+          "solved": false,
+          "nodes": 123114
+        },
+        "fortresses.154": {
+          "solved": false,
+          "nodes": 228089
+        },
+        "fortresses.155": {
+          "solved": false,
+          "nodes": 133308
+        },
+        "fortresses.156": {
+          "solved": false,
+          "nodes": 58522
+        },
+        "fortresses.157": {
+          "solved": false,
+          "nodes": 110981
+        },
+        "fortresses.158": {
+          "solved": false,
+          "nodes": 94718
+        },
+        "fortresses.159": {
+          "solved": false,
+          "nodes": 161974
+        },
+        "fortresses.160": {
+          "solved": true,
+          "nodes": 95876
+        },
+        "fortresses.161": {
+          "solved": false,
+          "nodes": 110969
+        },
+        "fortresses.162": {
+          "solved": false,
+          "nodes": 88903
+        },
+        "fortresses.163": {
+          "solved": false,
+          "nodes": 106083
+        },
+        "fortresses.164": {
+          "solved": false,
+          "nodes": 119211
+        },
+        "fortresses.165": {
+          "solved": false,
+          "nodes": 104833
+        },
+        "fortresses.166": {
+          "solved": false,
+          "nodes": 86788
+        },
+        "fortresses.167": {
+          "solved": false,
+          "nodes": 342689
+        },
+        "fortresses.168": {
+          "solved": false,
+          "nodes": 37266
+        },
+        "fortresses.169": {
+          "solved": false,
+          "nodes": 144757
+        }
+      },
+      "warm_wl_vs_old_aging": [
+        630,
+        466
+      ],
+      "vs_old_aging": {
+        "tactical": {
+          "b_ref_only": 22,
+          "c_var_only": 18,
+          "p": 0.6358280026288412,
+          "ref_only_ids": [
+            "BK.02",
+            "LCTII.POS.01",
+            "LCTII.POS.14",
+            "Position 10",
+            "sbd.021",
+            "sbd.024",
+            "sbd.035",
+            "sbd.038",
+            "sbd.046",
+            "sbd.080",
+            "sbd.084",
+            "sbd.086",
+            "sbd.090",
+            "sbd.093",
+            "sbd.094",
+            "sbd.095",
+            "sbd.101",
+            "sbd.108",
+            "sbd.121",
+            "hard-mates-blass-uri.5",
+            "hard-mates-blass-uri.14",
+            "hard-mates-blass-uri.16"
+          ],
+          "var_only_ids": [
+            "LCTII.POS.05",
+            "LCTII.POS.06",
+            "LCTII.POS.08",
+            "LCTII.FIN.04",
+            "Position 4",
+            "Position 7",
+            "sbd.034",
+            "sbd.056",
+            "sbd.064",
+            "sbd.079",
+            "sbd.096",
+            "sbd.103",
+            "sbd.107",
+            "sbd.112",
+            "sbd.122",
+            "sbd.124",
+            "hard-mates-blass-uri.1",
+            "hard-mates-blass-uri.12"
+          ]
+        },
+        "fortress": {
+          "b_ref_only": 2,
+          "c_var_only": 6,
+          "p": 0.2890625,
+          "ref_only_ids": [
+            "fortresses.34",
+            "fortresses.70"
+          ],
+          "var_only_ids": [
+            "fortresses.15",
+            "fortresses.18",
+            "fortresses.28",
+            "fortresses.101",
+            "fortresses.107",
+            "fortresses.160"
+          ]
+        }
+      }
+    },
+    "s9a_lph0": {
+      "tac_solved": 167,
+      "tac_nodes": 24637592,
+      "frt_solved": 5,
+      "frt_nodes": 13630863,
+      "warm_total": 91617603,
+      "warm_gm_ply_vs_ext": 1.118143491381014,
+      "warm_gm_ply": 0.8885296314328246,
+      "warm_wl_vs_ext": [
+        473,
+        621
+      ],
+      "warm_buckets": {
+        "Early": 32177211,
+        "Mid": 30145293,
+        "Late": 29295099
+      },
+      "pruning": {
+        "nodes": 6094916.0,
+        "hist_prune_cnt": 316421.0,
+        "hist_prune_per_1k": 51.91556372557062,
+        "lmp_skip_cnt": 12050391.0,
+        "lmp_skip_per_1k": 1977.1217519650804,
+        "lmr_try_cnt": 757595.0,
+        "lmr_try_per_1k": 124.29949813910478,
+        "fp_skip_cnt": 140866.0,
+        "fp_skip_per_1k": 23.112049452363248,
+        "see_quiet_skip_cnt": 163435.0,
+        "see_quiet_skip_per_1k": 26.814971691160306
+      },
+      "elapsed_s": 29.63139869971201,
+      "tactical_per_puzzle": {
+        "BK.01": {
+          "solved": false,
+          "nodes": 67262
+        },
+        "BK.02": {
+          "solved": true,
+          "nodes": 45753
+        },
+        "BK.03": {
+          "solved": false,
+          "nodes": 116722
+        },
+        "BK.04": {
+          "solved": true,
+          "nodes": 47211
+        },
+        "BK.05": {
+          "solved": true,
+          "nodes": 81341
+        },
+        "BK.06": {
+          "solved": true,
+          "nodes": 35469
+        },
+        "BK.07": {
+          "solved": false,
+          "nodes": 105363
+        },
+        "BK.08": {
+          "solved": true,
+          "nodes": 33423
+        },
+        "BK.09": {
+          "solved": true,
+          "nodes": 99231
+        },
+        "BK.10": {
+          "solved": false,
+          "nodes": 216098
+        },
+        "BK.11": {
+          "solved": false,
+          "nodes": 152166
+        },
+        "BK.12": {
+          "solved": true,
+          "nodes": 49399
+        },
+        "BK.13": {
+          "solved": true,
+          "nodes": 118900
+        },
+        "BK.14": {
+          "solved": true,
+          "nodes": 65760
+        },
+        "BK.15": {
+          "solved": true,
+          "nodes": 86215
+        },
+        "BK.16": {
+          "solved": true,
+          "nodes": 38718
+        },
+        "BK.17": {
+          "solved": false,
+          "nodes": 141005
+        },
+        "BK.18": {
+          "solved": false,
+          "nodes": 221544
+        },
+        "BK.19": {
+          "solved": true,
+          "nodes": 44715
+        },
+        "BK.20": {
+          "solved": true,
+          "nodes": 108800
+        },
+        "BK.21": {
+          "solved": true,
+          "nodes": 74584
+        },
+        "BK.22": {
+          "solved": false,
+          "nodes": 71501
+        },
+        "BK.23": {
+          "solved": false,
+          "nodes": 151952
+        },
+        "BK.24": {
+          "solved": true,
+          "nodes": 111473
+        },
+        "kaufman.1": {
+          "solved": true,
+          "nodes": 145936
+        },
+        "kaufman.2": {
+          "solved": false,
+          "nodes": 135082
+        },
+        "kaufman.3": {
+          "solved": true,
+          "nodes": 131603
+        },
+        "kaufman.5": {
+          "solved": true,
+          "nodes": 119106
+        },
+        "kaufman.8": {
+          "solved": false,
+          "nodes": 63613
+        },
+        "kaufman.9": {
+          "solved": true,
+          "nodes": 156645
+        },
+        "kaufman.11": {
+          "solved": true,
+          "nodes": 71772
+        },
+        "kaufman.12": {
+          "solved": true,
+          "nodes": 43799
+        },
+        "kaufman.16": {
+          "solved": true,
+          "nodes": 110218
+        },
+        "kaufman.18": {
+          "solved": true,
+          "nodes": 106536
+        },
+        "kaufman.22": {
+          "solved": false,
+          "nodes": 86260
+        },
+        "kaufman.23": {
+          "solved": true,
+          "nodes": 73572
+        },
+        "kaufman.24": {
+          "solved": false,
+          "nodes": 58385
+        },
+        "LCTII.POS.01": {
+          "solved": false,
+          "nodes": 90385
+        },
+        "LCTII.POS.02": {
+          "solved": true,
+          "nodes": 111275
+        },
+        "LCTII.POS.03": {
+          "solved": true,
+          "nodes": 55108
+        },
+        "LCTII.POS.04": {
+          "solved": false,
+          "nodes": 86546
+        },
+        "LCTII.POS.05": {
+          "solved": false,
+          "nodes": 149769
+        },
+        "LCTII.POS.06": {
+          "solved": true,
+          "nodes": 73380
+        },
+        "LCTII.POS.07": {
+          "solved": true,
+          "nodes": 119618
+        },
+        "LCTII.POS.08": {
+          "solved": true,
+          "nodes": 155392
+        },
+        "LCTII.POS.09 c0 Boissel - Del Gobbo, corr. 1994": {
+          "solved": true,
+          "nodes": 51299
+        },
+        "LCTII.POS.10": {
+          "solved": false,
+          "nodes": 68221
+        },
+        "LCTII.POS.11": {
+          "solved": false,
+          "nodes": 218666
+        },
+        "LCTII.POS.12": {
+          "solved": false,
+          "nodes": 126842
+        },
+        "LCTII.POS.13": {
+          "solved": true,
+          "nodes": 70526
+        },
+        "LCTII.POS.14": {
+          "solved": true,
+          "nodes": 167320
+        },
+        "LCTII.CMB.01": {
+          "solved": false,
+          "nodes": 226785
+        },
+        "LCTII.CMB.02": {
+          "solved": true,
+          "nodes": 19893
+        },
+        "LCTII.CMB.03": {
+          "solved": false,
+          "nodes": 152377
+        },
+        "LCTII.CMB.04": {
+          "solved": true,
+          "nodes": 13308
+        },
+        "LCTII.CMB.05": {
+          "solved": false,
+          "nodes": 129932
+        },
+        "LCTII.CMB.06": {
+          "solved": false,
+          "nodes": 83833
+        },
+        "LCTII.CMB.07": {
+          "solved": false,
+          "nodes": 22216
+        },
+        "LCTII.CMB.08": {
+          "solved": false,
+          "nodes": 229188
+        },
+        "LCTII.CMB.09": {
+          "solved": false,
+          "nodes": 85905
+        },
+        "LCTII.CMB.10": {
+          "solved": false,
+          "nodes": 256517
+        },
+        "LCTII.CMB.11": {
+          "solved": false,
+          "nodes": 85095
+        },
+        "LCTII.CMB.12": {
+          "solved": false,
+          "nodes": 52556
+        },
+        "LCTII.FIN.01": {
+          "solved": true,
+          "nodes": 12156
+        },
+        "LCTII.FIN.02": {
+          "solved": true,
+          "nodes": 17999
+        },
+        "LCTII.FIN.03": {
+          "solved": true,
+          "nodes": 7654
+        },
+        "LCTII.FIN.04": {
+          "solved": true,
+          "nodes": 108917
+        },
+        "LCTII.FIN.05": {
+          "solved": false,
+          "nodes": 84513
+        },
+        "LCTII.FIN.06": {
+          "solved": false,
+          "nodes": 35431
+        },
+        "LCTII.FIN.07": {
+          "solved": false,
+          "nodes": 15179
+        },
+        "LCTII.FIN.08": {
+          "solved": false,
+          "nodes": 17242
+        },
+        "LCTII.FIN.09": {
+          "solved": false,
+          "nodes": 82695
+        },
+        "Position 1": {
+          "solved": true,
+          "nodes": 155364
+        },
+        "Position 2": {
+          "solved": false,
+          "nodes": 173401
+        },
+        "Position 3": {
+          "solved": false,
+          "nodes": 44813
+        },
+        "Position 4": {
+          "solved": false,
+          "nodes": 163422
+        },
+        "Position 5": {
+          "solved": false,
+          "nodes": 52556
+        },
+        "Position 6": {
+          "solved": false,
+          "nodes": 209350
+        },
+        "Position 7": {
+          "solved": false,
+          "nodes": 33348
+        },
+        "Position 8": {
+          "solved": false,
+          "nodes": 223154
+        },
+        "Position 9": {
+          "solved": false,
+          "nodes": 113595
+        },
+        "Position 10": {
+          "solved": false,
+          "nodes": 75897
+        },
+        "Position 11": {
+          "solved": false,
+          "nodes": 79422
+        },
+        "sbd.001": {
+          "solved": true,
+          "nodes": 89084
+        },
+        "sbd.002": {
+          "solved": false,
+          "nodes": 125900
+        },
+        "sbd.003": {
+          "solved": true,
+          "nodes": 51626
+        },
+        "sbd.004": {
+          "solved": true,
+          "nodes": 37826
+        },
+        "sbd.005": {
+          "solved": true,
+          "nodes": 180946
+        },
+        "sbd.006": {
+          "solved": true,
+          "nodes": 77295
+        },
+        "sbd.007": {
+          "solved": true,
+          "nodes": 113187
+        },
+        "sbd.008": {
+          "solved": true,
+          "nodes": 126234
+        },
+        "sbd.009": {
+          "solved": true,
+          "nodes": 84050
+        },
+        "sbd.010": {
+          "solved": true,
+          "nodes": 128848
+        },
+        "sbd.011": {
+          "solved": true,
+          "nodes": 112621
+        },
+        "sbd.012": {
+          "solved": false,
+          "nodes": 94400
+        },
+        "sbd.013": {
+          "solved": true,
+          "nodes": 165075
+        },
+        "sbd.014": {
+          "solved": true,
+          "nodes": 135813
+        },
+        "sbd.015": {
+          "solved": true,
+          "nodes": 76685
+        },
+        "sbd.016": {
+          "solved": true,
+          "nodes": 123065
+        },
+        "sbd.017": {
+          "solved": false,
+          "nodes": 101437
+        },
+        "sbd.018": {
+          "solved": true,
+          "nodes": 22199
+        },
+        "sbd.019": {
+          "solved": true,
+          "nodes": 98595
+        },
+        "sbd.020": {
+          "solved": true,
+          "nodes": 184875
+        },
+        "sbd.021": {
+          "solved": true,
+          "nodes": 110265
+        },
+        "sbd.022": {
+          "solved": true,
+          "nodes": 78416
+        },
+        "sbd.023": {
+          "solved": false,
+          "nodes": 98642
+        },
+        "sbd.024": {
+          "solved": false,
+          "nodes": 118615
+        },
+        "sbd.025": {
+          "solved": true,
+          "nodes": 123018
+        },
+        "sbd.026": {
+          "solved": true,
+          "nodes": 32926
+        },
+        "sbd.027": {
+          "solved": true,
+          "nodes": 50001
+        },
+        "sbd.028": {
+          "solved": true,
+          "nodes": 35363
+        },
+        "sbd.029": {
+          "solved": false,
+          "nodes": 89384
+        },
+        "sbd.030": {
+          "solved": true,
+          "nodes": 52260
+        },
+        "sbd.031": {
+          "solved": true,
+          "nodes": 35699
+        },
+        "sbd.032": {
+          "solved": true,
+          "nodes": 62260
+        },
+        "sbd.033": {
+          "solved": true,
+          "nodes": 134621
+        },
+        "sbd.034": {
+          "solved": false,
+          "nodes": 116218
+        },
+        "sbd.035": {
+          "solved": true,
+          "nodes": 80736
+        },
+        "sbd.036": {
+          "solved": true,
+          "nodes": 85502
+        },
+        "sbd.037": {
+          "solved": true,
+          "nodes": 44814
+        },
+        "sbd.038": {
+          "solved": true,
+          "nodes": 67798
+        },
+        "sbd.039": {
+          "solved": true,
+          "nodes": 121051
+        },
+        "sbd.040": {
+          "solved": true,
+          "nodes": 166470
+        },
+        "sbd.041": {
+          "solved": true,
+          "nodes": 146220
+        },
+        "sbd.042": {
+          "solved": true,
+          "nodes": 110921
+        },
+        "sbd.043": {
+          "solved": true,
+          "nodes": 202408
+        },
+        "sbd.044": {
+          "solved": true,
+          "nodes": 210858
+        },
+        "sbd.045": {
+          "solved": false,
+          "nodes": 186454
+        },
+        "sbd.046": {
+          "solved": true,
+          "nodes": 139789
+        },
+        "sbd.047": {
+          "solved": true,
+          "nodes": 123600
+        },
+        "sbd.048": {
+          "solved": true,
+          "nodes": 82037
+        },
+        "sbd.049": {
+          "solved": true,
+          "nodes": 70734
+        },
+        "sbd.050": {
+          "solved": true,
+          "nodes": 104871
+        },
+        "sbd.051": {
+          "solved": true,
+          "nodes": 79873
+        },
+        "sbd.052": {
+          "solved": true,
+          "nodes": 188407
+        },
+        "sbd.053": {
+          "solved": true,
+          "nodes": 135889
+        },
+        "sbd.054": {
+          "solved": true,
+          "nodes": 95227
+        },
+        "sbd.055": {
+          "solved": true,
+          "nodes": 133895
+        },
+        "sbd.056": {
+          "solved": true,
+          "nodes": 99540
+        },
+        "sbd.057": {
+          "solved": false,
+          "nodes": 81555
+        },
+        "sbd.058": {
+          "solved": true,
+          "nodes": 101179
+        },
+        "sbd.059": {
+          "solved": false,
+          "nodes": 157123
+        },
+        "sbd.060": {
+          "solved": true,
+          "nodes": 130295
+        },
+        "sbd.061": {
+          "solved": true,
+          "nodes": 139006
+        },
+        "sbd.062": {
+          "solved": true,
+          "nodes": 116897
+        },
+        "sbd.063": {
+          "solved": true,
+          "nodes": 127118
+        },
+        "sbd.064": {
+          "solved": true,
+          "nodes": 121678
+        },
+        "sbd.065": {
+          "solved": true,
+          "nodes": 305233
+        },
+        "sbd.066": {
+          "solved": true,
+          "nodes": 88315
+        },
+        "sbd.067": {
+          "solved": true,
+          "nodes": 123843
+        },
+        "sbd.068": {
+          "solved": true,
+          "nodes": 70107
+        },
+        "sbd.069": {
+          "solved": false,
+          "nodes": 96575
+        },
+        "sbd.070": {
+          "solved": false,
+          "nodes": 156619
+        },
+        "sbd.071": {
+          "solved": false,
+          "nodes": 91900
+        },
+        "sbd.072": {
+          "solved": true,
+          "nodes": 136095
+        },
+        "sbd.073": {
+          "solved": true,
+          "nodes": 180982
+        },
+        "sbd.074": {
+          "solved": true,
+          "nodes": 90773
+        },
+        "sbd.075": {
+          "solved": true,
+          "nodes": 55752
+        },
+        "sbd.076": {
+          "solved": true,
+          "nodes": 156268
+        },
+        "sbd.077": {
+          "solved": true,
+          "nodes": 149252
+        },
+        "sbd.078": {
+          "solved": true,
+          "nodes": 96867
+        },
+        "sbd.079": {
+          "solved": false,
+          "nodes": 107309
+        },
+        "sbd.080": {
+          "solved": false,
+          "nodes": 173288
+        },
+        "sbd.081": {
+          "solved": true,
+          "nodes": 124294
+        },
+        "sbd.082": {
+          "solved": true,
+          "nodes": 129802
+        },
+        "sbd.083": {
+          "solved": true,
+          "nodes": 143395
+        },
+        "sbd.084": {
+          "solved": true,
+          "nodes": 202625
+        },
+        "sbd.085": {
+          "solved": true,
+          "nodes": 183734
+        },
+        "sbd.086": {
+          "solved": true,
+          "nodes": 206868
+        },
+        "sbd.087": {
+          "solved": true,
+          "nodes": 213103
+        },
+        "sbd.088": {
+          "solved": true,
+          "nodes": 159533
+        },
+        "sbd.089": {
+          "solved": true,
+          "nodes": 82276
+        },
+        "sbd.090": {
+          "solved": false,
+          "nodes": 37758
+        },
+        "sbd.091": {
+          "solved": true,
+          "nodes": 132142
+        },
+        "sbd.092": {
+          "solved": true,
+          "nodes": 50483
+        },
+        "sbd.093": {
+          "solved": true,
+          "nodes": 140171
+        },
+        "sbd.094": {
+          "solved": false,
+          "nodes": 94769
+        },
+        "sbd.095": {
+          "solved": true,
+          "nodes": 111182
+        },
+        "sbd.096": {
+          "solved": true,
+          "nodes": 68336
+        },
+        "sbd.097": {
+          "solved": true,
+          "nodes": 118081
+        },
+        "sbd.098": {
+          "solved": true,
+          "nodes": 112440
+        },
+        "sbd.099": {
+          "solved": false,
+          "nodes": 80397
+        },
+        "sbd.100": {
+          "solved": true,
+          "nodes": 72863
+        },
+        "sbd.101": {
+          "solved": true,
+          "nodes": 41133
+        },
+        "sbd.102": {
+          "solved": true,
+          "nodes": 80044
+        },
+        "sbd.103": {
+          "solved": true,
+          "nodes": 28236
+        },
+        "sbd.104": {
+          "solved": true,
+          "nodes": 73550
+        },
+        "sbd.105": {
+          "solved": true,
+          "nodes": 118936
+        },
+        "sbd.106": {
+          "solved": true,
+          "nodes": 93150
+        },
+        "sbd.107": {
+          "solved": true,
+          "nodes": 81242
+        },
+        "sbd.108": {
+          "solved": true,
+          "nodes": 104013
+        },
+        "sbd.109": {
+          "solved": true,
+          "nodes": 24637
+        },
+        "sbd.110": {
+          "solved": false,
+          "nodes": 116485
+        },
+        "sbd.111": {
+          "solved": true,
+          "nodes": 70005
+        },
+        "sbd.112": {
+          "solved": false,
+          "nodes": 132937
+        },
+        "sbd.113": {
+          "solved": true,
+          "nodes": 127804
+        },
+        "sbd.114": {
+          "solved": true,
+          "nodes": 119081
+        },
+        "sbd.115": {
+          "solved": true,
+          "nodes": 169476
+        },
+        "sbd.116": {
+          "solved": true,
+          "nodes": 182501
+        },
+        "sbd.117": {
+          "solved": true,
+          "nodes": 84398
+        },
+        "sbd.118": {
+          "solved": true,
+          "nodes": 110211
+        },
+        "sbd.119": {
+          "solved": true,
+          "nodes": 139162
+        },
+        "sbd.120": {
+          "solved": true,
+          "nodes": 31892
+        },
+        "sbd.121": {
+          "solved": false,
+          "nodes": 96775
+        },
+        "sbd.122": {
+          "solved": false,
+          "nodes": 170392
+        },
+        "sbd.123": {
+          "solved": true,
+          "nodes": 49475
+        },
+        "sbd.124": {
+          "solved": true,
+          "nodes": 141396
+        },
+        "sbd.125": {
+          "solved": true,
+          "nodes": 81722
+        },
+        "sbd.126": {
+          "solved": true,
+          "nodes": 182405
+        },
+        "sbd.127": {
+          "solved": true,
+          "nodes": 88851
+        },
+        "sbd.128": {
+          "solved": true,
+          "nodes": 116971
+        },
+        "sbd.129": {
+          "solved": true,
+          "nodes": 178729
+        },
+        "sbd.130": {
+          "solved": true,
+          "nodes": 186869
+        },
+        "sbd.131": {
+          "solved": true,
+          "nodes": 73246
+        },
+        "sbd.132": {
+          "solved": true,
+          "nodes": 51468
+        },
+        "sbd.133": {
+          "solved": true,
+          "nodes": 159417
+        },
+        "sbd.134": {
+          "solved": true,
+          "nodes": 83117
+        },
+        "hard-mates-blass-uri.1": {
+          "solved": true,
+          "nodes": 28351
+        },
+        "hard-mates-blass-uri.2": {
+          "solved": true,
+          "nodes": 41456
+        },
+        "hard-mates-blass-uri.3": {
+          "solved": false,
+          "nodes": 125215
+        },
+        "hard-mates-blass-uri.4": {
+          "solved": false,
+          "nodes": 63627
+        },
+        "hard-mates-blass-uri.5": {
+          "solved": true,
+          "nodes": 40479
+        },
+        "hard-mates-blass-uri.6": {
+          "solved": true,
+          "nodes": 59501
+        },
+        "hard-mates-blass-uri.7": {
+          "solved": true,
+          "nodes": 47253
+        },
+        "hard-mates-blass-uri.8": {
+          "solved": true,
+          "nodes": 33230
+        },
+        "hard-mates-blass-uri.9": {
+          "solved": false,
+          "nodes": 24503
+        },
+        "hard-mates-blass-uri.10": {
+          "solved": true,
+          "nodes": 60969
+        },
+        "hard-mates-blass-uri.11": {
+          "solved": false,
+          "nodes": 21561
+        },
+        "hard-mates-blass-uri.12": {
+          "solved": true,
+          "nodes": 91532
+        },
+        "hard-mates-blass-uri.13": {
+          "solved": true,
+          "nodes": 87867
+        },
+        "hard-mates-blass-uri.14": {
+          "solved": false,
+          "nodes": 42953
+        },
+        "hard-mates-blass-uri.15": {
+          "solved": true,
+          "nodes": 57107
+        },
+        "hard-mates-blass-uri.16": {
+          "solved": false,
+          "nodes": 105995
+        },
+        "hard-mates-blass-uri.17": {
+          "solved": true,
+          "nodes": 40056
+        },
+        "hard-mates-blass-uri.18": {
+          "solved": true,
+          "nodes": 58573
+        },
+        "hard-mates-blass-uri.19": {
+          "solved": true,
+          "nodes": 45737
+        },
+        "hard-mates-blass-uri.21": {
+          "solved": true,
+          "nodes": 124825
+        },
+        "hard-mates-blass-uri.22": {
+          "solved": true,
+          "nodes": 23430
+        },
+        "hard-mates-blass-uri.23": {
+          "solved": false,
+          "nodes": 104221
+        },
+        "hard-mates-blass-uri.24": {
+          "solved": true,
+          "nodes": 61409
+        }
+      },
+      "fortress_per_puzzle": {
+        "fortresses.11": {
+          "solved": false,
+          "nodes": 41586
+        },
+        "fortresses.12": {
+          "solved": false,
+          "nodes": 25806
+        },
+        "fortresses.15": {
+          "solved": true,
+          "nodes": 57680
+        },
+        "fortresses.17": {
+          "solved": false,
+          "nodes": 862
+        },
+        "fortresses.18": {
+          "solved": false,
+          "nodes": 6085
+        },
+        "fortresses.19": {
+          "solved": false,
+          "nodes": 16752
+        },
+        "fortresses.20": {
+          "solved": false,
+          "nodes": 220671
+        },
+        "fortresses.21": {
+          "solved": false,
+          "nodes": 74782
+        },
+        "fortresses.22": {
+          "solved": false,
+          "nodes": 106168
+        },
+        "fortresses.23": {
+          "solved": false,
+          "nodes": 134131
+        },
+        "fortresses.24": {
+          "solved": false,
+          "nodes": 48910
+        },
+        "fortresses.25": {
+          "solved": false,
+          "nodes": 201140
+        },
+        "fortresses.26": {
+          "solved": false,
+          "nodes": 92159
+        },
+        "fortresses.27": {
+          "solved": false,
+          "nodes": 52709
+        },
+        "fortresses.28": {
+          "solved": false,
+          "nodes": 94878
+        },
+        "fortresses.29": {
+          "solved": false,
+          "nodes": 226048
+        },
+        "fortresses.30": {
+          "solved": false,
+          "nodes": 57500
+        },
+        "fortresses.31": {
+          "solved": false,
+          "nodes": 97071
+        },
+        "fortresses.32": {
+          "solved": false,
+          "nodes": 111938
+        },
+        "fortresses.33": {
+          "solved": false,
+          "nodes": 54676
+        },
+        "fortresses.34": {
+          "solved": false,
+          "nodes": 47865
+        },
+        "fortresses.35": {
+          "solved": false,
+          "nodes": 91434
+        },
+        "fortresses.36": {
+          "solved": false,
+          "nodes": 39730
+        },
+        "arasan19.41": {
+          "solved": false,
+          "nodes": 118984
+        },
+        "fortresses.38": {
+          "solved": false,
+          "nodes": 51792
+        },
+        "fortresses.39": {
+          "solved": false,
+          "nodes": 66367
+        },
+        "fortresses.40": {
+          "solved": false,
+          "nodes": 27848
+        },
+        "fortresses.41": {
+          "solved": false,
+          "nodes": 9980
+        },
+        "fortresses.42": {
+          "solved": false,
+          "nodes": 42986
+        },
+        "fortresses.43": {
+          "solved": false,
+          "nodes": 17242
+        },
+        "fortresses.45": {
+          "solved": true,
+          "nodes": 68422
+        },
+        "fortresses.46": {
+          "solved": false,
+          "nodes": 92360
+        },
+        "fortresses.47": {
+          "solved": false,
+          "nodes": 92513
+        },
+        "fortresses.48": {
+          "solved": false,
+          "nodes": 81797
+        },
+        "fortresses.49": {
+          "solved": false,
+          "nodes": 77792
+        },
+        "fortresses.50": {
+          "solved": false,
+          "nodes": 41703
+        },
+        "fortresses.51": {
+          "solved": false,
+          "nodes": 138721
+        },
+        "fortresses.52": {
+          "solved": false,
+          "nodes": 124748
+        },
+        "fortresses.53": {
+          "solved": false,
+          "nodes": 33127
+        },
+        "fortresses.54": {
+          "solved": false,
+          "nodes": 35176
+        },
+        "fortresses.55": {
+          "solved": false,
+          "nodes": 21852
+        },
+        "fortresses.56": {
+          "solved": false,
+          "nodes": 38519
+        },
+        "fortresses.57": {
+          "solved": false,
+          "nodes": 154875
+        },
+        "fortresses.58": {
+          "solved": false,
+          "nodes": 54049
+        },
+        "arasan19.120": {
+          "solved": false,
+          "nodes": 100887
+        },
+        "fortresses.60": {
+          "solved": false,
+          "nodes": 82618
+        },
+        "fortresses.61": {
+          "solved": false,
+          "nodes": 51745
+        },
+        "fortresses.62": {
+          "solved": false,
+          "nodes": 84254
+        },
+        "arasan19.189": {
+          "solved": false,
+          "nodes": 28148
+        },
+        "fortresses.64": {
+          "solved": false,
+          "nodes": 96739
+        },
+        "fortresses.65": {
+          "solved": false,
+          "nodes": 47707
+        },
+        "fortresses.66": {
+          "solved": false,
+          "nodes": 31338
+        },
+        "fortresses.67": {
+          "solved": false,
+          "nodes": 41355
+        },
+        "fortresses.68": {
+          "solved": false,
+          "nodes": 28487
+        },
+        "fortresses.69": {
+          "solved": false,
+          "nodes": 52018
+        },
+        "fortresses.70": {
+          "solved": false,
+          "nodes": 185315
+        },
+        "fortresses.71": {
+          "solved": false,
+          "nodes": 64596
+        },
+        "fortresses.72": {
+          "solved": false,
+          "nodes": 186388
+        },
+        "fortresses.73": {
+          "solved": false,
+          "nodes": 26420
+        },
+        "fortresses.74": {
+          "solved": false,
+          "nodes": 79881
+        },
+        "fortresses.75": {
+          "solved": false,
+          "nodes": 12128
+        },
+        "fortresses.76": {
+          "solved": false,
+          "nodes": 18161
+        },
+        "fortresses.77": {
+          "solved": false,
+          "nodes": 199931
+        },
+        "fortresses.78": {
+          "solved": false,
+          "nodes": 187481
+        },
+        "fortresses.79": {
+          "solved": false,
+          "nodes": 73265
+        },
+        "fortresses.80": {
+          "solved": false,
+          "nodes": 123441
+        },
+        "fortresses.81": {
+          "solved": false,
+          "nodes": 31300
+        },
+        "fortresses.82": {
+          "solved": false,
+          "nodes": 5802
+        },
+        "fortresses.83": {
+          "solved": false,
+          "nodes": 174422
+        },
+        "fortresses.84": {
+          "solved": false,
+          "nodes": 46309
+        },
+        "fortresses.85": {
+          "solved": false,
+          "nodes": 66158
+        },
+        "fortresses.86": {
+          "solved": false,
+          "nodes": 46543
+        },
+        "fortresses.87": {
+          "solved": false,
+          "nodes": 193278
+        },
+        "fortresses.88": {
+          "solved": false,
+          "nodes": 18192
+        },
+        "fortresses.89": {
+          "solved": false,
+          "nodes": 61028
+        },
+        "fortresses.90": {
+          "solved": false,
+          "nodes": 9253
+        },
+        "fortresses.91": {
+          "solved": false,
+          "nodes": 142244
+        },
+        "fortresses.92": {
+          "solved": false,
+          "nodes": 29026
+        },
+        "fortresses.93": {
+          "solved": false,
+          "nodes": 27333
+        },
+        "fortresses.94": {
+          "solved": false,
+          "nodes": 40528
+        },
+        "fortresses.95": {
+          "solved": false,
+          "nodes": 104218
+        },
+        "fortresses.96": {
+          "solved": false,
+          "nodes": 60318
+        },
+        "fortresses.98": {
+          "solved": true,
+          "nodes": 34872
+        },
+        "fortresses.99": {
+          "solved": false,
+          "nodes": 28955
+        },
+        "fortresses.100": {
+          "solved": false,
+          "nodes": 31487
+        },
+        "fortresses.101": {
+          "solved": false,
+          "nodes": 58404
+        },
+        "fortresses.102": {
+          "solved": false,
+          "nodes": 68722
+        },
+        "fortresses.103": {
+          "solved": false,
+          "nodes": 11867
+        },
+        "fortresses.104": {
+          "solved": false,
+          "nodes": 8025
+        },
+        "fortresses.105": {
+          "solved": false,
+          "nodes": 23874
+        },
+        "fortresses.106": {
+          "solved": false,
+          "nodes": 47998
+        },
+        "fortresses.107": {
+          "solved": true,
+          "nodes": 46155
+        },
+        "fortresses.108": {
+          "solved": false,
+          "nodes": 26872
+        },
+        "fortresses.109": {
+          "solved": false,
+          "nodes": 46967
+        },
+        "fortresses.110": {
+          "solved": false,
+          "nodes": 8113
+        },
+        "fortresses.111": {
+          "solved": false,
+          "nodes": 29447
+        },
+        "fortresses.112": {
+          "solved": false,
+          "nodes": 86881
+        },
+        "fortresses.113": {
+          "solved": false,
+          "nodes": 122095
+        },
+        "fortresses.114": {
+          "solved": false,
+          "nodes": 33991
+        },
+        "fortresses.115": {
+          "solved": false,
+          "nodes": 62025
+        },
+        "fortresses.116": {
+          "solved": false,
+          "nodes": 53689
+        },
+        "fortresses.117": {
+          "solved": false,
+          "nodes": 28157
+        },
+        "fortresses.118": {
+          "solved": false,
+          "nodes": 141066
+        },
+        "fortresses.119": {
+          "solved": true,
+          "nodes": 19040
+        },
+        "fortresses.120": {
+          "solved": false,
+          "nodes": 50627
+        },
+        "fortresses.121": {
+          "solved": false,
+          "nodes": 97703
+        },
+        "fortresses.122": {
+          "solved": false,
+          "nodes": 104031
+        },
+        "fortresses.123": {
+          "solved": false,
+          "nodes": 124429
+        },
+        "fortresses.124": {
+          "solved": false,
+          "nodes": 78987
+        },
+        "fortresses.125": {
+          "solved": false,
+          "nodes": 360130
+        },
+        "arasan19.124": {
+          "solved": false,
+          "nodes": 45633
+        },
+        "arasan19.179": {
+          "solved": false,
+          "nodes": 100577
+        },
+        "fortresses.128": {
+          "solved": false,
+          "nodes": 184652
+        },
+        "fortresses.129": {
+          "solved": false,
+          "nodes": 63052
+        },
+        "fortresses.130": {
+          "solved": false,
+          "nodes": 163701
+        },
+        "fortresses.131": {
+          "solved": false,
+          "nodes": 197059
+        },
+        "fortresses.132": {
+          "solved": false,
+          "nodes": 151314
+        },
+        "fortresses.133": {
+          "solved": false,
+          "nodes": 119068
+        },
+        "fortresses.134": {
+          "solved": false,
+          "nodes": 91026
+        },
+        "fortresses.135": {
+          "solved": false,
+          "nodes": 109630
+        },
+        "fortresses.136": {
+          "solved": false,
+          "nodes": 30037
+        },
+        "fortresses.137": {
+          "solved": false,
+          "nodes": 140836
+        },
+        "fortresses.138": {
+          "solved": false,
+          "nodes": 106820
+        },
+        "fortresses.139": {
+          "solved": false,
+          "nodes": 244356
+        },
+        "fortresses.140": {
+          "solved": false,
+          "nodes": 127043
+        },
+        "fortresses.141": {
+          "solved": false,
+          "nodes": 193524
+        },
+        "fortresses.142": {
+          "solved": false,
+          "nodes": 132936
+        },
+        "fortresses.143": {
+          "solved": false,
+          "nodes": 44813
+        },
+        "fortresses.144": {
+          "solved": false,
+          "nodes": 95276
+        },
+        "fortresses.145": {
+          "solved": false,
+          "nodes": 54003
+        },
+        "fortresses.146": {
+          "solved": false,
+          "nodes": 105162
+        },
+        "fortresses.147": {
+          "solved": false,
+          "nodes": 201179
+        },
+        "fortresses.148": {
+          "solved": false,
+          "nodes": 51585
+        },
+        "fortresses.149": {
+          "solved": false,
+          "nodes": 108059
+        },
+        "fortresses.150": {
+          "solved": false,
+          "nodes": 67564
+        },
+        "fortresses.151": {
+          "solved": false,
+          "nodes": 192656
+        },
+        "fortresses.152": {
+          "solved": false,
+          "nodes": 223154
+        },
+        "fortresses.153": {
+          "solved": false,
+          "nodes": 127758
+        },
+        "fortresses.154": {
+          "solved": false,
+          "nodes": 198237
+        },
+        "fortresses.155": {
+          "solved": false,
+          "nodes": 99668
+        },
+        "fortresses.156": {
+          "solved": false,
+          "nodes": 57959
+        },
+        "fortresses.157": {
+          "solved": false,
+          "nodes": 184484
+        },
+        "fortresses.158": {
+          "solved": false,
+          "nodes": 165586
+        },
+        "fortresses.159": {
+          "solved": false,
+          "nodes": 141611
+        },
+        "fortresses.160": {
+          "solved": false,
+          "nodes": 121142
+        },
+        "fortresses.161": {
+          "solved": false,
+          "nodes": 87189
+        },
+        "fortresses.162": {
+          "solved": false,
+          "nodes": 59734
+        },
+        "fortresses.163": {
+          "solved": false,
+          "nodes": 155458
+        },
+        "fortresses.164": {
+          "solved": false,
+          "nodes": 111864
+        },
+        "fortresses.165": {
+          "solved": false,
+          "nodes": 227873
+        },
+        "fortresses.166": {
+          "solved": false,
+          "nodes": 130237
+        },
+        "fortresses.167": {
+          "solved": false,
+          "nodes": 297201
+        },
+        "fortresses.168": {
+          "solved": false,
+          "nodes": 37266
+        },
+        "fortresses.169": {
+          "solved": false,
+          "nodes": 98583
+        }
+      },
+      "warm_wl_vs_old_aging": [
+        641,
+        455
+      ],
+      "vs_old_aging": {
+        "tactical": {
+          "b_ref_only": 22,
+          "c_var_only": 21,
+          "p": 1.0,
+          "ref_only_ids": [
+            "BK.11",
+            "BK.18",
+            "LCTII.POS.01",
+            "Position 10",
+            "sbd.002",
+            "sbd.012",
+            "sbd.017",
+            "sbd.023",
+            "sbd.024",
+            "sbd.029",
+            "sbd.045",
+            "sbd.059",
+            "sbd.069",
+            "sbd.070",
+            "sbd.071",
+            "sbd.080",
+            "sbd.090",
+            "sbd.094",
+            "sbd.099",
+            "sbd.121",
+            "hard-mates-blass-uri.14",
+            "hard-mates-blass-uri.16"
+          ],
+          "var_only_ids": [
+            "BK.09",
+            "BK.20",
+            "BK.24",
+            "kaufman.1",
+            "kaufman.12",
+            "LCTII.POS.06",
+            "LCTII.POS.08",
+            "LCTII.POS.13",
+            "LCTII.FIN.04",
+            "sbd.005",
+            "sbd.022",
+            "sbd.056",
+            "sbd.058",
+            "sbd.064",
+            "sbd.096",
+            "sbd.103",
+            "sbd.107",
+            "sbd.124",
+            "hard-mates-blass-uri.1",
+            "hard-mates-blass-uri.12",
+            "hard-mates-blass-uri.17"
+          ]
+        },
+        "fortress": {
+          "b_ref_only": 5,
+          "c_var_only": 2,
+          "p": 0.453125,
+          "ref_only_ids": [
+            "fortresses.32",
+            "fortresses.34",
+            "fortresses.57",
+            "fortresses.70",
+            "fortresses.84"
+          ],
+          "var_only_ids": [
+            "fortresses.15",
+            "fortresses.107"
+          ]
+        }
+      },
+      "vs_s9a_prod": {
+        "tactical": {
+          "b_ref_only": 20,
+          "c_var_only": 23,
+          "p": 0.7607916425613439,
+          "ref_only_ids": [
+            "BK.11",
+            "BK.18",
+            "LCTII.POS.05",
+            "Position 4",
+            "Position 7",
+            "sbd.002",
+            "sbd.012",
+            "sbd.017",
+            "sbd.023",
+            "sbd.029",
+            "sbd.034",
+            "sbd.045",
+            "sbd.059",
+            "sbd.069",
+            "sbd.070",
+            "sbd.071",
+            "sbd.079",
+            "sbd.099",
+            "sbd.112",
+            "sbd.122"
+          ],
+          "var_only_ids": [
+            "BK.02",
+            "BK.09",
+            "BK.20",
+            "BK.24",
+            "kaufman.1",
+            "kaufman.12",
+            "LCTII.POS.13",
+            "LCTII.POS.14",
+            "sbd.005",
+            "sbd.021",
+            "sbd.022",
+            "sbd.035",
+            "sbd.038",
+            "sbd.046",
+            "sbd.058",
+            "sbd.084",
+            "sbd.086",
+            "sbd.093",
+            "sbd.095",
+            "sbd.101",
+            "sbd.108",
+            "hard-mates-blass-uri.5",
+            "hard-mates-blass-uri.17"
+          ]
+        },
+        "fortress": {
+          "b_ref_only": 7,
+          "c_var_only": 0,
+          "p": 0.015625,
+          "ref_only_ids": [
+            "fortresses.18",
+            "fortresses.28",
+            "fortresses.32",
+            "fortresses.57",
+            "fortresses.84",
+            "fortresses.101",
+            "fortresses.160"
+          ],
+          "var_only_ids": []
+        }
+      }
+    },
+    "s9a_pawn_half_lph0": {
+      "tac_solved": 168,
+      "tac_nodes": 24696719,
+      "frt_solved": 8,
+      "frt_nodes": 13527081,
+      "warm_total": 92149732,
+      "warm_gm_ply_vs_ext": 1.154027152542323,
+      "warm_gm_ply": 0.9170444834816779,
+      "warm_wl_vs_ext": [
+        459,
+        623
+      ],
+      "warm_buckets": {
+        "Early": 33956879,
+        "Mid": 30062516,
+        "Late": 28130337
+      },
+      "pruning": {
+        "nodes": 6111825.0,
+        "hist_prune_cnt": 265559.0,
+        "hist_prune_per_1k": 43.45003333701472,
+        "lmp_skip_cnt": 11823520.0,
+        "lmp_skip_per_1k": 1934.5318296908044,
+        "lmr_try_cnt": 761617.0,
+        "lmr_try_per_1k": 124.61367922020018,
+        "fp_skip_cnt": 141013.0,
+        "fp_skip_per_1k": 23.072159297754762,
+        "see_quiet_skip_cnt": 173356.0,
+        "see_quiet_skip_per_1k": 28.36403201989586
+      },
+      "elapsed_s": 32.646100599784404,
+      "tactical_per_puzzle": {
+        "BK.01": {
+          "solved": false,
+          "nodes": 79480
+        },
+        "BK.02": {
+          "solved": true,
+          "nodes": 84872
+        },
+        "BK.03": {
+          "solved": false,
+          "nodes": 122648
+        },
+        "BK.04": {
+          "solved": true,
+          "nodes": 45048
+        },
+        "BK.05": {
+          "solved": true,
+          "nodes": 101116
+        },
+        "BK.06": {
+          "solved": true,
+          "nodes": 98319
+        },
+        "BK.07": {
+          "solved": false,
+          "nodes": 103183
+        },
+        "BK.08": {
+          "solved": true,
+          "nodes": 28456
+        },
+        "BK.09": {
+          "solved": false,
+          "nodes": 121528
+        },
+        "BK.10": {
+          "solved": false,
+          "nodes": 119829
+        },
+        "BK.11": {
+          "solved": true,
+          "nodes": 116425
+        },
+        "BK.12": {
+          "solved": true,
+          "nodes": 66215
+        },
+        "BK.13": {
+          "solved": true,
+          "nodes": 176277
+        },
+        "BK.14": {
+          "solved": true,
+          "nodes": 31313
+        },
+        "BK.15": {
+          "solved": true,
+          "nodes": 30106
+        },
+        "BK.16": {
+          "solved": true,
+          "nodes": 17096
+        },
+        "BK.17": {
+          "solved": false,
+          "nodes": 166428
+        },
+        "BK.18": {
+          "solved": true,
+          "nodes": 94783
+        },
+        "BK.19": {
+          "solved": true,
+          "nodes": 33586
+        },
+        "BK.20": {
+          "solved": false,
+          "nodes": 133545
+        },
+        "BK.21": {
+          "solved": true,
+          "nodes": 41407
+        },
+        "BK.22": {
+          "solved": false,
+          "nodes": 105214
+        },
+        "BK.23": {
+          "solved": false,
+          "nodes": 174404
+        },
+        "BK.24": {
+          "solved": false,
+          "nodes": 148497
+        },
+        "kaufman.1": {
+          "solved": false,
+          "nodes": 168470
+        },
+        "kaufman.2": {
+          "solved": false,
+          "nodes": 72141
+        },
+        "kaufman.3": {
+          "solved": true,
+          "nodes": 64767
+        },
+        "kaufman.5": {
+          "solved": true,
+          "nodes": 62822
+        },
+        "kaufman.8": {
+          "solved": false,
+          "nodes": 92546
+        },
+        "kaufman.9": {
+          "solved": true,
+          "nodes": 56099
+        },
+        "kaufman.11": {
+          "solved": true,
+          "nodes": 120037
+        },
+        "kaufman.12": {
+          "solved": false,
+          "nodes": 165802
+        },
+        "kaufman.16": {
+          "solved": true,
+          "nodes": 132670
+        },
+        "kaufman.18": {
+          "solved": true,
+          "nodes": 105444
+        },
+        "kaufman.22": {
+          "solved": false,
+          "nodes": 81595
+        },
+        "kaufman.23": {
+          "solved": true,
+          "nodes": 37512
+        },
+        "kaufman.24": {
+          "solved": false,
+          "nodes": 66447
+        },
+        "LCTII.POS.01": {
+          "solved": true,
+          "nodes": 142418
+        },
+        "LCTII.POS.02": {
+          "solved": true,
+          "nodes": 169247
+        },
+        "LCTII.POS.03": {
+          "solved": true,
+          "nodes": 85188
+        },
+        "LCTII.POS.04": {
+          "solved": false,
+          "nodes": 55054
+        },
+        "LCTII.POS.05": {
+          "solved": false,
+          "nodes": 97957
+        },
+        "LCTII.POS.06": {
+          "solved": false,
+          "nodes": 131333
+        },
+        "LCTII.POS.07": {
+          "solved": true,
+          "nodes": 114980
+        },
+        "LCTII.POS.08": {
+          "solved": false,
+          "nodes": 169247
+        },
+        "LCTII.POS.09 c0 Boissel - Del Gobbo, corr. 1994": {
+          "solved": true,
+          "nodes": 143265
+        },
+        "LCTII.POS.10": {
+          "solved": false,
+          "nodes": 82307
+        },
+        "LCTII.POS.11": {
+          "solved": false,
+          "nodes": 268144
+        },
+        "LCTII.POS.12": {
+          "solved": false,
+          "nodes": 158339
+        },
+        "LCTII.POS.13": {
+          "solved": false,
+          "nodes": 85267
+        },
+        "LCTII.POS.14": {
+          "solved": true,
+          "nodes": 102882
+        },
+        "LCTII.CMB.01": {
+          "solved": false,
+          "nodes": 134196
+        },
+        "LCTII.CMB.02": {
+          "solved": true,
+          "nodes": 29767
+        },
+        "LCTII.CMB.03": {
+          "solved": false,
+          "nodes": 94630
+        },
+        "LCTII.CMB.04": {
+          "solved": true,
+          "nodes": 17080
+        },
+        "LCTII.CMB.05": {
+          "solved": false,
+          "nodes": 118576
+        },
+        "LCTII.CMB.06": {
+          "solved": false,
+          "nodes": 122147
+        },
+        "LCTII.CMB.07": {
+          "solved": false,
+          "nodes": 20887
+        },
+        "LCTII.CMB.08": {
+          "solved": false,
+          "nodes": 241501
+        },
+        "LCTII.CMB.09": {
+          "solved": false,
+          "nodes": 61286
+        },
+        "LCTII.CMB.10": {
+          "solved": false,
+          "nodes": 225095
+        },
+        "LCTII.CMB.11": {
+          "solved": false,
+          "nodes": 52748
+        },
+        "LCTII.CMB.12": {
+          "solved": false,
+          "nodes": 104312
+        },
+        "LCTII.FIN.01": {
+          "solved": true,
+          "nodes": 11117
+        },
+        "LCTII.FIN.02": {
+          "solved": true,
+          "nodes": 16756
+        },
+        "LCTII.FIN.03": {
+          "solved": true,
+          "nodes": 8188
+        },
+        "LCTII.FIN.04": {
+          "solved": false,
+          "nodes": 189671
+        },
+        "LCTII.FIN.05": {
+          "solved": false,
+          "nodes": 36822
+        },
+        "LCTII.FIN.06": {
+          "solved": false,
+          "nodes": 39622
+        },
+        "LCTII.FIN.07": {
+          "solved": false,
+          "nodes": 39512
+        },
+        "LCTII.FIN.08": {
+          "solved": false,
+          "nodes": 21061
+        },
+        "LCTII.FIN.09": {
+          "solved": false,
+          "nodes": 42797
+        },
+        "Position 1": {
+          "solved": true,
+          "nodes": 160584
+        },
+        "Position 2": {
+          "solved": false,
+          "nodes": 189880
+        },
+        "Position 3": {
+          "solved": false,
+          "nodes": 53843
+        },
+        "Position 4": {
+          "solved": false,
+          "nodes": 144681
+        },
+        "Position 5": {
+          "solved": false,
+          "nodes": 104312
+        },
+        "Position 6": {
+          "solved": false,
+          "nodes": 129643
+        },
+        "Position 7": {
+          "solved": false,
+          "nodes": 29696
+        },
+        "Position 8": {
+          "solved": false,
+          "nodes": 176618
+        },
+        "Position 9": {
+          "solved": false,
+          "nodes": 78616
+        },
+        "Position 10": {
+          "solved": true,
+          "nodes": 121554
+        },
+        "Position 11": {
+          "solved": false,
+          "nodes": 129585
+        },
+        "sbd.001": {
+          "solved": true,
+          "nodes": 36114
+        },
+        "sbd.002": {
+          "solved": true,
+          "nodes": 118688
+        },
+        "sbd.003": {
+          "solved": true,
+          "nodes": 82823
+        },
+        "sbd.004": {
+          "solved": true,
+          "nodes": 24029
+        },
+        "sbd.005": {
+          "solved": false,
+          "nodes": 142805
+        },
+        "sbd.006": {
+          "solved": true,
+          "nodes": 75455
+        },
+        "sbd.007": {
+          "solved": true,
+          "nodes": 139692
+        },
+        "sbd.008": {
+          "solved": true,
+          "nodes": 102390
+        },
+        "sbd.009": {
+          "solved": true,
+          "nodes": 77067
+        },
+        "sbd.010": {
+          "solved": true,
+          "nodes": 73048
+        },
+        "sbd.011": {
+          "solved": true,
+          "nodes": 149807
+        },
+        "sbd.012": {
+          "solved": true,
+          "nodes": 74917
+        },
+        "sbd.013": {
+          "solved": true,
+          "nodes": 66127
+        },
+        "sbd.014": {
+          "solved": true,
+          "nodes": 98986
+        },
+        "sbd.015": {
+          "solved": true,
+          "nodes": 97651
+        },
+        "sbd.016": {
+          "solved": true,
+          "nodes": 142125
+        },
+        "sbd.017": {
+          "solved": true,
+          "nodes": 74127
+        },
+        "sbd.018": {
+          "solved": true,
+          "nodes": 33722
+        },
+        "sbd.019": {
+          "solved": true,
+          "nodes": 89278
+        },
+        "sbd.020": {
+          "solved": true,
+          "nodes": 114586
+        },
+        "sbd.021": {
+          "solved": true,
+          "nodes": 109227
+        },
+        "sbd.022": {
+          "solved": false,
+          "nodes": 31117
+        },
+        "sbd.023": {
+          "solved": true,
+          "nodes": 142229
+        },
+        "sbd.024": {
+          "solved": true,
+          "nodes": 105408
+        },
+        "sbd.025": {
+          "solved": true,
+          "nodes": 83749
+        },
+        "sbd.026": {
+          "solved": true,
+          "nodes": 36067
+        },
+        "sbd.027": {
+          "solved": true,
+          "nodes": 73140
+        },
+        "sbd.028": {
+          "solved": true,
+          "nodes": 40498
+        },
+        "sbd.029": {
+          "solved": true,
+          "nodes": 67297
+        },
+        "sbd.030": {
+          "solved": true,
+          "nodes": 33346
+        },
+        "sbd.031": {
+          "solved": true,
+          "nodes": 42892
+        },
+        "sbd.032": {
+          "solved": true,
+          "nodes": 87109
+        },
+        "sbd.033": {
+          "solved": true,
+          "nodes": 152450
+        },
+        "sbd.034": {
+          "solved": false,
+          "nodes": 119920
+        },
+        "sbd.035": {
+          "solved": true,
+          "nodes": 168574
+        },
+        "sbd.036": {
+          "solved": true,
+          "nodes": 188969
+        },
+        "sbd.037": {
+          "solved": true,
+          "nodes": 44861
+        },
+        "sbd.038": {
+          "solved": true,
+          "nodes": 177121
+        },
+        "sbd.039": {
+          "solved": true,
+          "nodes": 80947
+        },
+        "sbd.040": {
+          "solved": true,
+          "nodes": 124892
+        },
+        "sbd.041": {
+          "solved": true,
+          "nodes": 191989
+        },
+        "sbd.042": {
+          "solved": true,
+          "nodes": 95829
+        },
+        "sbd.043": {
+          "solved": true,
+          "nodes": 156574
+        },
+        "sbd.044": {
+          "solved": true,
+          "nodes": 220495
+        },
+        "sbd.045": {
+          "solved": true,
+          "nodes": 125546
+        },
+        "sbd.046": {
+          "solved": true,
+          "nodes": 245588
+        },
+        "sbd.047": {
+          "solved": true,
+          "nodes": 99178
+        },
+        "sbd.048": {
+          "solved": true,
+          "nodes": 74236
+        },
+        "sbd.049": {
+          "solved": true,
+          "nodes": 84004
+        },
+        "sbd.050": {
+          "solved": true,
+          "nodes": 111541
+        },
+        "sbd.051": {
+          "solved": true,
+          "nodes": 122475
+        },
+        "sbd.052": {
+          "solved": true,
+          "nodes": 130863
+        },
+        "sbd.053": {
+          "solved": true,
+          "nodes": 101242
+        },
+        "sbd.054": {
+          "solved": true,
+          "nodes": 106747
+        },
+        "sbd.055": {
+          "solved": true,
+          "nodes": 123290
+        },
+        "sbd.056": {
+          "solved": false,
+          "nodes": 132402
+        },
+        "sbd.057": {
+          "solved": false,
+          "nodes": 130412
+        },
+        "sbd.058": {
+          "solved": false,
+          "nodes": 84532
+        },
+        "sbd.059": {
+          "solved": true,
+          "nodes": 105338
+        },
+        "sbd.060": {
+          "solved": true,
+          "nodes": 154411
+        },
+        "sbd.061": {
+          "solved": true,
+          "nodes": 144783
+        },
+        "sbd.062": {
+          "solved": true,
+          "nodes": 134754
+        },
+        "sbd.063": {
+          "solved": true,
+          "nodes": 142219
+        },
+        "sbd.064": {
+          "solved": false,
+          "nodes": 92870
+        },
+        "sbd.065": {
+          "solved": true,
+          "nodes": 139505
+        },
+        "sbd.066": {
+          "solved": true,
+          "nodes": 91255
+        },
+        "sbd.067": {
+          "solved": true,
+          "nodes": 104724
+        },
+        "sbd.068": {
+          "solved": true,
+          "nodes": 123799
+        },
+        "sbd.069": {
+          "solved": true,
+          "nodes": 96305
+        },
+        "sbd.070": {
+          "solved": true,
+          "nodes": 114447
+        },
+        "sbd.071": {
+          "solved": true,
+          "nodes": 99512
+        },
+        "sbd.072": {
+          "solved": true,
+          "nodes": 190102
+        },
+        "sbd.073": {
+          "solved": true,
+          "nodes": 244349
+        },
+        "sbd.074": {
+          "solved": true,
+          "nodes": 107604
+        },
+        "sbd.075": {
+          "solved": true,
+          "nodes": 86546
+        },
+        "sbd.076": {
+          "solved": true,
+          "nodes": 119546
+        },
+        "sbd.077": {
+          "solved": true,
+          "nodes": 156800
+        },
+        "sbd.078": {
+          "solved": true,
+          "nodes": 74024
+        },
+        "sbd.079": {
+          "solved": false,
+          "nodes": 145462
+        },
+        "sbd.080": {
+          "solved": true,
+          "nodes": 121759
+        },
+        "sbd.081": {
+          "solved": true,
+          "nodes": 114734
+        },
+        "sbd.082": {
+          "solved": true,
+          "nodes": 130784
+        },
+        "sbd.083": {
+          "solved": true,
+          "nodes": 162221
+        },
+        "sbd.084": {
+          "solved": true,
+          "nodes": 217931
+        },
+        "sbd.085": {
+          "solved": true,
+          "nodes": 132610
+        },
+        "sbd.086": {
+          "solved": true,
+          "nodes": 147376
+        },
+        "sbd.087": {
+          "solved": true,
+          "nodes": 127707
+        },
+        "sbd.088": {
+          "solved": true,
+          "nodes": 230332
+        },
+        "sbd.089": {
+          "solved": true,
+          "nodes": 156832
+        },
+        "sbd.090": {
+          "solved": true,
+          "nodes": 96978
+        },
+        "sbd.091": {
+          "solved": true,
+          "nodes": 111401
+        },
+        "sbd.092": {
+          "solved": true,
+          "nodes": 35236
+        },
+        "sbd.093": {
+          "solved": true,
+          "nodes": 161982
+        },
+        "sbd.094": {
+          "solved": true,
+          "nodes": 116959
+        },
+        "sbd.095": {
+          "solved": true,
+          "nodes": 135674
+        },
+        "sbd.096": {
+          "solved": false,
+          "nodes": 93420
+        },
+        "sbd.097": {
+          "solved": true,
+          "nodes": 125510
+        },
+        "sbd.098": {
+          "solved": true,
+          "nodes": 36264
+        },
+        "sbd.099": {
+          "solved": true,
+          "nodes": 65392
+        },
+        "sbd.100": {
+          "solved": true,
+          "nodes": 70700
+        },
+        "sbd.101": {
+          "solved": true,
+          "nodes": 46586
+        },
+        "sbd.102": {
+          "solved": true,
+          "nodes": 76440
+        },
+        "sbd.103": {
+          "solved": false,
+          "nodes": 108740
+        },
+        "sbd.104": {
+          "solved": true,
+          "nodes": 74442
+        },
+        "sbd.105": {
+          "solved": true,
+          "nodes": 113565
+        },
+        "sbd.106": {
+          "solved": true,
+          "nodes": 109260
+        },
+        "sbd.107": {
+          "solved": false,
+          "nodes": 69984
+        },
+        "sbd.108": {
+          "solved": true,
+          "nodes": 138361
+        },
+        "sbd.109": {
+          "solved": true,
+          "nodes": 79770
+        },
+        "sbd.110": {
+          "solved": false,
+          "nodes": 157066
+        },
+        "sbd.111": {
+          "solved": true,
+          "nodes": 101507
+        },
+        "sbd.112": {
+          "solved": false,
+          "nodes": 22189
+        },
+        "sbd.113": {
+          "solved": true,
+          "nodes": 109469
+        },
+        "sbd.114": {
+          "solved": true,
+          "nodes": 161317
+        },
+        "sbd.115": {
+          "solved": true,
+          "nodes": 95020
+        },
+        "sbd.116": {
+          "solved": true,
+          "nodes": 99737
+        },
+        "sbd.117": {
+          "solved": true,
+          "nodes": 82137
+        },
+        "sbd.118": {
+          "solved": true,
+          "nodes": 138280
+        },
+        "sbd.119": {
+          "solved": true,
+          "nodes": 106489
+        },
+        "sbd.120": {
+          "solved": true,
+          "nodes": 26475
+        },
+        "sbd.121": {
+          "solved": true,
+          "nodes": 74064
+        },
+        "sbd.122": {
+          "solved": false,
+          "nodes": 140215
+        },
+        "sbd.123": {
+          "solved": true,
+          "nodes": 213258
+        },
+        "sbd.124": {
+          "solved": false,
+          "nodes": 113199
+        },
+        "sbd.125": {
+          "solved": true,
+          "nodes": 147013
+        },
+        "sbd.126": {
+          "solved": true,
+          "nodes": 123365
+        },
+        "sbd.127": {
+          "solved": true,
+          "nodes": 171420
+        },
+        "sbd.128": {
+          "solved": true,
+          "nodes": 126648
+        },
+        "sbd.129": {
+          "solved": true,
+          "nodes": 162748
+        },
+        "sbd.130": {
+          "solved": true,
+          "nodes": 125921
+        },
+        "sbd.131": {
+          "solved": true,
+          "nodes": 90126
+        },
+        "sbd.132": {
+          "solved": true,
+          "nodes": 43703
+        },
+        "sbd.133": {
+          "solved": true,
+          "nodes": 154058
+        },
+        "sbd.134": {
+          "solved": true,
+          "nodes": 109262
+        },
+        "hard-mates-blass-uri.1": {
+          "solved": false,
+          "nodes": 18655
+        },
+        "hard-mates-blass-uri.2": {
+          "solved": true,
+          "nodes": 37715
+        },
+        "hard-mates-blass-uri.3": {
+          "solved": false,
+          "nodes": 175075
+        },
+        "hard-mates-blass-uri.4": {
+          "solved": false,
+          "nodes": 36411
+        },
+        "hard-mates-blass-uri.5": {
+          "solved": true,
+          "nodes": 38239
+        },
+        "hard-mates-blass-uri.6": {
+          "solved": true,
+          "nodes": 58712
+        },
+        "hard-mates-blass-uri.7": {
+          "solved": true,
+          "nodes": 67950
+        },
+        "hard-mates-blass-uri.8": {
+          "solved": true,
+          "nodes": 63950
+        },
+        "hard-mates-blass-uri.9": {
+          "solved": false,
+          "nodes": 18811
+        },
+        "hard-mates-blass-uri.10": {
+          "solved": true,
+          "nodes": 51411
+        },
+        "hard-mates-blass-uri.11": {
+          "solved": false,
+          "nodes": 23586
+        },
+        "hard-mates-blass-uri.12": {
+          "solved": false,
+          "nodes": 141417
+        },
+        "hard-mates-blass-uri.13": {
+          "solved": true,
+          "nodes": 39161
+        },
+        "hard-mates-blass-uri.14": {
+          "solved": true,
+          "nodes": 79206
+        },
+        "hard-mates-blass-uri.15": {
+          "solved": true,
+          "nodes": 33541
+        },
+        "hard-mates-blass-uri.16": {
+          "solved": true,
+          "nodes": 146691
+        },
+        "hard-mates-blass-uri.17": {
+          "solved": false,
+          "nodes": 60126
+        },
+        "hard-mates-blass-uri.18": {
+          "solved": true,
+          "nodes": 25307
+        },
+        "hard-mates-blass-uri.19": {
+          "solved": true,
+          "nodes": 8343
+        },
+        "hard-mates-blass-uri.21": {
+          "solved": true,
+          "nodes": 141461
+        },
+        "hard-mates-blass-uri.22": {
+          "solved": true,
+          "nodes": 40683
+        },
+        "hard-mates-blass-uri.23": {
+          "solved": false,
+          "nodes": 71501
+        },
+        "hard-mates-blass-uri.24": {
+          "solved": true,
+          "nodes": 68045
+        }
+      },
+      "fortress_per_puzzle": {
+        "fortresses.11": {
+          "solved": false,
+          "nodes": 37492
+        },
+        "fortresses.12": {
+          "solved": false,
+          "nodes": 32988
+        },
+        "fortresses.15": {
+          "solved": false,
+          "nodes": 55641
+        },
+        "fortresses.17": {
+          "solved": false,
+          "nodes": 862
+        },
+        "fortresses.18": {
+          "solved": false,
+          "nodes": 6942
+        },
+        "fortresses.19": {
+          "solved": false,
+          "nodes": 26159
+        },
+        "fortresses.20": {
+          "solved": false,
+          "nodes": 176382
+        },
+        "fortresses.21": {
+          "solved": false,
+          "nodes": 57487
+        },
+        "fortresses.22": {
+          "solved": false,
+          "nodes": 83275
+        },
+        "fortresses.23": {
+          "solved": false,
+          "nodes": 111743
+        },
+        "fortresses.24": {
+          "solved": false,
+          "nodes": 28869
+        },
+        "fortresses.25": {
+          "solved": false,
+          "nodes": 129554
+        },
+        "fortresses.26": {
+          "solved": false,
+          "nodes": 101759
+        },
+        "fortresses.27": {
+          "solved": false,
+          "nodes": 45966
+        },
+        "fortresses.28": {
+          "solved": false,
+          "nodes": 84020
+        },
+        "fortresses.29": {
+          "solved": false,
+          "nodes": 238257
+        },
+        "fortresses.30": {
+          "solved": false,
+          "nodes": 68991
+        },
+        "fortresses.31": {
+          "solved": false,
+          "nodes": 70167
+        },
+        "fortresses.32": {
+          "solved": true,
+          "nodes": 88276
+        },
+        "fortresses.33": {
+          "solved": false,
+          "nodes": 84154
+        },
+        "fortresses.34": {
+          "solved": true,
+          "nodes": 40658
+        },
+        "fortresses.35": {
+          "solved": false,
+          "nodes": 92241
+        },
+        "fortresses.36": {
+          "solved": false,
+          "nodes": 90010
+        },
+        "arasan19.41": {
+          "solved": false,
+          "nodes": 88351
+        },
+        "fortresses.38": {
+          "solved": false,
+          "nodes": 100530
+        },
+        "fortresses.39": {
+          "solved": false,
+          "nodes": 75063
+        },
+        "fortresses.40": {
+          "solved": false,
+          "nodes": 21430
+        },
+        "fortresses.41": {
+          "solved": false,
+          "nodes": 10708
+        },
+        "fortresses.42": {
+          "solved": false,
+          "nodes": 31742
+        },
+        "fortresses.43": {
+          "solved": false,
+          "nodes": 21061
+        },
+        "fortresses.45": {
+          "solved": true,
+          "nodes": 98805
+        },
+        "fortresses.46": {
+          "solved": false,
+          "nodes": 89293
+        },
+        "fortresses.47": {
+          "solved": false,
+          "nodes": 94500
+        },
+        "fortresses.48": {
+          "solved": false,
+          "nodes": 69771
+        },
+        "fortresses.49": {
+          "solved": false,
+          "nodes": 153762
+        },
+        "fortresses.50": {
+          "solved": false,
+          "nodes": 116131
+        },
+        "fortresses.51": {
+          "solved": false,
+          "nodes": 46224
+        },
+        "fortresses.52": {
+          "solved": false,
+          "nodes": 209768
+        },
+        "fortresses.53": {
+          "solved": false,
+          "nodes": 29482
+        },
+        "fortresses.54": {
+          "solved": false,
+          "nodes": 34343
+        },
+        "fortresses.55": {
+          "solved": false,
+          "nodes": 19737
+        },
+        "fortresses.56": {
+          "solved": false,
+          "nodes": 56231
+        },
+        "fortresses.57": {
+          "solved": true,
+          "nodes": 62459
+        },
+        "fortresses.58": {
+          "solved": false,
+          "nodes": 103363
+        },
+        "arasan19.120": {
+          "solved": false,
+          "nodes": 158562
+        },
+        "fortresses.60": {
+          "solved": false,
+          "nodes": 73879
+        },
+        "fortresses.61": {
+          "solved": false,
+          "nodes": 44214
+        },
+        "fortresses.62": {
+          "solved": false,
+          "nodes": 54732
+        },
+        "arasan19.189": {
+          "solved": false,
+          "nodes": 26174
+        },
+        "fortresses.64": {
+          "solved": false,
+          "nodes": 76447
+        },
+        "fortresses.65": {
+          "solved": false,
+          "nodes": 45406
+        },
+        "fortresses.66": {
+          "solved": false,
+          "nodes": 37092
+        },
+        "fortresses.67": {
+          "solved": false,
+          "nodes": 82120
+        },
+        "fortresses.68": {
+          "solved": false,
+          "nodes": 29400
+        },
+        "fortresses.69": {
+          "solved": false,
+          "nodes": 85961
+        },
+        "fortresses.70": {
+          "solved": true,
+          "nodes": 160297
+        },
+        "fortresses.71": {
+          "solved": false,
+          "nodes": 109072
+        },
+        "fortresses.72": {
+          "solved": false,
+          "nodes": 79313
+        },
+        "fortresses.73": {
+          "solved": false,
+          "nodes": 29233
+        },
+        "fortresses.74": {
+          "solved": false,
+          "nodes": 91556
+        },
+        "fortresses.75": {
+          "solved": false,
+          "nodes": 9487
+        },
+        "fortresses.76": {
+          "solved": false,
+          "nodes": 38106
+        },
+        "fortresses.77": {
+          "solved": false,
+          "nodes": 146015
+        },
+        "fortresses.78": {
+          "solved": false,
+          "nodes": 46831
+        },
+        "fortresses.79": {
+          "solved": false,
+          "nodes": 111744
+        },
+        "fortresses.80": {
+          "solved": false,
+          "nodes": 143480
+        },
+        "fortresses.81": {
+          "solved": false,
+          "nodes": 32449
+        },
+        "fortresses.82": {
+          "solved": false,
+          "nodes": 2655
+        },
+        "fortresses.83": {
+          "solved": false,
+          "nodes": 102882
+        },
+        "fortresses.84": {
+          "solved": true,
+          "nodes": 31635
+        },
+        "fortresses.85": {
+          "solved": false,
+          "nodes": 42722
+        },
+        "fortresses.86": {
+          "solved": false,
+          "nodes": 42494
+        },
+        "fortresses.87": {
+          "solved": false,
+          "nodes": 235625
+        },
+        "fortresses.88": {
+          "solved": false,
+          "nodes": 28719
+        },
+        "fortresses.89": {
+          "solved": false,
+          "nodes": 56683
+        },
+        "fortresses.90": {
+          "solved": false,
+          "nodes": 10871
+        },
+        "fortresses.91": {
+          "solved": false,
+          "nodes": 151503
+        },
+        "fortresses.92": {
+          "solved": false,
+          "nodes": 64581
+        },
+        "fortresses.93": {
+          "solved": false,
+          "nodes": 32980
+        },
+        "fortresses.94": {
+          "solved": false,
+          "nodes": 53038
+        },
+        "fortresses.95": {
+          "solved": false,
+          "nodes": 65711
+        },
+        "fortresses.96": {
+          "solved": false,
+          "nodes": 100689
+        },
+        "fortresses.98": {
+          "solved": true,
+          "nodes": 27317
+        },
+        "fortresses.99": {
+          "solved": false,
+          "nodes": 26175
+        },
+        "fortresses.100": {
+          "solved": false,
+          "nodes": 41042
+        },
+        "fortresses.101": {
+          "solved": false,
+          "nodes": 30589
+        },
+        "fortresses.102": {
+          "solved": false,
+          "nodes": 90821
+        },
+        "fortresses.103": {
+          "solved": false,
+          "nodes": 12811
+        },
+        "fortresses.104": {
+          "solved": false,
+          "nodes": 10346
+        },
+        "fortresses.105": {
+          "solved": false,
+          "nodes": 23300
+        },
+        "fortresses.106": {
+          "solved": false,
+          "nodes": 37613
+        },
+        "fortresses.107": {
+          "solved": false,
+          "nodes": 44557
+        },
+        "fortresses.108": {
+          "solved": false,
+          "nodes": 20031
+        },
+        "fortresses.109": {
+          "solved": false,
+          "nodes": 49782
+        },
+        "fortresses.110": {
+          "solved": false,
+          "nodes": 9176
+        },
+        "fortresses.111": {
+          "solved": false,
+          "nodes": 20923
+        },
+        "fortresses.112": {
+          "solved": false,
+          "nodes": 90478
+        },
+        "fortresses.113": {
+          "solved": false,
+          "nodes": 131605
+        },
+        "fortresses.114": {
+          "solved": false,
+          "nodes": 90504
+        },
+        "fortresses.115": {
+          "solved": false,
+          "nodes": 46709
+        },
+        "fortresses.116": {
+          "solved": false,
+          "nodes": 35931
+        },
+        "fortresses.117": {
+          "solved": false,
+          "nodes": 71747
+        },
+        "fortresses.118": {
+          "solved": false,
+          "nodes": 157014
+        },
+        "fortresses.119": {
+          "solved": true,
+          "nodes": 15005
+        },
+        "fortresses.120": {
+          "solved": false,
+          "nodes": 195409
+        },
+        "fortresses.121": {
+          "solved": false,
+          "nodes": 242625
+        },
+        "fortresses.122": {
+          "solved": false,
+          "nodes": 142528
+        },
+        "fortresses.123": {
+          "solved": false,
+          "nodes": 189530
+        },
+        "fortresses.124": {
+          "solved": false,
+          "nodes": 30958
+        },
+        "fortresses.125": {
+          "solved": false,
+          "nodes": 217331
+        },
+        "arasan19.124": {
+          "solved": false,
+          "nodes": 49439
+        },
+        "arasan19.179": {
+          "solved": false,
+          "nodes": 132198
+        },
+        "fortresses.128": {
+          "solved": false,
+          "nodes": 278775
+        },
+        "fortresses.129": {
+          "solved": false,
+          "nodes": 106434
+        },
+        "fortresses.130": {
+          "solved": false,
+          "nodes": 110257
+        },
+        "fortresses.131": {
+          "solved": false,
+          "nodes": 85608
+        },
+        "fortresses.132": {
+          "solved": false,
+          "nodes": 210837
+        },
+        "fortresses.133": {
+          "solved": false,
+          "nodes": 115364
+        },
+        "fortresses.134": {
+          "solved": false,
+          "nodes": 149396
+        },
+        "fortresses.135": {
+          "solved": false,
+          "nodes": 106614
+        },
+        "fortresses.136": {
+          "solved": false,
+          "nodes": 48834
+        },
+        "fortresses.137": {
+          "solved": false,
+          "nodes": 112850
+        },
+        "fortresses.138": {
+          "solved": false,
+          "nodes": 181612
+        },
+        "fortresses.139": {
+          "solved": false,
+          "nodes": 233891
+        },
+        "fortresses.140": {
+          "solved": false,
+          "nodes": 110747
+        },
+        "fortresses.141": {
+          "solved": false,
+          "nodes": 144855
+        },
+        "fortresses.142": {
+          "solved": false,
+          "nodes": 147526
+        },
+        "fortresses.143": {
+          "solved": false,
+          "nodes": 53843
+        },
+        "fortresses.144": {
+          "solved": false,
+          "nodes": 108556
+        },
+        "fortresses.145": {
+          "solved": false,
+          "nodes": 57675
+        },
+        "fortresses.146": {
+          "solved": false,
+          "nodes": 96608
+        },
+        "fortresses.147": {
+          "solved": false,
+          "nodes": 163946
+        },
+        "fortresses.148": {
+          "solved": false,
+          "nodes": 38445
+        },
+        "fortresses.149": {
+          "solved": false,
+          "nodes": 205815
+        },
+        "fortresses.150": {
+          "solved": false,
+          "nodes": 95498
+        },
+        "fortresses.151": {
+          "solved": false,
+          "nodes": 154427
+        },
+        "fortresses.152": {
+          "solved": false,
+          "nodes": 176618
+        },
+        "fortresses.153": {
+          "solved": false,
+          "nodes": 117869
+        },
+        "fortresses.154": {
+          "solved": false,
+          "nodes": 134139
+        },
+        "fortresses.155": {
+          "solved": false,
+          "nodes": 106270
+        },
+        "fortresses.156": {
+          "solved": false,
+          "nodes": 93425
+        },
+        "fortresses.157": {
+          "solved": false,
+          "nodes": 197053
+        },
+        "fortresses.158": {
+          "solved": false,
+          "nodes": 117999
+        },
+        "fortresses.159": {
+          "solved": false,
+          "nodes": 104450
+        },
+        "fortresses.160": {
+          "solved": false,
+          "nodes": 111224
+        },
+        "fortresses.161": {
+          "solved": false,
+          "nodes": 158137
+        },
+        "fortresses.162": {
+          "solved": false,
+          "nodes": 65014
+        },
+        "fortresses.163": {
+          "solved": false,
+          "nodes": 60581
+        },
+        "fortresses.164": {
+          "solved": false,
+          "nodes": 126327
+        },
+        "fortresses.165": {
+          "solved": false,
+          "nodes": 93880
+        },
+        "fortresses.166": {
+          "solved": false,
+          "nodes": 95032
+        },
+        "fortresses.167": {
+          "solved": false,
+          "nodes": 244617
+        },
+        "fortresses.168": {
+          "solved": false,
+          "nodes": 40949
+        },
+        "fortresses.169": {
+          "solved": false,
+          "nodes": 62585
+        }
+      },
+      "warm_wl_vs_old_aging": [
+        576,
+        472
+      ],
+      "vs_old_aging": {
+        "tactical": {
+          "b_ref_only": 0,
+          "c_var_only": 0,
+          "p": 1.0,
+          "ref_only_ids": [],
+          "var_only_ids": []
+        },
+        "fortress": {
+          "b_ref_only": 0,
+          "c_var_only": 0,
+          "p": 1.0,
+          "ref_only_ids": [],
+          "var_only_ids": []
+        }
+      },
+      "vs_s9a_prod": {
+        "tactical": {
+          "b_ref_only": 18,
+          "c_var_only": 22,
+          "p": 0.6358280026288412,
+          "ref_only_ids": [
+            "LCTII.POS.05",
+            "LCTII.POS.06",
+            "LCTII.POS.08",
+            "LCTII.FIN.04",
+            "Position 4",
+            "Position 7",
+            "sbd.034",
+            "sbd.056",
+            "sbd.064",
+            "sbd.079",
+            "sbd.096",
+            "sbd.103",
+            "sbd.107",
+            "sbd.112",
+            "sbd.122",
+            "sbd.124",
+            "hard-mates-blass-uri.1",
+            "hard-mates-blass-uri.12"
+          ],
+          "var_only_ids": [
+            "BK.02",
+            "LCTII.POS.01",
+            "LCTII.POS.14",
+            "Position 10",
+            "sbd.021",
+            "sbd.024",
+            "sbd.035",
+            "sbd.038",
+            "sbd.046",
+            "sbd.080",
+            "sbd.084",
+            "sbd.086",
+            "sbd.090",
+            "sbd.093",
+            "sbd.094",
+            "sbd.095",
+            "sbd.101",
+            "sbd.108",
+            "sbd.121",
+            "hard-mates-blass-uri.5",
+            "hard-mates-blass-uri.14",
+            "hard-mates-blass-uri.16"
+          ]
+        },
+        "fortress": {
+          "b_ref_only": 6,
+          "c_var_only": 2,
+          "p": 0.2890625,
+          "ref_only_ids": [
+            "fortresses.15",
+            "fortresses.18",
+            "fortresses.28",
+            "fortresses.101",
+            "fortresses.107",
+            "fortresses.160"
+          ],
+          "var_only_ids": [
+            "fortresses.34",
+            "fortresses.70"
+          ]
+        }
+      }
+    },
+    "live_prod": {
+      "tac_solved": 168,
+      "tac_nodes": 24696719,
+      "frt_solved": 8,
+      "frt_nodes": 13527081,
+      "warm_total": 92149732,
+      "warm_gm_ply_vs_ext": 1.154027152542323,
+      "warm_gm_ply": 0.9170444834816779,
+      "warm_wl_vs_ext": [
+        459,
+        623
+      ],
+      "warm_buckets": {
+        "Early": 33956879,
+        "Mid": 30062516,
+        "Late": 28130337
+      },
+      "pruning": {
+        "nodes": 6111825.0,
+        "hist_prune_cnt": 265559.0,
+        "hist_prune_per_1k": 43.45003333701472,
+        "lmp_skip_cnt": 11823520.0,
+        "lmp_skip_per_1k": 1934.5318296908044,
+        "lmr_try_cnt": 761617.0,
+        "lmr_try_per_1k": 124.61367922020018,
+        "fp_skip_cnt": 141013.0,
+        "fp_skip_per_1k": 23.072159297754762,
+        "see_quiet_skip_cnt": 173356.0,
+        "see_quiet_skip_per_1k": 28.36403201989586
+      },
+      "elapsed_s": 32.268440099898726,
+      "tactical_per_puzzle": {
+        "BK.01": {
+          "solved": false,
+          "nodes": 79480
+        },
+        "BK.02": {
+          "solved": true,
+          "nodes": 84872
+        },
+        "BK.03": {
+          "solved": false,
+          "nodes": 122648
+        },
+        "BK.04": {
+          "solved": true,
+          "nodes": 45048
+        },
+        "BK.05": {
+          "solved": true,
+          "nodes": 101116
+        },
+        "BK.06": {
+          "solved": true,
+          "nodes": 98319
+        },
+        "BK.07": {
+          "solved": false,
+          "nodes": 103183
+        },
+        "BK.08": {
+          "solved": true,
+          "nodes": 28456
+        },
+        "BK.09": {
+          "solved": false,
+          "nodes": 121528
+        },
+        "BK.10": {
+          "solved": false,
+          "nodes": 119829
+        },
+        "BK.11": {
+          "solved": true,
+          "nodes": 116425
+        },
+        "BK.12": {
+          "solved": true,
+          "nodes": 66215
+        },
+        "BK.13": {
+          "solved": true,
+          "nodes": 176277
+        },
+        "BK.14": {
+          "solved": true,
+          "nodes": 31313
+        },
+        "BK.15": {
+          "solved": true,
+          "nodes": 30106
+        },
+        "BK.16": {
+          "solved": true,
+          "nodes": 17096
+        },
+        "BK.17": {
+          "solved": false,
+          "nodes": 166428
+        },
+        "BK.18": {
+          "solved": true,
+          "nodes": 94783
+        },
+        "BK.19": {
+          "solved": true,
+          "nodes": 33586
+        },
+        "BK.20": {
+          "solved": false,
+          "nodes": 133545
+        },
+        "BK.21": {
+          "solved": true,
+          "nodes": 41407
+        },
+        "BK.22": {
+          "solved": false,
+          "nodes": 105214
+        },
+        "BK.23": {
+          "solved": false,
+          "nodes": 174404
+        },
+        "BK.24": {
+          "solved": false,
+          "nodes": 148497
+        },
+        "kaufman.1": {
+          "solved": false,
+          "nodes": 168470
+        },
+        "kaufman.2": {
+          "solved": false,
+          "nodes": 72141
+        },
+        "kaufman.3": {
+          "solved": true,
+          "nodes": 64767
+        },
+        "kaufman.5": {
+          "solved": true,
+          "nodes": 62822
+        },
+        "kaufman.8": {
+          "solved": false,
+          "nodes": 92546
+        },
+        "kaufman.9": {
+          "solved": true,
+          "nodes": 56099
+        },
+        "kaufman.11": {
+          "solved": true,
+          "nodes": 120037
+        },
+        "kaufman.12": {
+          "solved": false,
+          "nodes": 165802
+        },
+        "kaufman.16": {
+          "solved": true,
+          "nodes": 132670
+        },
+        "kaufman.18": {
+          "solved": true,
+          "nodes": 105444
+        },
+        "kaufman.22": {
+          "solved": false,
+          "nodes": 81595
+        },
+        "kaufman.23": {
+          "solved": true,
+          "nodes": 37512
+        },
+        "kaufman.24": {
+          "solved": false,
+          "nodes": 66447
+        },
+        "LCTII.POS.01": {
+          "solved": true,
+          "nodes": 142418
+        },
+        "LCTII.POS.02": {
+          "solved": true,
+          "nodes": 169247
+        },
+        "LCTII.POS.03": {
+          "solved": true,
+          "nodes": 85188
+        },
+        "LCTII.POS.04": {
+          "solved": false,
+          "nodes": 55054
+        },
+        "LCTII.POS.05": {
+          "solved": false,
+          "nodes": 97957
+        },
+        "LCTII.POS.06": {
+          "solved": false,
+          "nodes": 131333
+        },
+        "LCTII.POS.07": {
+          "solved": true,
+          "nodes": 114980
+        },
+        "LCTII.POS.08": {
+          "solved": false,
+          "nodes": 169247
+        },
+        "LCTII.POS.09 c0 Boissel - Del Gobbo, corr. 1994": {
+          "solved": true,
+          "nodes": 143265
+        },
+        "LCTII.POS.10": {
+          "solved": false,
+          "nodes": 82307
+        },
+        "LCTII.POS.11": {
+          "solved": false,
+          "nodes": 268144
+        },
+        "LCTII.POS.12": {
+          "solved": false,
+          "nodes": 158339
+        },
+        "LCTII.POS.13": {
+          "solved": false,
+          "nodes": 85267
+        },
+        "LCTII.POS.14": {
+          "solved": true,
+          "nodes": 102882
+        },
+        "LCTII.CMB.01": {
+          "solved": false,
+          "nodes": 134196
+        },
+        "LCTII.CMB.02": {
+          "solved": true,
+          "nodes": 29767
+        },
+        "LCTII.CMB.03": {
+          "solved": false,
+          "nodes": 94630
+        },
+        "LCTII.CMB.04": {
+          "solved": true,
+          "nodes": 17080
+        },
+        "LCTII.CMB.05": {
+          "solved": false,
+          "nodes": 118576
+        },
+        "LCTII.CMB.06": {
+          "solved": false,
+          "nodes": 122147
+        },
+        "LCTII.CMB.07": {
+          "solved": false,
+          "nodes": 20887
+        },
+        "LCTII.CMB.08": {
+          "solved": false,
+          "nodes": 241501
+        },
+        "LCTII.CMB.09": {
+          "solved": false,
+          "nodes": 61286
+        },
+        "LCTII.CMB.10": {
+          "solved": false,
+          "nodes": 225095
+        },
+        "LCTII.CMB.11": {
+          "solved": false,
+          "nodes": 52748
+        },
+        "LCTII.CMB.12": {
+          "solved": false,
+          "nodes": 104312
+        },
+        "LCTII.FIN.01": {
+          "solved": true,
+          "nodes": 11117
+        },
+        "LCTII.FIN.02": {
+          "solved": true,
+          "nodes": 16756
+        },
+        "LCTII.FIN.03": {
+          "solved": true,
+          "nodes": 8188
+        },
+        "LCTII.FIN.04": {
+          "solved": false,
+          "nodes": 189671
+        },
+        "LCTII.FIN.05": {
+          "solved": false,
+          "nodes": 36822
+        },
+        "LCTII.FIN.06": {
+          "solved": false,
+          "nodes": 39622
+        },
+        "LCTII.FIN.07": {
+          "solved": false,
+          "nodes": 39512
+        },
+        "LCTII.FIN.08": {
+          "solved": false,
+          "nodes": 21061
+        },
+        "LCTII.FIN.09": {
+          "solved": false,
+          "nodes": 42797
+        },
+        "Position 1": {
+          "solved": true,
+          "nodes": 160584
+        },
+        "Position 2": {
+          "solved": false,
+          "nodes": 189880
+        },
+        "Position 3": {
+          "solved": false,
+          "nodes": 53843
+        },
+        "Position 4": {
+          "solved": false,
+          "nodes": 144681
+        },
+        "Position 5": {
+          "solved": false,
+          "nodes": 104312
+        },
+        "Position 6": {
+          "solved": false,
+          "nodes": 129643
+        },
+        "Position 7": {
+          "solved": false,
+          "nodes": 29696
+        },
+        "Position 8": {
+          "solved": false,
+          "nodes": 176618
+        },
+        "Position 9": {
+          "solved": false,
+          "nodes": 78616
+        },
+        "Position 10": {
+          "solved": true,
+          "nodes": 121554
+        },
+        "Position 11": {
+          "solved": false,
+          "nodes": 129585
+        },
+        "sbd.001": {
+          "solved": true,
+          "nodes": 36114
+        },
+        "sbd.002": {
+          "solved": true,
+          "nodes": 118688
+        },
+        "sbd.003": {
+          "solved": true,
+          "nodes": 82823
+        },
+        "sbd.004": {
+          "solved": true,
+          "nodes": 24029
+        },
+        "sbd.005": {
+          "solved": false,
+          "nodes": 142805
+        },
+        "sbd.006": {
+          "solved": true,
+          "nodes": 75455
+        },
+        "sbd.007": {
+          "solved": true,
+          "nodes": 139692
+        },
+        "sbd.008": {
+          "solved": true,
+          "nodes": 102390
+        },
+        "sbd.009": {
+          "solved": true,
+          "nodes": 77067
+        },
+        "sbd.010": {
+          "solved": true,
+          "nodes": 73048
+        },
+        "sbd.011": {
+          "solved": true,
+          "nodes": 149807
+        },
+        "sbd.012": {
+          "solved": true,
+          "nodes": 74917
+        },
+        "sbd.013": {
+          "solved": true,
+          "nodes": 66127
+        },
+        "sbd.014": {
+          "solved": true,
+          "nodes": 98986
+        },
+        "sbd.015": {
+          "solved": true,
+          "nodes": 97651
+        },
+        "sbd.016": {
+          "solved": true,
+          "nodes": 142125
+        },
+        "sbd.017": {
+          "solved": true,
+          "nodes": 74127
+        },
+        "sbd.018": {
+          "solved": true,
+          "nodes": 33722
+        },
+        "sbd.019": {
+          "solved": true,
+          "nodes": 89278
+        },
+        "sbd.020": {
+          "solved": true,
+          "nodes": 114586
+        },
+        "sbd.021": {
+          "solved": true,
+          "nodes": 109227
+        },
+        "sbd.022": {
+          "solved": false,
+          "nodes": 31117
+        },
+        "sbd.023": {
+          "solved": true,
+          "nodes": 142229
+        },
+        "sbd.024": {
+          "solved": true,
+          "nodes": 105408
+        },
+        "sbd.025": {
+          "solved": true,
+          "nodes": 83749
+        },
+        "sbd.026": {
+          "solved": true,
+          "nodes": 36067
+        },
+        "sbd.027": {
+          "solved": true,
+          "nodes": 73140
+        },
+        "sbd.028": {
+          "solved": true,
+          "nodes": 40498
+        },
+        "sbd.029": {
+          "solved": true,
+          "nodes": 67297
+        },
+        "sbd.030": {
+          "solved": true,
+          "nodes": 33346
+        },
+        "sbd.031": {
+          "solved": true,
+          "nodes": 42892
+        },
+        "sbd.032": {
+          "solved": true,
+          "nodes": 87109
+        },
+        "sbd.033": {
+          "solved": true,
+          "nodes": 152450
+        },
+        "sbd.034": {
+          "solved": false,
+          "nodes": 119920
+        },
+        "sbd.035": {
+          "solved": true,
+          "nodes": 168574
+        },
+        "sbd.036": {
+          "solved": true,
+          "nodes": 188969
+        },
+        "sbd.037": {
+          "solved": true,
+          "nodes": 44861
+        },
+        "sbd.038": {
+          "solved": true,
+          "nodes": 177121
+        },
+        "sbd.039": {
+          "solved": true,
+          "nodes": 80947
+        },
+        "sbd.040": {
+          "solved": true,
+          "nodes": 124892
+        },
+        "sbd.041": {
+          "solved": true,
+          "nodes": 191989
+        },
+        "sbd.042": {
+          "solved": true,
+          "nodes": 95829
+        },
+        "sbd.043": {
+          "solved": true,
+          "nodes": 156574
+        },
+        "sbd.044": {
+          "solved": true,
+          "nodes": 220495
+        },
+        "sbd.045": {
+          "solved": true,
+          "nodes": 125546
+        },
+        "sbd.046": {
+          "solved": true,
+          "nodes": 245588
+        },
+        "sbd.047": {
+          "solved": true,
+          "nodes": 99178
+        },
+        "sbd.048": {
+          "solved": true,
+          "nodes": 74236
+        },
+        "sbd.049": {
+          "solved": true,
+          "nodes": 84004
+        },
+        "sbd.050": {
+          "solved": true,
+          "nodes": 111541
+        },
+        "sbd.051": {
+          "solved": true,
+          "nodes": 122475
+        },
+        "sbd.052": {
+          "solved": true,
+          "nodes": 130863
+        },
+        "sbd.053": {
+          "solved": true,
+          "nodes": 101242
+        },
+        "sbd.054": {
+          "solved": true,
+          "nodes": 106747
+        },
+        "sbd.055": {
+          "solved": true,
+          "nodes": 123290
+        },
+        "sbd.056": {
+          "solved": false,
+          "nodes": 132402
+        },
+        "sbd.057": {
+          "solved": false,
+          "nodes": 130412
+        },
+        "sbd.058": {
+          "solved": false,
+          "nodes": 84532
+        },
+        "sbd.059": {
+          "solved": true,
+          "nodes": 105338
+        },
+        "sbd.060": {
+          "solved": true,
+          "nodes": 154411
+        },
+        "sbd.061": {
+          "solved": true,
+          "nodes": 144783
+        },
+        "sbd.062": {
+          "solved": true,
+          "nodes": 134754
+        },
+        "sbd.063": {
+          "solved": true,
+          "nodes": 142219
+        },
+        "sbd.064": {
+          "solved": false,
+          "nodes": 92870
+        },
+        "sbd.065": {
+          "solved": true,
+          "nodes": 139505
+        },
+        "sbd.066": {
+          "solved": true,
+          "nodes": 91255
+        },
+        "sbd.067": {
+          "solved": true,
+          "nodes": 104724
+        },
+        "sbd.068": {
+          "solved": true,
+          "nodes": 123799
+        },
+        "sbd.069": {
+          "solved": true,
+          "nodes": 96305
+        },
+        "sbd.070": {
+          "solved": true,
+          "nodes": 114447
+        },
+        "sbd.071": {
+          "solved": true,
+          "nodes": 99512
+        },
+        "sbd.072": {
+          "solved": true,
+          "nodes": 190102
+        },
+        "sbd.073": {
+          "solved": true,
+          "nodes": 244349
+        },
+        "sbd.074": {
+          "solved": true,
+          "nodes": 107604
+        },
+        "sbd.075": {
+          "solved": true,
+          "nodes": 86546
+        },
+        "sbd.076": {
+          "solved": true,
+          "nodes": 119546
+        },
+        "sbd.077": {
+          "solved": true,
+          "nodes": 156800
+        },
+        "sbd.078": {
+          "solved": true,
+          "nodes": 74024
+        },
+        "sbd.079": {
+          "solved": false,
+          "nodes": 145462
+        },
+        "sbd.080": {
+          "solved": true,
+          "nodes": 121759
+        },
+        "sbd.081": {
+          "solved": true,
+          "nodes": 114734
+        },
+        "sbd.082": {
+          "solved": true,
+          "nodes": 130784
+        },
+        "sbd.083": {
+          "solved": true,
+          "nodes": 162221
+        },
+        "sbd.084": {
+          "solved": true,
+          "nodes": 217931
+        },
+        "sbd.085": {
+          "solved": true,
+          "nodes": 132610
+        },
+        "sbd.086": {
+          "solved": true,
+          "nodes": 147376
+        },
+        "sbd.087": {
+          "solved": true,
+          "nodes": 127707
+        },
+        "sbd.088": {
+          "solved": true,
+          "nodes": 230332
+        },
+        "sbd.089": {
+          "solved": true,
+          "nodes": 156832
+        },
+        "sbd.090": {
+          "solved": true,
+          "nodes": 96978
+        },
+        "sbd.091": {
+          "solved": true,
+          "nodes": 111401
+        },
+        "sbd.092": {
+          "solved": true,
+          "nodes": 35236
+        },
+        "sbd.093": {
+          "solved": true,
+          "nodes": 161982
+        },
+        "sbd.094": {
+          "solved": true,
+          "nodes": 116959
+        },
+        "sbd.095": {
+          "solved": true,
+          "nodes": 135674
+        },
+        "sbd.096": {
+          "solved": false,
+          "nodes": 93420
+        },
+        "sbd.097": {
+          "solved": true,
+          "nodes": 125510
+        },
+        "sbd.098": {
+          "solved": true,
+          "nodes": 36264
+        },
+        "sbd.099": {
+          "solved": true,
+          "nodes": 65392
+        },
+        "sbd.100": {
+          "solved": true,
+          "nodes": 70700
+        },
+        "sbd.101": {
+          "solved": true,
+          "nodes": 46586
+        },
+        "sbd.102": {
+          "solved": true,
+          "nodes": 76440
+        },
+        "sbd.103": {
+          "solved": false,
+          "nodes": 108740
+        },
+        "sbd.104": {
+          "solved": true,
+          "nodes": 74442
+        },
+        "sbd.105": {
+          "solved": true,
+          "nodes": 113565
+        },
+        "sbd.106": {
+          "solved": true,
+          "nodes": 109260
+        },
+        "sbd.107": {
+          "solved": false,
+          "nodes": 69984
+        },
+        "sbd.108": {
+          "solved": true,
+          "nodes": 138361
+        },
+        "sbd.109": {
+          "solved": true,
+          "nodes": 79770
+        },
+        "sbd.110": {
+          "solved": false,
+          "nodes": 157066
+        },
+        "sbd.111": {
+          "solved": true,
+          "nodes": 101507
+        },
+        "sbd.112": {
+          "solved": false,
+          "nodes": 22189
+        },
+        "sbd.113": {
+          "solved": true,
+          "nodes": 109469
+        },
+        "sbd.114": {
+          "solved": true,
+          "nodes": 161317
+        },
+        "sbd.115": {
+          "solved": true,
+          "nodes": 95020
+        },
+        "sbd.116": {
+          "solved": true,
+          "nodes": 99737
+        },
+        "sbd.117": {
+          "solved": true,
+          "nodes": 82137
+        },
+        "sbd.118": {
+          "solved": true,
+          "nodes": 138280
+        },
+        "sbd.119": {
+          "solved": true,
+          "nodes": 106489
+        },
+        "sbd.120": {
+          "solved": true,
+          "nodes": 26475
+        },
+        "sbd.121": {
+          "solved": true,
+          "nodes": 74064
+        },
+        "sbd.122": {
+          "solved": false,
+          "nodes": 140215
+        },
+        "sbd.123": {
+          "solved": true,
+          "nodes": 213258
+        },
+        "sbd.124": {
+          "solved": false,
+          "nodes": 113199
+        },
+        "sbd.125": {
+          "solved": true,
+          "nodes": 147013
+        },
+        "sbd.126": {
+          "solved": true,
+          "nodes": 123365
+        },
+        "sbd.127": {
+          "solved": true,
+          "nodes": 171420
+        },
+        "sbd.128": {
+          "solved": true,
+          "nodes": 126648
+        },
+        "sbd.129": {
+          "solved": true,
+          "nodes": 162748
+        },
+        "sbd.130": {
+          "solved": true,
+          "nodes": 125921
+        },
+        "sbd.131": {
+          "solved": true,
+          "nodes": 90126
+        },
+        "sbd.132": {
+          "solved": true,
+          "nodes": 43703
+        },
+        "sbd.133": {
+          "solved": true,
+          "nodes": 154058
+        },
+        "sbd.134": {
+          "solved": true,
+          "nodes": 109262
+        },
+        "hard-mates-blass-uri.1": {
+          "solved": false,
+          "nodes": 18655
+        },
+        "hard-mates-blass-uri.2": {
+          "solved": true,
+          "nodes": 37715
+        },
+        "hard-mates-blass-uri.3": {
+          "solved": false,
+          "nodes": 175075
+        },
+        "hard-mates-blass-uri.4": {
+          "solved": false,
+          "nodes": 36411
+        },
+        "hard-mates-blass-uri.5": {
+          "solved": true,
+          "nodes": 38239
+        },
+        "hard-mates-blass-uri.6": {
+          "solved": true,
+          "nodes": 58712
+        },
+        "hard-mates-blass-uri.7": {
+          "solved": true,
+          "nodes": 67950
+        },
+        "hard-mates-blass-uri.8": {
+          "solved": true,
+          "nodes": 63950
+        },
+        "hard-mates-blass-uri.9": {
+          "solved": false,
+          "nodes": 18811
+        },
+        "hard-mates-blass-uri.10": {
+          "solved": true,
+          "nodes": 51411
+        },
+        "hard-mates-blass-uri.11": {
+          "solved": false,
+          "nodes": 23586
+        },
+        "hard-mates-blass-uri.12": {
+          "solved": false,
+          "nodes": 141417
+        },
+        "hard-mates-blass-uri.13": {
+          "solved": true,
+          "nodes": 39161
+        },
+        "hard-mates-blass-uri.14": {
+          "solved": true,
+          "nodes": 79206
+        },
+        "hard-mates-blass-uri.15": {
+          "solved": true,
+          "nodes": 33541
+        },
+        "hard-mates-blass-uri.16": {
+          "solved": true,
+          "nodes": 146691
+        },
+        "hard-mates-blass-uri.17": {
+          "solved": false,
+          "nodes": 60126
+        },
+        "hard-mates-blass-uri.18": {
+          "solved": true,
+          "nodes": 25307
+        },
+        "hard-mates-blass-uri.19": {
+          "solved": true,
+          "nodes": 8343
+        },
+        "hard-mates-blass-uri.21": {
+          "solved": true,
+          "nodes": 141461
+        },
+        "hard-mates-blass-uri.22": {
+          "solved": true,
+          "nodes": 40683
+        },
+        "hard-mates-blass-uri.23": {
+          "solved": false,
+          "nodes": 71501
+        },
+        "hard-mates-blass-uri.24": {
+          "solved": true,
+          "nodes": 68045
+        }
+      },
+      "fortress_per_puzzle": {
+        "fortresses.11": {
+          "solved": false,
+          "nodes": 37492
+        },
+        "fortresses.12": {
+          "solved": false,
+          "nodes": 32988
+        },
+        "fortresses.15": {
+          "solved": false,
+          "nodes": 55641
+        },
+        "fortresses.17": {
+          "solved": false,
+          "nodes": 862
+        },
+        "fortresses.18": {
+          "solved": false,
+          "nodes": 6942
+        },
+        "fortresses.19": {
+          "solved": false,
+          "nodes": 26159
+        },
+        "fortresses.20": {
+          "solved": false,
+          "nodes": 176382
+        },
+        "fortresses.21": {
+          "solved": false,
+          "nodes": 57487
+        },
+        "fortresses.22": {
+          "solved": false,
+          "nodes": 83275
+        },
+        "fortresses.23": {
+          "solved": false,
+          "nodes": 111743
+        },
+        "fortresses.24": {
+          "solved": false,
+          "nodes": 28869
+        },
+        "fortresses.25": {
+          "solved": false,
+          "nodes": 129554
+        },
+        "fortresses.26": {
+          "solved": false,
+          "nodes": 101759
+        },
+        "fortresses.27": {
+          "solved": false,
+          "nodes": 45966
+        },
+        "fortresses.28": {
+          "solved": false,
+          "nodes": 84020
+        },
+        "fortresses.29": {
+          "solved": false,
+          "nodes": 238257
+        },
+        "fortresses.30": {
+          "solved": false,
+          "nodes": 68991
+        },
+        "fortresses.31": {
+          "solved": false,
+          "nodes": 70167
+        },
+        "fortresses.32": {
+          "solved": true,
+          "nodes": 88276
+        },
+        "fortresses.33": {
+          "solved": false,
+          "nodes": 84154
+        },
+        "fortresses.34": {
+          "solved": true,
+          "nodes": 40658
+        },
+        "fortresses.35": {
+          "solved": false,
+          "nodes": 92241
+        },
+        "fortresses.36": {
+          "solved": false,
+          "nodes": 90010
+        },
+        "arasan19.41": {
+          "solved": false,
+          "nodes": 88351
+        },
+        "fortresses.38": {
+          "solved": false,
+          "nodes": 100530
+        },
+        "fortresses.39": {
+          "solved": false,
+          "nodes": 75063
+        },
+        "fortresses.40": {
+          "solved": false,
+          "nodes": 21430
+        },
+        "fortresses.41": {
+          "solved": false,
+          "nodes": 10708
+        },
+        "fortresses.42": {
+          "solved": false,
+          "nodes": 31742
+        },
+        "fortresses.43": {
+          "solved": false,
+          "nodes": 21061
+        },
+        "fortresses.45": {
+          "solved": true,
+          "nodes": 98805
+        },
+        "fortresses.46": {
+          "solved": false,
+          "nodes": 89293
+        },
+        "fortresses.47": {
+          "solved": false,
+          "nodes": 94500
+        },
+        "fortresses.48": {
+          "solved": false,
+          "nodes": 69771
+        },
+        "fortresses.49": {
+          "solved": false,
+          "nodes": 153762
+        },
+        "fortresses.50": {
+          "solved": false,
+          "nodes": 116131
+        },
+        "fortresses.51": {
+          "solved": false,
+          "nodes": 46224
+        },
+        "fortresses.52": {
+          "solved": false,
+          "nodes": 209768
+        },
+        "fortresses.53": {
+          "solved": false,
+          "nodes": 29482
+        },
+        "fortresses.54": {
+          "solved": false,
+          "nodes": 34343
+        },
+        "fortresses.55": {
+          "solved": false,
+          "nodes": 19737
+        },
+        "fortresses.56": {
+          "solved": false,
+          "nodes": 56231
+        },
+        "fortresses.57": {
+          "solved": true,
+          "nodes": 62459
+        },
+        "fortresses.58": {
+          "solved": false,
+          "nodes": 103363
+        },
+        "arasan19.120": {
+          "solved": false,
+          "nodes": 158562
+        },
+        "fortresses.60": {
+          "solved": false,
+          "nodes": 73879
+        },
+        "fortresses.61": {
+          "solved": false,
+          "nodes": 44214
+        },
+        "fortresses.62": {
+          "solved": false,
+          "nodes": 54732
+        },
+        "arasan19.189": {
+          "solved": false,
+          "nodes": 26174
+        },
+        "fortresses.64": {
+          "solved": false,
+          "nodes": 76447
+        },
+        "fortresses.65": {
+          "solved": false,
+          "nodes": 45406
+        },
+        "fortresses.66": {
+          "solved": false,
+          "nodes": 37092
+        },
+        "fortresses.67": {
+          "solved": false,
+          "nodes": 82120
+        },
+        "fortresses.68": {
+          "solved": false,
+          "nodes": 29400
+        },
+        "fortresses.69": {
+          "solved": false,
+          "nodes": 85961
+        },
+        "fortresses.70": {
+          "solved": true,
+          "nodes": 160297
+        },
+        "fortresses.71": {
+          "solved": false,
+          "nodes": 109072
+        },
+        "fortresses.72": {
+          "solved": false,
+          "nodes": 79313
+        },
+        "fortresses.73": {
+          "solved": false,
+          "nodes": 29233
+        },
+        "fortresses.74": {
+          "solved": false,
+          "nodes": 91556
+        },
+        "fortresses.75": {
+          "solved": false,
+          "nodes": 9487
+        },
+        "fortresses.76": {
+          "solved": false,
+          "nodes": 38106
+        },
+        "fortresses.77": {
+          "solved": false,
+          "nodes": 146015
+        },
+        "fortresses.78": {
+          "solved": false,
+          "nodes": 46831
+        },
+        "fortresses.79": {
+          "solved": false,
+          "nodes": 111744
+        },
+        "fortresses.80": {
+          "solved": false,
+          "nodes": 143480
+        },
+        "fortresses.81": {
+          "solved": false,
+          "nodes": 32449
+        },
+        "fortresses.82": {
+          "solved": false,
+          "nodes": 2655
+        },
+        "fortresses.83": {
+          "solved": false,
+          "nodes": 102882
+        },
+        "fortresses.84": {
+          "solved": true,
+          "nodes": 31635
+        },
+        "fortresses.85": {
+          "solved": false,
+          "nodes": 42722
+        },
+        "fortresses.86": {
+          "solved": false,
+          "nodes": 42494
+        },
+        "fortresses.87": {
+          "solved": false,
+          "nodes": 235625
+        },
+        "fortresses.88": {
+          "solved": false,
+          "nodes": 28719
+        },
+        "fortresses.89": {
+          "solved": false,
+          "nodes": 56683
+        },
+        "fortresses.90": {
+          "solved": false,
+          "nodes": 10871
+        },
+        "fortresses.91": {
+          "solved": false,
+          "nodes": 151503
+        },
+        "fortresses.92": {
+          "solved": false,
+          "nodes": 64581
+        },
+        "fortresses.93": {
+          "solved": false,
+          "nodes": 32980
+        },
+        "fortresses.94": {
+          "solved": false,
+          "nodes": 53038
+        },
+        "fortresses.95": {
+          "solved": false,
+          "nodes": 65711
+        },
+        "fortresses.96": {
+          "solved": false,
+          "nodes": 100689
+        },
+        "fortresses.98": {
+          "solved": true,
+          "nodes": 27317
+        },
+        "fortresses.99": {
+          "solved": false,
+          "nodes": 26175
+        },
+        "fortresses.100": {
+          "solved": false,
+          "nodes": 41042
+        },
+        "fortresses.101": {
+          "solved": false,
+          "nodes": 30589
+        },
+        "fortresses.102": {
+          "solved": false,
+          "nodes": 90821
+        },
+        "fortresses.103": {
+          "solved": false,
+          "nodes": 12811
+        },
+        "fortresses.104": {
+          "solved": false,
+          "nodes": 10346
+        },
+        "fortresses.105": {
+          "solved": false,
+          "nodes": 23300
+        },
+        "fortresses.106": {
+          "solved": false,
+          "nodes": 37613
+        },
+        "fortresses.107": {
+          "solved": false,
+          "nodes": 44557
+        },
+        "fortresses.108": {
+          "solved": false,
+          "nodes": 20031
+        },
+        "fortresses.109": {
+          "solved": false,
+          "nodes": 49782
+        },
+        "fortresses.110": {
+          "solved": false,
+          "nodes": 9176
+        },
+        "fortresses.111": {
+          "solved": false,
+          "nodes": 20923
+        },
+        "fortresses.112": {
+          "solved": false,
+          "nodes": 90478
+        },
+        "fortresses.113": {
+          "solved": false,
+          "nodes": 131605
+        },
+        "fortresses.114": {
+          "solved": false,
+          "nodes": 90504
+        },
+        "fortresses.115": {
+          "solved": false,
+          "nodes": 46709
+        },
+        "fortresses.116": {
+          "solved": false,
+          "nodes": 35931
+        },
+        "fortresses.117": {
+          "solved": false,
+          "nodes": 71747
+        },
+        "fortresses.118": {
+          "solved": false,
+          "nodes": 157014
+        },
+        "fortresses.119": {
+          "solved": true,
+          "nodes": 15005
+        },
+        "fortresses.120": {
+          "solved": false,
+          "nodes": 195409
+        },
+        "fortresses.121": {
+          "solved": false,
+          "nodes": 242625
+        },
+        "fortresses.122": {
+          "solved": false,
+          "nodes": 142528
+        },
+        "fortresses.123": {
+          "solved": false,
+          "nodes": 189530
+        },
+        "fortresses.124": {
+          "solved": false,
+          "nodes": 30958
+        },
+        "fortresses.125": {
+          "solved": false,
+          "nodes": 217331
+        },
+        "arasan19.124": {
+          "solved": false,
+          "nodes": 49439
+        },
+        "arasan19.179": {
+          "solved": false,
+          "nodes": 132198
+        },
+        "fortresses.128": {
+          "solved": false,
+          "nodes": 278775
+        },
+        "fortresses.129": {
+          "solved": false,
+          "nodes": 106434
+        },
+        "fortresses.130": {
+          "solved": false,
+          "nodes": 110257
+        },
+        "fortresses.131": {
+          "solved": false,
+          "nodes": 85608
+        },
+        "fortresses.132": {
+          "solved": false,
+          "nodes": 210837
+        },
+        "fortresses.133": {
+          "solved": false,
+          "nodes": 115364
+        },
+        "fortresses.134": {
+          "solved": false,
+          "nodes": 149396
+        },
+        "fortresses.135": {
+          "solved": false,
+          "nodes": 106614
+        },
+        "fortresses.136": {
+          "solved": false,
+          "nodes": 48834
+        },
+        "fortresses.137": {
+          "solved": false,
+          "nodes": 112850
+        },
+        "fortresses.138": {
+          "solved": false,
+          "nodes": 181612
+        },
+        "fortresses.139": {
+          "solved": false,
+          "nodes": 233891
+        },
+        "fortresses.140": {
+          "solved": false,
+          "nodes": 110747
+        },
+        "fortresses.141": {
+          "solved": false,
+          "nodes": 144855
+        },
+        "fortresses.142": {
+          "solved": false,
+          "nodes": 147526
+        },
+        "fortresses.143": {
+          "solved": false,
+          "nodes": 53843
+        },
+        "fortresses.144": {
+          "solved": false,
+          "nodes": 108556
+        },
+        "fortresses.145": {
+          "solved": false,
+          "nodes": 57675
+        },
+        "fortresses.146": {
+          "solved": false,
+          "nodes": 96608
+        },
+        "fortresses.147": {
+          "solved": false,
+          "nodes": 163946
+        },
+        "fortresses.148": {
+          "solved": false,
+          "nodes": 38445
+        },
+        "fortresses.149": {
+          "solved": false,
+          "nodes": 205815
+        },
+        "fortresses.150": {
+          "solved": false,
+          "nodes": 95498
+        },
+        "fortresses.151": {
+          "solved": false,
+          "nodes": 154427
+        },
+        "fortresses.152": {
+          "solved": false,
+          "nodes": 176618
+        },
+        "fortresses.153": {
+          "solved": false,
+          "nodes": 117869
+        },
+        "fortresses.154": {
+          "solved": false,
+          "nodes": 134139
+        },
+        "fortresses.155": {
+          "solved": false,
+          "nodes": 106270
+        },
+        "fortresses.156": {
+          "solved": false,
+          "nodes": 93425
+        },
+        "fortresses.157": {
+          "solved": false,
+          "nodes": 197053
+        },
+        "fortresses.158": {
+          "solved": false,
+          "nodes": 117999
+        },
+        "fortresses.159": {
+          "solved": false,
+          "nodes": 104450
+        },
+        "fortresses.160": {
+          "solved": false,
+          "nodes": 111224
+        },
+        "fortresses.161": {
+          "solved": false,
+          "nodes": 158137
+        },
+        "fortresses.162": {
+          "solved": false,
+          "nodes": 65014
+        },
+        "fortresses.163": {
+          "solved": false,
+          "nodes": 60581
+        },
+        "fortresses.164": {
+          "solved": false,
+          "nodes": 126327
+        },
+        "fortresses.165": {
+          "solved": false,
+          "nodes": 93880
+        },
+        "fortresses.166": {
+          "solved": false,
+          "nodes": 95032
+        },
+        "fortresses.167": {
+          "solved": false,
+          "nodes": 244617
+        },
+        "fortresses.168": {
+          "solved": false,
+          "nodes": 40949
+        },
+        "fortresses.169": {
+          "solved": false,
+          "nodes": 62585
+        }
+      },
+      "warm_wl_vs_old_aging": [
+        576,
+        472
+      ],
+      "vs_old_aging": {
+        "tactical": {
+          "b_ref_only": 0,
+          "c_var_only": 0,
+          "p": 1.0,
+          "ref_only_ids": [],
+          "var_only_ids": []
+        },
+        "fortress": {
+          "b_ref_only": 0,
+          "c_var_only": 0,
+          "p": 1.0,
+          "ref_only_ids": [],
+          "var_only_ids": []
+        }
+      },
+      "vs_s9a_prod": {
+        "tactical": {
+          "b_ref_only": 18,
+          "c_var_only": 22,
+          "p": 0.6358280026288412,
+          "ref_only_ids": [
+            "LCTII.POS.05",
+            "LCTII.POS.06",
+            "LCTII.POS.08",
+            "LCTII.FIN.04",
+            "Position 4",
+            "Position 7",
+            "sbd.034",
+            "sbd.056",
+            "sbd.064",
+            "sbd.079",
+            "sbd.096",
+            "sbd.103",
+            "sbd.107",
+            "sbd.112",
+            "sbd.122",
+            "sbd.124",
+            "hard-mates-blass-uri.1",
+            "hard-mates-blass-uri.12"
+          ],
+          "var_only_ids": [
+            "BK.02",
+            "LCTII.POS.01",
+            "LCTII.POS.14",
+            "Position 10",
+            "sbd.021",
+            "sbd.024",
+            "sbd.035",
+            "sbd.038",
+            "sbd.046",
+            "sbd.080",
+            "sbd.084",
+            "sbd.086",
+            "sbd.090",
+            "sbd.093",
+            "sbd.094",
+            "sbd.095",
+            "sbd.101",
+            "sbd.108",
+            "sbd.121",
+            "hard-mates-blass-uri.5",
+            "hard-mates-blass-uri.14",
+            "hard-mates-blass-uri.16"
+          ]
+        },
+        "fortress": {
+          "b_ref_only": 6,
+          "c_var_only": 2,
+          "p": 0.2890625,
+          "ref_only_ids": [
+            "fortresses.15",
+            "fortresses.18",
+            "fortresses.28",
+            "fortresses.101",
+            "fortresses.107",
+            "fortresses.160"
+          ],
+          "var_only_ids": [
+            "fortresses.34",
+            "fortresses.70"
+          ]
+        }
+      }
+    }
+  }
+}
