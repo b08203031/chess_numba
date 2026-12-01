@@ -1006,5 +1006,60 @@ class TestWave3S12SearchRefinements(unittest.TestCase):
         self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
 
 
+class TestWave3S6aUpfrontFullEval(unittest.TestCase):
+    def test_s6a_source_contract(self):
+        src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
+        probe_idx = src.index("if tt_hit and tt_static_eval_raw != 32767:")
+        block = src[probe_idx:probe_idx + 900]
+        self.assertIn(
+            "_evaluate_position_jit(\n                piece_bbs, occupancy_bbs, game_state, False, search_context\n            )",
+            block,
+        )
+        self.assertEqual(block.count("static_eval_is_full = True"), 2)
+
+    def test_s6a_shallow_search_populates_full_tt_static_eval(self):
+        from chess_engine.classical.evaluation import _evaluate_position_jit
+        from chess_engine.classical.transposition_table import TT_FLAG_NONE
+
+        tt, ctx = _make_context(tt_mb=4)
+        fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        pb, ob, gs = parse_fen(fen)
+        full_eval = int(_evaluate_position_jit(pb, ob, gs, False, ctx)[0])
+        lazy_eval = int(_evaluate_position_jit(pb, ob, gs, True, ctx)[0])
+        self.assertNotEqual(full_eval, lazy_eval)
+
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        pb, ob, gs = parse_fen(fen)
+        iterative_deepening_search(
+            pb, ob, gs, 2, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=1,
+        )
+        tt_key = get_tt_key(gs[4], int(gs[3]))
+        flag, _d, _sc, tt_se, _pv, _bm = probe_tt_snapshot(tt, tt_key)
+        self.assertNotEqual(int(flag), int(TT_FLAG_NONE))
+        self.assertNotEqual(int(tt_se), 32767)
+        self.assertEqual(int(tt_se), full_eval)
+
+    def test_s6a_search_smoke_1t_2t(self):
+        _, ctx = _make_context(tt_mb=4)
+        pb, ob, gs = parse_fen("r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 2 9")
+        mv1, _sc1, ns1, _qs1, _th1, d1 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=1,
+        )
+        self.assertEqual(int(d1), 5)
+        self.assertGreater(int(ns1), 0)
+        self.assertIn(int(mv1), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+        make_move(pb, ob, gs, mv1)
+        mv2, _sc2, ns2, _qs2, _th2, d2 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=2,
+        )
+        self.assertEqual(int(d2), 5)
+        self.assertGreater(int(ns2), 0)
+        self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+
+
 if __name__ == "__main__":
     unittest.main()

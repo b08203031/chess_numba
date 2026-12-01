@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import json
 import math
 import statistics
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
 
+import chess
+import chess.engine
 import numba
 import numpy as np
 
@@ -18,6 +22,7 @@ if __package__ in {None, ""}:
 
 from chess_engine.classical import search as _search_mod
 from chess_engine.classical.board_operations import make_move
+from chess_engine.classical.core import generate_legal_moves
 from chess_engine.classical.constants import (
     CORRECTION_HISTORY_SIZE,
     HISTORY_MAX_CAPTURE,
@@ -47,6 +52,7 @@ from chess_engine.classical_old.transposition_table import (
 )
 
 from diagnostics.epd_loader import load_epd_file
+from diagnostics.policy_extractor import DEFAULT_STOCKFISH_PATH, StockfishOracle
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -186,6 +192,95 @@ def _load_long_positions(games: int) -> list[str]:
     chosen = [openings[int(i * step_o)].fen for i in range(half)]
     chosen.extend(mids[int(i * step_m)].fen for i in range(games - half))
     return chosen
+
+
+def generate_neutral_replay_moves(
+    fens: list[str],
+    plies: int = 24,
+    sf_depth: int = 8,
+    workers: int = 8,
+    cache_path: Path = ROOT / "data" / "neutral_replay_sf8.json",
+) -> list[list[int]]:
+    """Generate/load neutral Stockfish fixed replay move trajectories (eliminates generator-PV TT bias)."""
+    cache: dict[str, dict] = {}
+    if cache_path.exists():
+        try:
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            cache = {}
+
+    missing: list[tuple[int, str]] = []
+    out: list[list[int]] = [[] for _ in fens]
+    for i, fen in enumerate(fens):
+        key = f"{fen}::d{sf_depth}"
+        rec = cache.get(key)
+        if rec and (rec.get("terminal") or int(rec.get("plies", 0)) >= plies):
+            out[i] = [int(m) for m in rec["moves"][:plies]]
+        else:
+            missing.append((i, fen))
+
+    if missing:
+        tls = threading.local()
+
+        def _get_oracle() -> StockfishOracle:
+            orc = getattr(tls, "oracle", None)
+            if orc is None:
+                orc = StockfishOracle(threads=1, hash_mb=16)
+                tls.oracle = orc
+            return orc
+
+        created_oracles: list[StockfishOracle] = []
+        lock = threading.Lock()
+
+        def _gen_one(item):
+            idx, fen = item
+            orc = getattr(tls, "oracle", None)
+            if orc is None:
+                orc = _get_oracle()
+                with lock:
+                    created_oracles.append(orc)
+            board = chess.Board(fen)
+            pb, ob, gs = parse_fen(fen)
+            seq: list[int] = []
+            terminal = False
+            for _ in range(plies):
+                if board.is_game_over(claim_draw=False):
+                    terminal = True
+                    break
+                res = orc._engine.play(board, chess.engine.Limit(depth=sf_depth))
+                if res.move is None:
+                    terminal = True
+                    break
+                uci = res.move.uci()
+                legal_by_uci = {move_to_uci(int(m)): int(m) for m in generate_legal_moves(pb, ob, gs)}
+                eng_mv = legal_by_uci.get(uci)
+                if eng_mv is None:
+                    terminal = True
+                    break
+                seq.append(int(eng_mv))
+                make_move(pb, ob, gs, np.uint16(eng_mv))
+                board.push(res.move)
+            return idx, fen, seq, terminal
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(missing))) as ex:
+                for idx, fen, seq, terminal in ex.map(_gen_one, missing):
+                    out[idx] = seq
+                    cache[f"{fen}::d{sf_depth}"] = {
+                        "plies": plies,
+                        "terminal": terminal,
+                        "moves": seq,
+                    }
+        finally:
+            for orc in created_oracles:
+                orc.close()
+
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(cache_path, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(cache, fh, indent=1, ensure_ascii=False)
+            fh.write("\n")
+
+    return out
 
 
 def _sat_metrics(ctx) -> dict[str, tuple[float, float]]:
@@ -395,7 +490,7 @@ def _print_comparison(label: str, new_games, new_sats, old_games, elapsed: float
     )
 
 
-def run_tactical_solve_check(depth: int = 12, workers: int = 12) -> None:
+def _load_bench_puzzles():
     tac_names = (
         "bratko-kopec.epd",
         "kaufman.epd",
@@ -415,42 +510,102 @@ def run_tactical_solve_check(depth: int = 12, workers: int = 12) -> None:
         p = ROOT / "data" / "epd" / name
         if p.exists():
             end_puzzles.extend(x for x in load_epd_file(p, category=name) if x.best_moves_uci)
+    return tac_puzzles, end_puzzles
 
-    def _solve(is_new: bool, puzzles):
-        def _one(pos):
-            tt, ctx = _make_new_ctx(16) if is_new else _make_old_ctx(16)
-            if is_new:
-                clear_transposition_table(tt)
-                reset_search_context(ctx)
-                pb, ob, gs = parse_fen(pos.fen)
-                mv, _sc, ns, qs, _, _ = _search_mod.iterative_deepening_search(
-                    pb, ob, gs, depth, {"optimum_time": 0, "maximum_time": 0}, ctx, verbose=False, num_threads=1
-                )
-            else:
-                clear_tt_old(tt)
-                reset_search_context_old(ctx)
-                pb, ob, gs = parse_fen_old(pos.fen)
-                mv, _sc, ns, qs, _, _ = _old_search_mod.iterative_deepening_search(
-                    pb, ob, gs, depth, {"optimum_time": 0, "maximum_time": 0}, ctx, verbose=False, num_threads=1
-                )
-            solved = move_to_uci(int(mv)) in set(pos.best_moves_uci)
-            return solved, int(ns) + int(qs)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            res = list(ex.map(_one, puzzles))
-        return sum(1 for ok, _ in res if ok), sum(n for _, n in res)
+def _solve_epd_budget(
+    puzzles,
+    is_new: bool,
+    depth: int = 12,
+    nodes_limit: int = 0,
+    max_depth: int = 64,
+    workers: int = 12,
+    ctx_hook=None,
+) -> tuple[dict[str, tuple[bool, int, int, float]], int, int, float, float]:
+    tc = {"optimum_time": 0, "maximum_time": 0}
+    target_d = max_depth if nodes_limit > 0 else depth
+    if nodes_limit > 0:
+        tc["nodes_limit"] = nodes_limit
 
+    def _one(pos):
+        tt, ctx = _make_new_ctx(16) if is_new else _make_old_ctx(16)
+        t0 = time.perf_counter()
+        if is_new:
+            clear_transposition_table(tt)
+            reset_search_context(ctx)
+            if ctx_hook is not None:
+                ctx_hook(ctx)
+            pb, ob, gs = parse_fen(pos.fen)
+            mv, _sc, ns, qs, _, d_done = _search_mod.iterative_deepening_search(
+                pb, ob, gs, target_d, tc, ctx, verbose=False, num_threads=1
+            )
+        else:
+            clear_tt_old(tt)
+            reset_search_context_old(ctx)
+            pb, ob, gs = parse_fen_old(pos.fen)
+            mv, _sc, ns, qs, _, d_done = _old_search_mod.iterative_deepening_search(
+                pb, ob, gs, target_d, tc, ctx, verbose=False, num_threads=1
+            )
+        dt = time.perf_counter() - t0
+        solved = move_to_uci(int(mv)) in set(pos.best_moves_uci)
+        return pos.epd_id, solved, int(ns) + int(qs), int(d_done), dt
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        rows = list(ex.map(_one, puzzles))
+    per_id = {eid: (ok, n, dd, dt) for eid, ok, n, dd, dt in rows}
+    solved_cnt = sum(1 for _, ok, _, _, _ in rows if ok)
+    tot_nodes = sum(n for _, _, n, _, _ in rows)
+    tot_time = sum(dt for _, _, _, _, dt in rows)
+    non_mate_d = [dd for _, _, _, dd, _ in rows if dd < 40]
+    mean_d = statistics.fmean(non_mate_d) if non_mate_d else (statistics.fmean(dd for _, _, _, dd, _ in rows) if rows else 0.0)
+    return per_id, solved_cnt, tot_nodes, mean_d, tot_nodes / max(1e-9, tot_time)
+
+
+def run_tactical_solve_check(depth: int = 12, workers: int = 12, nodes_limit: int = 0, max_depth: int = 64) -> None:
+    tac_puzzles, end_puzzles = _load_bench_puzzles()
+    tag = f"{nodes_limit:,} n" if nodes_limit > 0 else f"D{depth}"
     for label, pset in (("Tactical Solve", tac_puzzles), ("Fortress Solve", end_puzzles)):
         if not pset:
             continue
-        old_ok, old_nodes = _solve(False, pset)
-        new_ok, new_nodes = _solve(True, pset)
-        print(
-            f"{label} ({len(pset)} EPDs @ D{depth}): "
-            f"Old={old_ok}/{len(pset)} ({old_nodes:,} n) -> "
-            f"New={new_ok}/{len(pset)} ({new_nodes:,} n, {(new_nodes-old_nodes)/old_nodes*100:+.2f}%)",
-            flush=True,
+        _, old_ok, old_nodes, old_md, old_nps = _solve_epd_budget(
+            pset, False, depth=depth, nodes_limit=nodes_limit, max_depth=max_depth, workers=workers
         )
+        _, new_ok, new_nodes, new_md, new_nps = _solve_epd_budget(
+            pset, True, depth=depth, nodes_limit=nodes_limit, max_depth=max_depth, workers=workers
+        )
+        if nodes_limit > 0:
+            nps_pct = (new_nps - old_nps) / max(1e-9, old_nps) * 100.0
+            print(
+                f"{label} ({len(pset)} EPDs @ {tag}): "
+                f"Old={old_ok}/{len(pset)} (mean_d={old_md:.2f}, NPS={old_nps:,.0f}) -> "
+                f"New={new_ok}/{len(pset)} (mean_d={new_md:.2f}, Δd={new_md - old_md:+.2f}, NPS={new_nps:,.0f} {nps_pct:+.1f}%)",
+                flush=True,
+            )
+        else:
+            print(
+                f"{label} ({len(pset)} EPDs @ {tag}): "
+                f"Old={old_ok}/{len(pset)} ({old_nodes:,} n) -> "
+                f"New={new_ok}/{len(pset)} ({new_nodes:,} n, {(new_nodes-old_nodes)/old_nodes*100:+.2f}%)",
+                flush=True,
+            )
+
+
+def run_tactical_solve_check_nodes(
+    nodes_limit: int = 300000,
+    max_depth: int = 64,
+    workers: int = 12,
+    is_new: bool = True,
+    ctx_hook=None,
+) -> dict[str, tuple[dict, int, int, float, float]]:
+    tac_puzzles, end_puzzles = _load_bench_puzzles()
+    return {
+        "tactical": _solve_epd_budget(
+            tac_puzzles, is_new=is_new, nodes_limit=nodes_limit, max_depth=max_depth, workers=workers, ctx_hook=ctx_hook
+        ),
+        "fortress": _solve_epd_budget(
+            end_puzzles, is_new=is_new, nodes_limit=nodes_limit, max_depth=max_depth, workers=workers, ctx_hook=ctx_hook
+        ),
+    }
 
 
 def main() -> None:
@@ -461,6 +616,9 @@ def main() -> None:
     p.add_argument("--puzzle-depth", type=int, default=12)
     p.add_argument("--nodes-limit", type=int, default=300000, help="Fixed-node budget for warm depth/NPS check (0 to skip).")
     p.add_argument("--depth-games", type=int, default=16, help="Number of games for fixed-nodes warm depth check.")
+    p.add_argument("--puzzle-nodes", type=int, default=300000, help="Fixed-node budget for EPD tactical/fortress solve check (0 to skip).")
+    p.add_argument("--replay-source", choices=("stockfish", "old"), default="stockfish", help="Trajectory source for fixed shared replay.")
+    p.add_argument("--replay-sf-depth", type=int, default=8, help="Stockfish depth when --replay-source=stockfish.")
     p.add_argument("--workers", type=int, default=12)
     args = p.parse_args()
 
@@ -476,10 +634,23 @@ def main() -> None:
     _old_search_mod.iterative_deepening_search(pb_o, ob_o, gs_o, 5, {"optimum_time": 0, "maximum_time": 0}, c_o, verbose=False, num_threads=1)
 
     fens = _load_long_positions(args.games)
-    old_games, old_sats, t_old, replay_moves = run_long_warm_sequence(
-        fens, False, plies=args.plies, depth=args.depth, workers=args.workers, return_moves=True
-    )
-    print(f"OLD BASE ({args.games}x{args.plies} @ D{args.depth}, fixed replay, TT retained): {sum(sum(g) for g in old_games):,} nodes ({t_old:.1f}s)", flush=True)
+    replay_source = args.replay_source
+    if replay_source == "stockfish" and not DEFAULT_STOCKFISH_PATH.exists():
+        replay_source = "old"
+
+    if replay_source == "stockfish":
+        replay_moves = generate_neutral_replay_moves(
+            fens, plies=args.plies, sf_depth=args.replay_sf_depth, workers=args.workers
+        )
+        old_games, old_sats, t_old = run_long_warm_sequence(
+            fens, False, plies=args.plies, depth=args.depth, workers=args.workers, replay_moves=replay_moves
+        )
+        print(f"OLD BASE ({args.games}x{args.plies} @ D{args.depth}, neutral SF-D{args.replay_sf_depth} replay, TT retained): {sum(sum(g) for g in old_games):,} nodes ({t_old:.1f}s)", flush=True)
+    else:
+        old_games, old_sats, t_old, replay_moves = run_long_warm_sequence(
+            fens, False, plies=args.plies, depth=args.depth, workers=args.workers, return_moves=True
+        )
+        print(f"OLD BASE ({args.games}x{args.plies} @ D{args.depth}, old-PV replay, TT retained): {sum(sum(g) for g in old_games):,} nodes ({t_old:.1f}s)", flush=True)
 
     orig_age = _search_mod._age_history_tables_jit
     try:
@@ -519,6 +690,8 @@ def main() -> None:
         )
 
     run_tactical_solve_check(depth=args.puzzle_depth, workers=args.workers)
+    if args.puzzle_nodes > 0:
+        run_tactical_solve_check(depth=args.puzzle_depth, workers=args.workers, nodes_limit=args.puzzle_nodes)
 
 
 if __name__ == "__main__":

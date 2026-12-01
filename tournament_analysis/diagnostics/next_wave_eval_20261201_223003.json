@@ -1,0 +1,611 @@
+{
+  "timestamp": "20261201_223003",
+  "meta": {
+    "compile_s": 4.5,
+    "jit_info": {
+      "_search": {
+        "overloads": 1,
+        "unresolved": []
+      },
+      "quiescence_search": {
+        "overloads": 1,
+        "unresolved": []
+      },
+      "update_butterfly_history_split": {
+        "overloads": 2,
+        "unresolved": []
+      },
+      "_evaluate_attacks_mobility_threats_ew_ab": {
+        "overloads": 1,
+        "unresolved": []
+      },
+      "get_king_blockers_and_pins": {
+        "overloads": 2,
+        "unresolved": []
+      }
+    },
+    "parity_checked": 5
+  },
+  "configs": [
+    {
+      "name": "s12_base",
+      "desc": "S-12 baseline (ablation hooks at 0)",
+      "overrides": {}
+    },
+    {
+      "name": "s9c_color_bf",
+      "desc": "S-9c: color-split butterfly_history (2x int16 lanes)",
+      "overrides": {
+        "44": 1
+      }
+    },
+    {
+      "name": "s9c_s4_off0_x11",
+      "desc": "S-9c + S-4: color-bf + evalDiff*11 (offset 0)",
+      "overrides": {
+        "44": 1,
+        "45": 1
+      }
+    },
+    {
+      "name": "s9c_s4_off60_x11",
+      "desc": "S-9c + S-4: color-bf + (evalDiff+60)*11 (SF19 offset)",
+      "overrides": {
+        "44": 1,
+        "45": 2
+      }
+    },
+    {
+      "name": "s6_early_exits",
+      "desc": "S-6a: EVAL_ONLY on full-eval early exits",
+      "overrides": {
+        "46": 1
+      }
+    },
+    {
+      "name": "s6_full_entry",
+      "desc": "S-6b: SF19 full eval upfront + EVAL_ONLY on !tt_has_entry",
+      "overrides": {
+        "46": 2
+      }
+    },
+    {
+      "name": "e3_kd_only",
+      "desc": "E-3a: SF11 blockers_for_king in kingDanger only",
+      "overrides": {
+        "47": 1
+      }
+    },
+    {
+      "name": "e3_full",
+      "desc": "E-3b: SF11 blockers_for_king in kingDanger + mobilityArea",
+      "overrides": {
+        "47": 2
+      }
+    }
+  ],
+  "results": {
+    "s12_base": {
+      "desc": "S-12 baseline (ablation hooks at 0)",
+      "overrides": {},
+      "warm_d13": {
+        "total_nodes": 78583576,
+        "total_pct": 0.0,
+        "gm_all": 1.0,
+        "gm_ply": 1.0,
+        "ply_w": 0,
+        "ply_l": 0,
+        "elapsed_s": 18.942484800238162,
+        "nps": 4148535.7823284077,
+        "buckets": {
+          "early": {
+            "pct": 0.0,
+            "gm": 1.0
+          },
+          "mid": {
+            "pct": 0.0,
+            "gm": 1.0
+          },
+          "late": {
+            "pct": 0.0,
+            "gm": 1.0
+          }
+        },
+        "sat_main": 0.3743489583333333,
+        "sat_cont": 0.009437843605324072
+      },
+      "fixed_300k": {
+        "mean_d": 16.200520833333332,
+        "med_d": 16.0,
+        "nps": 441768.0362088066,
+        "nps_pct": 0.0,
+        "paired_delta": 0.0,
+        "paired_ci95": 0.0,
+        "n_plies": 384
+      },
+      "tactical_d12": {
+        "solved": 168,
+        "total": 240,
+        "b": 0,
+        "c": 0,
+        "mcnemar_p": 1.0,
+        "nodes": 24696719,
+        "nodes_pct": 0.0
+      },
+      "fortress_d12": {
+        "solved": 8,
+        "total": 154,
+        "b": 0,
+        "c": 0,
+        "mcnemar_p": 1.0,
+        "nodes": 13527081,
+        "nodes_pct": 0.0
+      }
+    },
+    "s9c_color_bf": {
+      "desc": "S-9c: color-split butterfly_history (2x int16 lanes)",
+      "overrides": {
+        "44": 1
+      },
+      "warm_d13": {
+        "total_nodes": 90797086,
+        "total_pct": 15.542064413052417,
+        "gm_all": 1.121432905874064,
+        "gm_ply": 1.1438209234835202,
+        "ply_w": 465,
+        "ply_l": 612,
+        "elapsed_s": 19.80978350015357,
+        "nps": 4583446.659035729,
+        "buckets": {
+          "early": {
+            "pct": 7.804378539163566,
+            "gm": 1.0777701284257524
+          },
+          "mid": {
+            "pct": 14.509177388962453,
+            "gm": 1.1189512089502585
+          },
+          "late": {
+            "pct": 27.251079659610493,
+            "gm": 1.2872670685309204
+          }
+        },
+        "sat_main": 0.36892361111111116,
+        "sat_cont": 0.00843330665870949
+      },
+      "fixed_300k": {
+        "mean_d": 16.213541666666668,
+        "med_d": 16.0,
+        "nps": 441945.66621596745,
+        "nps_pct": 0.040208886248363315,
+        "paired_delta": 0.013020833333333334,
+        "paired_ci95": 0.149261916517709,
+        "n_plies": 384
+      },
+      "tactical_d12": {
+        "solved": 159,
+        "total": 240,
+        "b": 5,
+        "c": 14,
+        "mcnemar_p": 0.063568115234375,
+        "nodes": 24556629,
+        "nodes_pct": -0.5672413408436967
+      },
+      "fortress_d12": {
+        "solved": 11,
+        "total": 154,
+        "b": 4,
+        "c": 1,
+        "mcnemar_p": 0.375,
+        "nodes": 13810995,
+        "nodes_pct": 2.098856360806888
+      }
+    },
+    "s9c_s4_off0_x11": {
+      "desc": "S-9c + S-4: color-bf + evalDiff*11 (offset 0)",
+      "overrides": {
+        "44": 1,
+        "45": 1
+      },
+      "warm_d13": {
+        "total_nodes": 90173558,
+        "total_pct": 14.748605993700261,
+        "gm_all": 1.11165230325746,
+        "gm_ply": 1.125835317257111,
+        "ply_w": 491,
+        "ply_l": 603,
+        "elapsed_s": 21.091395399998873,
+        "nps": 4275371.841922076,
+        "buckets": {
+          "early": {
+            "pct": -0.40912940273700155,
+            "gm": 0.9865856680099606
+          },
+          "mid": {
+            "pct": 18.00885250606495,
+            "gm": 1.1611931760440652
+          },
+          "late": {
+            "pct": 30.98802441307261,
+            "gm": 1.3177521692338765
+          }
+        },
+        "sat_main": 0.43945312499999994,
+        "sat_cont": 0.008924272325303817
+      },
+      "fixed_300k": {
+        "mean_d": 16.15625,
+        "med_d": 16.0,
+        "nps": 435587.53339338687,
+        "nps_pct": -1.3990380264855706,
+        "paired_delta": -0.044270833333333336,
+        "paired_ci95": 0.1499003874856966,
+        "n_plies": 384
+      },
+      "tactical_d12": {
+        "solved": 168,
+        "total": 240,
+        "b": 19,
+        "c": 19,
+        "mcnemar_p": 1.0,
+        "nodes": 24364972,
+        "nodes_pct": -1.3432836969153676
+      },
+      "fortress_d12": {
+        "solved": 9,
+        "total": 154,
+        "b": 5,
+        "c": 4,
+        "mcnemar_p": 1.0,
+        "nodes": 14241818,
+        "nodes_pct": 5.283748947758943
+      }
+    },
+    "s9c_s4_off60_x11": {
+      "desc": "S-9c + S-4: color-bf + (evalDiff+60)*11 (SF19 offset)",
+      "overrides": {
+        "44": 1,
+        "45": 2
+      },
+      "warm_d13": {
+        "total_nodes": 92862197,
+        "total_pct": 18.169981218467328,
+        "gm_all": 1.1477231670089165,
+        "gm_ply": 1.1679791569447253,
+        "ply_w": 460,
+        "ply_l": 635,
+        "elapsed_s": 20.568979300092906,
+        "nps": 4514672.101380381,
+        "buckets": {
+          "early": {
+            "pct": 8.66802207615655,
+            "gm": 1.0532369502737728
+          },
+          "mid": {
+            "pct": 16.265985010792814,
+            "gm": 1.1327320931116736
+          },
+          "late": {
+            "pct": 33.354513267869336,
+            "gm": 1.3553187043608919
+          }
+        },
+        "sat_main": 0.4204644097222223,
+        "sat_cont": 0.008049011230468752
+      },
+      "fixed_300k": {
+        "mean_d": 15.979166666666666,
+        "med_d": 16.0,
+        "nps": 438588.4376719195,
+        "nps_pct": -0.7197439099881406,
+        "paired_delta": -0.22135416666666666,
+        "paired_ci95": 0.15402038675259938,
+        "n_plies": 384
+      },
+      "tactical_d12": {
+        "solved": 160,
+        "total": 240,
+        "b": 15,
+        "c": 23,
+        "mcnemar_p": 0.2558750795433298,
+        "nodes": 25549547,
+        "nodes_pct": 3.4532036421518177
+      },
+      "fortress_d12": {
+        "solved": 7,
+        "total": 154,
+        "b": 2,
+        "c": 3,
+        "mcnemar_p": 1.0,
+        "nodes": 14625150,
+        "nodes_pct": 8.117560617845047
+      }
+    },
+    "s6_early_exits": {
+      "desc": "S-6a: EVAL_ONLY on full-eval early exits",
+      "overrides": {
+        "46": 1
+      },
+      "warm_d13": {
+        "total_nodes": 87278370,
+        "total_pct": 11.06439085948443,
+        "gm_all": 1.0901605184673353,
+        "gm_ply": 1.0917219191681364,
+        "ply_w": 473,
+        "ply_l": 586,
+        "elapsed_s": 19.99708339991048,
+        "nps": 4364554.983072718,
+        "buckets": {
+          "early": {
+            "pct": 1.7014794663327326,
+            "gm": 1.0047776528056516
+          },
+          "mid": {
+            "pct": 9.279414736566412,
+            "gm": 1.0683208469287595
+          },
+          "late": {
+            "pct": 25.9111596347369,
+            "gm": 1.2765527226940485
+          }
+        },
+        "sat_main": 0.4286024305555555,
+        "sat_cont": 0.008000974301938659
+      },
+      "fixed_300k": {
+        "mean_d": 16.130208333333332,
+        "med_d": 16.0,
+        "nps": 446093.1165697815,
+        "nps_pct": 0.9790387729479337,
+        "paired_delta": -0.0703125,
+        "paired_ci95": 0.1387569477620725,
+        "n_plies": 384
+      },
+      "tactical_d12": {
+        "solved": 164,
+        "total": 240,
+        "b": 9,
+        "c": 13,
+        "mcnemar_p": 0.5234670639038086,
+        "nodes": 25667948,
+        "nodes_pct": 3.9326236007301216
+      },
+      "fortress_d12": {
+        "solved": 10,
+        "total": 154,
+        "b": 4,
+        "c": 2,
+        "mcnemar_p": 0.6875,
+        "nodes": 12851692,
+        "nodes_pct": -4.9928657927013225
+      }
+    },
+    "s6_full_entry": {
+      "desc": "S-6b: SF19 full eval upfront + EVAL_ONLY on !tt_has_entry",
+      "overrides": {
+        "46": 2
+      },
+      "warm_d13": {
+        "total_nodes": 83395801,
+        "total_pct": 6.123703253209042,
+        "gm_all": 1.0339425428124072,
+        "gm_ply": 1.0444261446455725,
+        "ply_w": 525,
+        "ply_l": 553,
+        "elapsed_s": 18.641101100016385,
+        "nps": 4473759.385379155,
+        "buckets": {
+          "early": {
+            "pct": -5.095643226494671,
+            "gm": 0.9412187384154631
+          },
+          "mid": {
+            "pct": 5.25255992568553,
+            "gm": 1.0043489005286628
+          },
+          "late": {
+            "pct": 22.307117629986006,
+            "gm": 1.228472591277706
+          }
+        },
+        "sat_main": 0.41232638888888884,
+        "sat_cont": 0.008533619068287038
+      },
+      "fixed_300k": {
+        "mean_d": 16.630208333333332,
+        "med_d": 16.0,
+        "nps": 449817.42229682166,
+        "nps_pct": 1.8220843130919533,
+        "paired_delta": 0.4296875,
+        "paired_ci95": 0.15918409555908972,
+        "n_plies": 384
+      },
+      "tactical_d12": {
+        "solved": 160,
+        "total": 240,
+        "b": 16,
+        "c": 24,
+        "mcnemar_p": 0.26818725105476915,
+        "nodes": 21593608,
+        "nodes_pct": -12.564871471388567
+      },
+      "fortress_d12": {
+        "solved": 9,
+        "total": 154,
+        "b": 3,
+        "c": 2,
+        "mcnemar_p": 1.0,
+        "nodes": 11791660,
+        "nodes_pct": -12.8292349251106
+      }
+    },
+    "e3_kd_only": {
+      "desc": "E-3a: SF11 blockers_for_king in kingDanger only",
+      "overrides": {
+        "47": 1
+      },
+      "warm_d13": {
+        "total_nodes": 90105899,
+        "total_pct": 14.66250785024087,
+        "gm_all": 1.1098527382683454,
+        "gm_ply": 1.122095635923825,
+        "ply_w": 409,
+        "ply_l": 560,
+        "elapsed_s": 21.024120300076902,
+        "nps": 4285834.44700278,
+        "buckets": {
+          "early": {
+            "pct": 9.199962452957196,
+            "gm": 1.0723387440489562
+          },
+          "mid": {
+            "pct": 12.459681492217857,
+            "gm": 1.1079890652288573
+          },
+          "late": {
+            "pct": 24.796788677643615,
+            "gm": 1.2644642626196303
+          }
+        },
+        "sat_main": 0.41503906249999983,
+        "sat_cont": 0.00865441781503183
+      },
+      "fixed_300k": {
+        "mean_d": 16.145833333333332,
+        "med_d": 16.0,
+        "nps": 447451.22833172354,
+        "nps_pct": 1.2864652163812729,
+        "paired_delta": -0.0546875,
+        "paired_ci95": 0.13635962352307704,
+        "n_plies": 384
+      },
+      "tactical_d12": {
+        "solved": 165,
+        "total": 240,
+        "b": 6,
+        "c": 9,
+        "mcnemar_p": 0.60723876953125,
+        "nodes": 25508511,
+        "nodes_pct": 3.2870439186679006
+      },
+      "fortress_d12": {
+        "solved": 10,
+        "total": 154,
+        "b": 3,
+        "c": 1,
+        "mcnemar_p": 0.625,
+        "nodes": 13716169,
+        "nodes_pct": 1.397847769226783
+      }
+    },
+    "e3_full": {
+      "desc": "E-3b: SF11 blockers_for_king in kingDanger + mobilityArea",
+      "overrides": {
+        "47": 2
+      },
+      "warm_d13": {
+        "total_nodes": 88079844,
+        "total_pct": 12.084290997396199,
+        "gm_all": 1.090272156823202,
+        "gm_ply": 1.141027583528125,
+        "ply_w": 418,
+        "ply_l": 567,
+        "elapsed_s": 19.694232900161296,
+        "nps": 4472367.339541243,
+        "buckets": {
+          "early": {
+            "pct": 5.740823159070714,
+            "gm": 1.043418678466675
+          },
+          "mid": {
+            "pct": 9.205697026993379,
+            "gm": 1.0918977283200013
+          },
+          "late": {
+            "pct": 24.259212065071193,
+            "gm": 1.2526767040262123
+          }
+        },
+        "sat_main": 0.4692925347222223,
+        "sat_cont": 0.008520196985315394
+      },
+      "fixed_300k": {
+        "mean_d": 16.111979166666668,
+        "med_d": 16.0,
+        "nps": 445925.46572048444,
+        "nps_pct": 0.9410888002120569,
+        "paired_delta": -0.08854166666666667,
+        "paired_ci95": 0.1396845409914275,
+        "n_plies": 384
+      },
+      "tactical_d12": {
+        "solved": 163,
+        "total": 240,
+        "b": 7,
+        "c": 12,
+        "mcnemar_p": 0.359283447265625,
+        "nodes": 25596170,
+        "nodes_pct": 3.641985803863258
+      },
+      "fortress_d12": {
+        "solved": 10,
+        "total": 154,
+        "b": 3,
+        "c": 1,
+        "mcnemar_p": 0.625,
+        "nodes": 13759411,
+        "nodes_pct": 1.7175176226120032
+      }
+    }
+  },
+  "e3_oracle": {
+    "n_total": 600,
+    "n_noncheck": 582,
+    "variants": {
+      "s12_base": {
+        "changed_count": 0,
+        "changed_pct": 0.0,
+        "mean_abs_delta_changed": 0.0,
+        "n_valid_sf": 571,
+        "mae_vs_sf": 147.84063047285463,
+        "base_mae_vs_sf": 147.84063047285463,
+        "rmse_vs_sf": 263.7128440142299,
+        "base_rmse_vs_sf": 263.7128440142299,
+        "bias_vs_sf": -105.44133099824869,
+        "n_valid_changed": 0
+      },
+      "e3_kd_only": {
+        "changed_count": 17,
+        "changed_pct": 2.9209621993127146,
+        "mean_abs_delta_changed": 6.882352941176471,
+        "n_valid_sf": 571,
+        "mae_vs_sf": 147.7600700525394,
+        "base_mae_vs_sf": 147.84063047285463,
+        "rmse_vs_sf": 263.602779896527,
+        "base_rmse_vs_sf": 263.7128440142299,
+        "bias_vs_sf": -105.35026269702277,
+        "n_valid_changed": 14,
+        "changed_mae": 235.64285714285714,
+        "changed_base_mae": 238.92857142857142,
+        "changed_improved_count": 8,
+        "changed_worsened_count": 6
+      },
+      "e3_full": {
+        "changed_count": 17,
+        "changed_pct": 2.9209621993127146,
+        "mean_abs_delta_changed": 8.411764705882353,
+        "n_valid_sf": 571,
+        "mae_vs_sf": 147.75481611208406,
+        "base_mae_vs_sf": 147.84063047285463,
+        "rmse_vs_sf": 263.6017600774641,
+        "base_rmse_vs_sf": 263.7128440142299,
+        "bias_vs_sf": -105.34500875656742,
+        "n_valid_changed": 14,
+        "changed_mae": 235.42857142857142,
+        "changed_base_mae": 238.92857142857142,
+        "changed_improved_count": 8,
+        "changed_worsened_count": 6
+      }
+    }
+  }
+}

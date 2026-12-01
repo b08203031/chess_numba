@@ -1035,4 +1035,40 @@
 * **長暖序列（`48×24 @ D13`, TT 保留）**：`Old (S-9b) 79,184,656 (16.8s) → New (S-12)`, **`Total = -0.76%`（`gm=0.9922`，Early `+1.83%`、Mid `+3.72%`、Late `-8.86% gm=0.881`）**。
 * **完整 EPD 解題（@ D12）**：**Tactical `240 EPDs` 由 `164/240 (25,110,182 n) → 168/240 (24,696,719 n, -1.65%)`**（**`+4` 題且更省節點**）；Fortress `154 EPDs` `9/154 → 8/154`（`+3.24%`）。
 * **600 盤面 5 模組 HCE 診斷（[`report_classical_s12_20261201_183145.md`](../../tournament_analysis/diagnostics/report_classical_s12_20261201_183145.md)）**：`endgame_passed_pawns (n=200)` `Dev-Base` `material` **`+2.30 cp`**、`total` **`+2.73 cp`**；`general_balanced (n=200)` `total` **`+0.73 cp`**（對 SF Oracle 偏差僅 `+0.64 cp`）；388 題 `bm` D6 遺忘解法從 `101 → 95`（解出 **`152 → 156`**）。
-* **下一步（待 Colab SPRT）**：[`classical_old/`](../classical_old/) 已固定為 **`S-9b`**，可推上 GitHub 啟動 **`S-12 vs S-9b`** 實戰驗證；之後再推進 `S-9c`（分色 `butterfly_history` + `S-4`）或評估面 `E-1` / `E-2`。
+
+#### 4. Colab 實戰對戰與基準同步決議（✅ 於 1,714 局 / 857 對觸線 `H1 Accepted` 並同步基準）
+* **實驗紀錄（[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)，`S-12` vs `S-9b` `classical_old` 基準）**：`NODES = 300000`。
+* **對戰結算（1,714 局 / 857 對）**：**`New 875.0 - 839.0 Old`（`324W 1102D 288L`，得分率 `51.05%`，和棋率 `64.29%`，淨勝 `+36` 局）**，**`Pentanomial [0, 0.5, 1, 1.5, 2] = [22, 176, 431, 200, 28]`**（`WW:28 | WD:119 | WL:48 | DW:81 | DD:363 | DL:112 | LW:20 | LD:64 | LL:22`），**`Elo (Penta) = +7.30 ± 9.53`**（95% CI `[-2.23, +16.83]`，`nElo = +12.60 ± 16.45`）。
+* **SPRT 與搜尋遙測**：Runner **`SPRT LLR = +3.09` 觸發 `H1 Accepted`**；多模型 Penta 常態：`[-5, 0] = +2.08`、`[-3, +3] = +1.85`、`[-3, +1] = +1.41`、`[-2, +2] = +1.24`、`[0, +5] = +1.02`、`[0, +10] = +0.97`。搜尋 `mean_d = 17.45 vs 17.44 (+0.01, p=0.44)`、`NPS = 267,839 vs 267,296 (+0.2%, p=0.31)`、`d=13..24` 同深度節點比 `0.998–1.006`。
+* **處置決議**：經使用者授權正式接納 `Wave 3-9 (S-12)` 作為衛冕基準，並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/)（`--diff` 顯示兩目錄邏輯完全一致）。
+
+---
+
+### Wave 3-10：`S-6a` 搜尋節點前置完整靜態評估（中立 Stockfish D8 固定重播 5 路拆解驗證）
+
+#### 1. 診斷方法升級（消除 Generator-PV TT 偏誤）與 5 路 `S-6` 拆解結果
+1. 先前在 `next_wave_eval_20261201_223003.md`（[`diagnostics/long_warm_bench.py`](../../diagnostics/long_warm_bench.py)）發現：若使用基準引擎自身選步作為固定重播軌跡，基準引擎在保留 TT 的 `48×24 @ D13` 序列上會因每步踏入自己剛搜完的 PV 子樹而取得約 `10–15%` 預熱紅利。故為 `long_warm_bench.py` 新增 **`generate_neutral_replay_moves`**（使用 Stockfish D8 固定走法並快取於 `data/neutral_replay_sf8.json`）與 **`_solve_epd_budget(..., nodes_limit=300000)`**（固定節點 EPD 檢查）。
+2. 於中立 Stockfish D8 重播（`48×24`, `1,092` plies）＋固定深度 `D12`＋固定節點 `300k` 下，單編譯 5 路拆解結果（[`s6_decomp_20261201_231837.md`](../../tournament_analysis/diagnostics/s6_decomp_20261201_231837.md)）：
+
+| 設定 | 48×24 @D13 (`gm_ply`, `W/L`) | 16×24 @300k (`Δd`, `NPS Δ`) | Tac `@D12` | Tac `@300k` (`p`, `mean_d`) | Fort `@300k` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `s12_base` (`lazy=True`) | `100,356,741` (`1.0000`) | `15.917` (`460,208`) | `168/240` | `180/240` (`15.18d`) | `6/154` |
+| **`s6_nolazy_only`（前置全評估、不寫 `EVAL_ONLY`）** | **`-11.09%` (`0.8875`, `628/450`)** | **`16.292` (`+0.375 ± 0.138`, `+3.3%`)** | `159/240` (`-13.16%`) | `170/240` (`p=0.154`, `15.65d`) | **`10/154` (`+7/-3`)** |
+| `s6_early_exits` | `-2.24%` (`0.9791`, `540/508`) | `15.958` (`+0.042 ± 0.131`, `-1.4%`) | `164/240` | `179/240` (`p=1.000`, `15.11d`) | `7/154` |
+| `s6_full_entry_cons` | `-10.69%` (`0.8882`, `630/448`) | `16.365` (`+0.448 ± 0.136`, `-0.3%`) | `160/240` | `168/240` (`p=0.088`, `15.66d`) | `7/154` |
+| `s6_full_entry_sfrep` | `-10.68%` (`0.8890`, `629/449`) | `16.323` (`+0.406 ± 0.132`, `-0.0%`) | `160/240` | `168/240` (`p=0.088`, `15.66d`) | `7/154` |
+
+* **關鍵決策**：`s6_nolazy_only`（本波 `Wave 3-10`）拿下最大的中立 D13 節點降幅（`-11.09%`）、`+0.375 ply` 與最高的暖 NPS（`+3.3%`）與要塞表現（`6→10/154`），且未引入 `EVAL_ONLY` 額外寫入對 NPS 與冷戰術（`170` vs `168`）造成的負面開銷。
+
+#### 2. 核心實作與變更檔案
+1. [`search.py`](search.py#L1664-L1674)：在 `_search` Step 5 `!tt_hit` 非將軍分支由強制 `lazy=True` 改為直接呼叫 `_evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, False, search_context)` 並快取 `(cached_pinned_white, cached_pinned_black)` 與設置 `static_eval_is_full = True`（仍保留 [`evaluation.py`](evaluation.py#L1732-L1749) 內部 `abs(v) > LAZY_EVAL_THRESHOLD + npm // 64` 動態早退）。
+2. [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py#L1011-L1063)：新增 **`TestWave3S6aUpfrontFullEval`**（3 項：原始碼契約、depth=2 淺層非將軍搜尋即填入完整 `TT.static_eval`、1T/2T Lazy SMP 冒煙測試）；並將 [`tests/test_lazy_smp.py`](../../tests/test_lazy_smp.py#L622-L640) `test_root_partial_iteration_preservation_live` 由 Kiwipete `D10 / 8192`（在 `S-6a` 下僅需 `7,627` 總節點即完成 D10）調整為 `D11 / 10240`。
+3. [`diagnostics/long_warm_bench.py`](../../diagnostics/long_warm_bench.py)：加入 Stockfish 中立固定重播（`--replay-source stockfish`）與固定節點 EPD 評測（`--puzzle-nodes`）。
+
+#### 3. 驗證與 Pre-Match 診斷數據（相對已同步 `S-12` `classical_old/` 基準）
+* **單元測試**：21 個引擎與契約測試套件聯合批次 **`Ran 224 tests in 26.852s OK`**。
+* **JIT Cache / 過載驗證**：`warm_import = 5.98s`、`warmup = 0.18s`；`_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit`、`_is_qs_stalemate_jit`、`_has_upcoming_repetition_jit` 與 `_age_history_tables_jit` 皆為 **`1` 過載**（`eval_s6_decomp.py` 編譯態已驗 `0` `.numba.unresolved$`）；`sync_classical_old.py --diff-code` 僅含 [`search.py`](search.py#L1664-L1674) 預期差異。
+* **中立 Stockfish D8 重播（`48×24 @ D13`, TT 保留）**：`Old (S-12) 100,356,741 (20.9s) → New (S-6a) (18.6s)`，**`Total = -11.09%`（`gm=0.8869`, `gm_ply=0.8875`, `W/L=628/450`, Early `-11.09%`, Mid `-9.07%`, Late `-13.12%`）**；`16×24 @ 300k` `Old mean_d=15.92 (NPS 475,717) → New 16.29 (471,771 -0.8%)`，配對 **`Δd = +0.375 ± 0.138 ply`**。
+* **完整 EPD 解題**：**`D12`**：Tactical `168/240 (24,696,719 n) → 159/240 (21,447,245 n, -13.16%)`、Fortress `8/154 → 9/154 (-12.61%)`；**`300k nodes`**：Tactical `180/240 (15.18d, NPS 426,769) → 170/240 (15.65d Δd=+0.47, NPS 428,299 +0.4%)`、Fortress **`6/154 (16.72d) → 10/154 (17.08d Δd=+0.36, NPS +0.8%)`**。
+* **600 盤面 5 模組 HCE 診斷（[`report_classical_s6a_20261201_234724.md`](../../tournament_analysis/diagnostics/report_classical_s6a_20261201_234724.md)）**：`tactical_sacrifices` `Dev-Base` `material +2.30 cp`、`total +1.74 cp`；`endgame_passed_pawns` `total -4.13 cp`（`Oracle Bias +2.06 cp`）；`general_balanced` `total -0.28 cp`（對 SF Oracle 偏差僅 **`+0.38 cp`**）；388 題 `bm` D6 遺忘解法 `95 → 98`（解出 `156 → 154`）。
+* **下一步（Colab 對戰）**：[`classical_old/`](../classical_old/) 已同步為 **`Wave 3-9 (S-12)`**，[`classical/`](.) 已就緒為 **`Wave 3-10 (S-6a)`**，可直接推上 GitHub 進行 **`S-6a vs S-12`** 實戰 SPRT 對戰。
