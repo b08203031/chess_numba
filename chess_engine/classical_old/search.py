@@ -1665,7 +1665,13 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             raw_static_eval = np.int32(tt_static_eval_raw)
             static_eval_is_full = True
         else:
-            raw_static_eval, _, _ = _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, True, search_context)
+            # Wave 3-10 (S-6a): evaluate full HCE upfront (retaining evaluation.py's internal
+            # LAZY_EVAL_THRESHOLD early exit) so static_eval_stack, improving, hindsight,
+            # TT.static_eval, and pinned caches are consistent on every non-check node.
+            raw_static_eval, cached_pinned_white, cached_pinned_black = _evaluate_position_jit(
+                piece_bbs, occupancy_bbs, game_state, False, search_context
+            )
+            static_eval_is_full = True
 
         static_score = apply_correction_history_score(game_state, search_context, raw_static_eval, ply)
         tt_refined_eval = static_score
