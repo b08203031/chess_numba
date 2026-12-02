@@ -1076,3 +1076,29 @@
 * **實驗紀錄（[`tournament_colab_runner_se_multicut copy 6.ipynb`](../../tournament_colab_runner_se_multicut%20copy%206.ipynb)，`S-6a` (`96026d9`) vs `S-12` `classical_old` 基準）**：`NODES = 300000`、8 Workers、64 MB TT、`--sprt-elo0 0 --sprt-elo1 5`。
 * **對戰結算（844 局 / 422 對換先）**：**`New 460.0 - 384.0 Old`（`195W 530D 119L`，得分率 `54.5%`，淨勝 `+76` 局）**，**`Elo = +31.4 ± 14.3`**，**`SPRT[0, +5] LLR = +2.95`（邊界 `[-2.94, +2.94]`）觸發 `H1 Accepted (Engine improved)`**。
 * **處置決議**：實戰強勢驗證了中立重播（`-11.09%`）與固定節點暖深度（`+0.375 ply`）所預告之棋力躍升；經使用者授權正式接納 `Wave 3-10 (S-6a)` 並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/)（`--diff` 顯示兩目錄邏輯完全一致）作為下一波評估基準（待選 `E-1` / `E-2` / `E-3` / `S-11`）。
+
+---
+
+### Wave 3-11：`E-2` 統一評估層線性 50 步衰減並移除搜尋端 `fifty_move_scale`
+
+#### 1. 動機與設計
+1. 解決 [`SEARCH_EVAL_INTERFACE.md`](SEARCH_EVAL_INTERFACE.md#L267-L272) P7 之 fifty-move 雙通道問題：原先搜尋端於 `halfmove_clock >= 80`（`FIFTY_MOVE_SCALE_THRESHOLD`）啟用 `fifty_move_scale`（`search.py` 同時縮放 `tt_score`、ProbCut `tt_score_s12` 與回傳 `max_eval`），產生 `hmc=79→80` 斷崖與評估層疊加失真。
+2. 參考 Stockfish 19 [`evaluate.cpp:63`](../../stockfish_repo/src/evaluate.cpp#L63)（`v -= v * rule50 / 199`），於評估層以單一平滑線性衰減統一處理；明確排除 [`E-1`](CLASSICAL_ENGINE_AUDIT_20261122.md#L203)（風格性自戰效應不確定）、[`S-11`](CLASSICAL_ENGINE_AUDIT_20261122.md#L196)（TT 重構幅寬大）與 [`E-4`](CLASSICAL_ENGINE_AUDIT_20261122.md#L206)（窄殘局邊際增益較小），優先驗證風險低且直接修補介面契約之 `E-2`。
+3. 對正負分數使用 `_trunc_div` 維持色彩對稱性，僅作用於一般評估、lazy／動態早退及多兵 K+P 路徑（位於 `VALUE_KNOWN_WIN` 鉗制之前），不衰減特殊殘局直出（`evaluate_special_endgame_with_material`）與 `SCALE_FACTOR_DRAW` 零分回傳，並保留 [`endgame.py`](endgame.py#L1252-L1255) SF11 `sf - (rule50 - 12) // 4`、[`zobrist.py`](zobrist.py) `RULE50_KEYS`、`TT_CUTOFF_HALFMOVE_MAX = 96` 與 `>= 100` 和棋規則。
+
+#### 2. 核心實作與變更檔案
+1. [`constants.py`](constants.py#L718)：新增 `EVAL_RULE50_DAMPING_DIV = 199`（保留既有 `FIFTY_MOVE_SCALE_THRESHOLD` / `FIFTY_MOVE_MAX_SCALE` 供凍結 [`classical_old/`](../classical_old/) 相容）。
+2. [`evaluation.py`](evaluation.py#L1573-L1580)：新增 `@numba.njit(..., inline='always')` `_apply_rule50_damping(value, game_state)`，並接入多兵 K+P（L1649）、`lazy` 檢查點（L1718）、動態門檻早退（L1757）及完整評估總結出口（L1847）。
+3. [`search.py`](search.py)：移除 `FIFTY_MOVE_SCALE_THRESHOLD`、`FIFTY_MOVE_MAX_SCALE` 匯入與 `fifty_move_scale` 計算、`TT cutoff`、`ProbCut shortcut` 與出口 `max_eval` 縮放共 4 處 M3 區塊（`_search` 遞迴簽名維持不變）。
+4. Sidecars 同步：執行 `python -m tuner.sync_constants_snapshot` 更新 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)，並執行 `python -m tuner.codegen.generate_tunable_eval` 重建 [`tuner/tunable_eval.py`](../../tuner/tunable_eval.py)。
+5. [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)：新增 **`TestWave3E2Rule50Damping`**（3 項：正負雙色 `hmc=0` vs `hmc=10` 精確線性衰減驗證、KQK 特殊殘局免衰減、以及 `search.py` M3 雙通道移除源碼契約）。
+
+#### 3. 驗證與 Pre-Match 診斷數據（相對已同步 `S-6a` `classical_old/` 基準）
+* **單元測試**：21 個引擎／評估／Tuner／契約套件聯合批次 **`Ran 260 tests in 357.309s OK`**（無失敗／無跳過；依規範排除 GUI Tkinter `tests/test_vision_and_assistant.py` 與清快取掃描 `tests/test_search_param_sweep.py`）。
+* **JIT Cache / 過載驗證**：`warm_import_s = 6.660s`、`warmup_s = 0.382s`；`_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit` 皆為 **`1` 過載**（`hits=1, misses=0`）與 **`0` `.numba.unresolved$`**（LLVM IR 與 `.nbc` 皆潔淨）；`sync_classical_old.py --diff` 僅顯示 [`constants.py`](constants.py)、[`evaluation.py`](evaluation.py)、[`search.py`](search.py) 預期差異。
+* **中立 Stockfish D8 重播（`48×24 @ D13`, TT 保留，[`diagnostics/long_warm_bench.py`](../../diagnostics/long_warm_bench.py)）**：`Old (S-6a) 89,224,051 (20.1s) → New (E-2) prod (19.7s)`：**`Total = +1.26%`（`gm=1.0222`, `gm_ply=1.0289`, `W/L=536/542`；Early `-0.57%`, Mid `-0.32%`, Late `+4.92%`）**；`16×24 @ 300k` `Old mean_d=16.29 (NPS 471,413) → New 16.26 (NPS 460,330 -2.4%)`，配對 **`Δd = -0.031 ± 0.132 ply`**。
+* **完整 EPD 解題**：**`D12`**：Tactical `159/240 (21,447,245 n) → 158/240 (21,192,389 n, -1.19%)`、Fortress `9/154 (11,821,048 n) → 8/154 (11,518,537 n, -2.56%)`；**`300k nodes`**：Tactical `170/240 (mean_d=15.65, NPS 421,223) → 166/240 (mean_d=15.62, Δd=-0.02, NPS 438,824 +4.2%)`、Fortress `10/154 (mean_d=17.08, NPS 446,419) → 8/154 (mean_d=17.07, NPS 450,785 +1.0%)`（`variant_ab` 未改動歷史衰減或 `tune` 參數故依規略過；另 `E-2` 主要作用於長局高半步鐘殘局，低半步開局重播訊號有限，仍以實戰對戰為最終仲裁）。
+* **600 盤面 5 模組 HCE 診斷（[`report_classical_e2_20261202_192214.md`](../../tournament_analysis/diagnostics/report_classical_e2_20261202_192214.md)）**：`general_balanced` `Dev-Base total +0.06 cp`（對 SF Oracle 偏差 `+0.46 cp`）、`tactical_sacrifices` `Dev-Base total -1.41 cp`、`endgame_passed_pawns` `Dev-Base total +3.34 cp`（`king_safety_opp +3.18 cp`）；388 題 `bm` D6 遺忘解法 `98 → 102`（解出 `154 → 150`，`never=136` 不變）。
+
+#### 4. Colab 實戰對戰與基準同步決議（⏳ 待對戰）
+* 已推送挑戰者分支狀態至 `origin/main`，待 Colab 執行 `classical (E-2)` vs `classical_old (S-6a)` SPRT 對戰驗證後決定是否接納同步。

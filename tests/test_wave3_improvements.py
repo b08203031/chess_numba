@@ -1061,5 +1061,46 @@ class TestWave3S6aUpfrontFullEval(unittest.TestCase):
         self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
 
 
+class TestWave3E2Rule50Damping(unittest.TestCase):
+    def test_linear_damping_exact(self):
+        from chess_engine.classical.constants import EVAL_RULE50_DAMPING_DIV
+        from chess_engine.classical.evaluation import _evaluate_position_jit
+
+        cases = [
+            ("r1bqk2r/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 5", 1),
+            ("r1bqk2r/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 0 5", -1),
+            ("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/8/PPPP1PPP/RNBQ1RK1 w kq - 0 5", -1),
+            ("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/8/PPPP1PPP/RNBQ1RK1 b kq - 0 5", 1),
+        ]
+        for fen, expected_sign in cases:
+            pb0, ob0, gs0 = parse_fen(fen)
+            gs0[3] = 0
+            v0 = int(_evaluate_position_jit(pb0, ob0, gs0, False, None)[0])
+            self.assertNotEqual(v0, 0)
+            self.assertEqual(1 if v0 > 0 else -1, expected_sign)
+
+            pb10, ob10, gs10 = parse_fen(fen)
+            gs10[3] = 10  # <= 12 so SF11 sf decay is inactive
+            v10 = int(_evaluate_position_jit(pb10, ob10, gs10, False, None)[0])
+            trunc = (v0 * 10) // EVAL_RULE50_DAMPING_DIV if v0 >= 0 else -((-v0 * 10) // EVAL_RULE50_DAMPING_DIV)
+            self.assertEqual(v10, v0 - trunc, f"Mismatch for {fen}: v0={v0}, v10={v10}")
+
+    def test_specialized_endgame_not_damped(self):
+        from chess_engine.classical.evaluation import _evaluate_position_jit
+
+        pb0, ob0, gs0 = parse_fen("4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1")
+        pb40, ob40, gs40 = parse_fen("4k3/8/8/8/8/8/4Q3/4K3 w - - 40 21")
+        v0 = int(_evaluate_position_jit(pb0, ob0, gs0, False, None)[0])
+        v40 = int(_evaluate_position_jit(pb40, ob40, gs40, False, None)[0])
+        self.assertNotEqual(v0, 0)
+        self.assertEqual(v0, v40)
+
+    def test_search_fifty_move_channel_removed(self):
+        src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
+        self.assertNotIn("fifty_move_scale", src)
+        self.assertNotIn("FIFTY_MOVE_SCALE_THRESHOLD", src)
+        self.assertNotIn("FIFTY_MOVE_MAX_SCALE", src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -719,6 +719,7 @@ PAWN_HISTORY_MASK = 8191
 FIFTY_MOVE_RULE_LIMIT = 100
 FIFTY_MOVE_SCALE_THRESHOLD = 80
 FIFTY_MOVE_MAX_SCALE = 256
+EVAL_RULE50_DAMPING_DIV = 199  # Wave 3-11 (E-2): SF19 evaluate.cpp:63 linear shuffle damping
 
 # Quiet ordering weights (MovePicker) - Decoupled from history pruning
 ORDERING_WEIGHT_MAIN = 3
