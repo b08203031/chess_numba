@@ -158,7 +158,7 @@
 
 | 項目 | 位置概念 | 優先 |
 | :--- | :--- | :--- |
-| fifty-move：eval scale + TT 縮放雙通道 | 長戰「想和」 | 已由 `E-2` 處置（P7，待對戰） |
+| fifty-move：eval scale + TT 縮放雙通道 | 長戰「想和」 | ✅ 已由 `E-2` 處置並同步 |
 | 低子力 guard 微調 | RFP/razor 邊界 | 可選（P5） |
 | Contempt / Lazy 門檻 | 風格 / 效能 | 低（P8–P9） |
 
@@ -269,7 +269,7 @@ if RFP 觸發 and not is_win(static_score) and not is_loss(beta):
 Eval scale 與 TT 分數縮放可能疊加。  
 **長期：** 主通道放 eval + 搜尋和棋檢測；弱化 TT 二次 scale。  
 **短期：** 僅當長戰「過度作和」再動。  
-**狀態（Wave 3-11 `E-2` 待對戰）：** 已於 [`evaluation.py`](evaluation.py#L1573-L1580) 引入對齊 SF19 `evaluate.cpp:63` 之平滑線性衰減（`v -= v * rule50 // 199`），並移除 [`search.py`](search.py) M3 `fifty_move_scale`（`hmc >= 80`）雙通道縮放；待 Colab `E-2` vs `S-6a` 對戰定稿。
+**狀態（Wave 3-11 `E-2` ✅ 已接納並同步）：** 已於 [`evaluation.py`](evaluation.py#L1573-L1580) 引入對齊 SF19 `evaluate.cpp:63` 之平滑線性衰減（`v -= v * rule50 // 199`），並移除 [`search.py`](search.py) M3 `fifty_move_scale`（`hmc >= 80`）雙通道縮放；Colab 5,680 局實戰驗證無退步（`+1.10 ± 5.23 Elo`）並已同步至 `classical_old/`。
 
 ---
 
@@ -438,7 +438,7 @@ python tournament_analysis/parse_search_stats.py
 | 5 | P4 | Full eval / correction clamp | **C** | ✅ |
 | 6 | P5 | 低子力 guard 微調 | 可選 | — |
 | 7 | P6 | improving（維持） | — | — |
-| 8 | P7 | Fifty-move 雙通道 | 可選 | 🚧 `E-2` 待對戰 |
+| 8 | P7 | Fifty-move 雙通道 | 可選 | ✅ 已由 `E-2` 處置並同步 |
 | 9 | P8–P9 | Contempt / Lazy 門檻 | 低 | — |
 
 ---

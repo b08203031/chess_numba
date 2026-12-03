@@ -1570,6 +1570,16 @@ def _compute_initiative(mg, eg, piece_bbs, passed_count, white_king_sq, black_ki
     return u, v
 
 
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _apply_rule50_damping(value, game_state):
+    # Wave 3-11 (E-2): SF19 evaluate.cpp:63 `v -= v * rule50 / 199` (C truncation, colour-symmetric).
+    rule50 = np.int64(game_state[3])
+    v = np.int64(value)
+    if rule50 <= 0:
+        return np.int32(v)
+    return np.int32(v - _trunc_div(v * rule50, np.int64(EVAL_RULE50_DAMPING_DIV)))
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, search_context=None):
     """
@@ -1636,6 +1646,7 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
             score = _trunc_div(score * sf, SCALE_FACTOR_NORMAL)
         tempo = _ew_get(ew, use_ew, _EW_TEMPO, TEMPO_BONUS)
         final_score = np.int32(score + tempo) if side_to_move == 0 else np.int32(-score + tempo)
+        final_score = _apply_rule50_damping(final_score, game_state)
         return final_score, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
 
     # Precompute King Squares for evaluation components
@@ -1704,6 +1715,7 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
         else:
             final_score = _trunc_div(mg_score * phase + eg_score * (MAX_PHASE - phase), MAX_PHASE)
         val = np.int32(final_score) if side_to_move == 0 else np.int32(-final_score)
+        val = _apply_rule50_damping(val, game_state)
         if val >= VALUE_KNOWN_WIN:
             val = np.int32(VALUE_KNOWN_WIN - 1)
         elif val <= -VALUE_KNOWN_WIN:
@@ -1742,6 +1754,7 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
         else:
             final_score = _trunc_div(mg_score * phase + eg_score * (MAX_PHASE - phase), MAX_PHASE)
         val = np.int32(final_score) if side_to_move == 0 else np.int32(-final_score)
+        val = _apply_rule50_damping(val, game_state)
         if val >= VALUE_KNOWN_WIN:
             val = np.int32(VALUE_KNOWN_WIN - 1)
         elif val <= -VALUE_KNOWN_WIN:
@@ -1831,6 +1844,7 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
 
     # --- 11. Return side-relative score ---
     res_score = final_score + tempo if side_to_move == 0 else -final_score + tempo
+    res_score = _apply_rule50_damping(res_score, game_state)
     if res_score >= VALUE_KNOWN_WIN:
         res_score = VALUE_KNOWN_WIN - 1
     elif res_score <= -VALUE_KNOWN_WIN:

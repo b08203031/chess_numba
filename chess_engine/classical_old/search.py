@@ -55,7 +55,7 @@ from chess_engine.classical_old.constants import (
     CORRECTION_HISTORY_CNTCV_FALLBACK, CORRECTION_HISTORY_OUTER_SCALE,
     HISTORY_MAX_CONTINUATION, HISTORY_MAX_PAWN, PAWN_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
     GOOD_QUIET_THRESHOLD, CAPTURE_GOOD_SEE_DIV,
-    FIFTY_MOVE_RULE_LIMIT, FIFTY_MOVE_SCALE_THRESHOLD, FIFTY_MOVE_MAX_SCALE,
+    FIFTY_MOVE_RULE_LIMIT,
     HISTORY_QUIET_MALUS_SCALE_NUM, HISTORY_QUIET_MALUS_SCALE_DEN,
     HISTORY_QUIET_MALUS_DECAY_NUM, HISTORY_QUIET_MALUS_DECAY_DEN,
     HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN,
@@ -1454,14 +1454,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             if alpha >= beta:
                 search_context.pv_table[ply, ply] = NO_MOVE
                 return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
-    
-    # M3: 50-move rule scale-down — gradually reduce eval towards draw as halfmove_clock approaches limit
-    # This prevents the "cliff effect" where deep search sees halfmove_clock=limit at leaf nodes
-    fifty_move_scale = FIFTY_MOVE_MAX_SCALE  # Full scale (no reduction)
-    if halfmove_clock >= FIFTY_MOVE_SCALE_THRESHOLD and ply > 0:
-        # Linear scale-down
-        fifty_move_scale = max(0, (FIFTY_MOVE_RULE_LIMIT - halfmove_clock) * FIFTY_MOVE_MAX_SCALE // (FIFTY_MOVE_RULE_LIMIT - FIFTY_MOVE_SCALE_THRESHOLD))
-    
+
     # Initialize PV for this ply to avoid ghost moves from previous searches
     search_context.pv_table[ply, ply] = NO_MOVE
 
@@ -1512,10 +1505,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         #    f. (P1) halfmove < TT_CUTOFF_HALFMOVE_MAX to avoid GHI pollution near 50-move rule.
         if ply > 0 and not is_pv and not is_exclusion_search and halfmove_clock < TT_CUTOFF_HALFMOVE_MAX:
             tt_score = _value_from_tt(tt_score_raw, ply, halfmove_clock)
-
-            # Apply 50-move scale down immediately to TT scores to avoid overlooking impending draws
-            if fifty_move_scale < FIFTY_MOVE_MAX_SCALE and abs(tt_score) < MATE_IN_MAX_PLY:
-                tt_score = tt_score * fifty_move_scale // FIFTY_MOVE_MAX_SCALE
 
             # Align with SF18 depth logic: ttData.depth > depth - (ttData.value <= beta)
             required_depth = depth + (0 if tt_score <= beta else 1)
@@ -2018,9 +2007,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             if tt_flag == TT_FLAG_BETA or tt_flag == TT_FLAG_EXACT:
                 if tt_depth >= depth - probcut_r:
                     tt_score_s12 = _value_from_tt(tt_score_raw, ply, halfmove_clock)
-
-                    if fifty_move_scale < FIFTY_MOVE_MAX_SCALE and abs(tt_score_s12) < MATE_IN_MAX_PLY:
-                        tt_score_s12 = tt_score_s12 * fifty_move_scale // FIFTY_MOVE_MAX_SCALE
 
                     if (tt_score_s12 >= probcut_beta_s12
                             and not is_decisive(tt_score_s12) and not is_win(tt_score_s12)):
@@ -3327,10 +3313,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
     if max_eval == -INFINITY:
         max_eval = original_alpha
-
-    # M3: Apply 50-move scale-down to non-mate evaluations
-    if fifty_move_scale < FIFTY_MOVE_MAX_SCALE and abs(max_eval) < MATE_IN_MAX_PLY:
-        max_eval = max_eval * fifty_move_scale // FIFTY_MOVE_MAX_SCALE
 
     # A1: SF18 Fail-High Smoothing (主搜尋深度加權平滑)
     # 只有在 fail-high 且非 decisive (非將死分數) 時才進行平滑

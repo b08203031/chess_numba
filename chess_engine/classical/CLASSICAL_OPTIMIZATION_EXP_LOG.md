@@ -1100,5 +1100,7 @@
 * **完整 EPD 解題**：**`D12`**：Tactical `159/240 (21,447,245 n) → 158/240 (21,192,389 n, -1.19%)`、Fortress `9/154 (11,821,048 n) → 8/154 (11,518,537 n, -2.56%)`；**`300k nodes`**：Tactical `170/240 (mean_d=15.65, NPS 421,223) → 166/240 (mean_d=15.62, Δd=-0.02, NPS 438,824 +4.2%)`、Fortress `10/154 (mean_d=17.08, NPS 446,419) → 8/154 (mean_d=17.07, NPS 450,785 +1.0%)`（`variant_ab` 未改動歷史衰減或 `tune` 參數故依規略過；另 `E-2` 主要作用於長局高半步鐘殘局，低半步開局重播訊號有限，仍以實戰對戰為最終仲裁）。
 * **600 盤面 5 模組 HCE 診斷（[`report_classical_e2_20261202_192214.md`](../../tournament_analysis/diagnostics/report_classical_e2_20261202_192214.md)）**：`general_balanced` `Dev-Base total +0.06 cp`（對 SF Oracle 偏差 `+0.46 cp`）、`tactical_sacrifices` `Dev-Base total -1.41 cp`、`endgame_passed_pawns` `Dev-Base total +3.34 cp`（`king_safety_opp +3.18 cp`）；388 題 `bm` D6 遺忘解法 `98 → 102`（解出 `154 → 150`，`never=136` 不變）。
 
-#### 4. Colab 實戰對戰與基準同步決議（⏳ 待對戰）
-* 已推送挑戰者分支狀態至 `origin/main`，待 Colab 執行 `classical (E-2)` vs `classical_old (S-6a)` SPRT 對戰驗證後決定是否接納同步。
+#### 4. Colab 實戰對戰與基準同步決議（✅ 於 5,680 局 / 2,840 對以非退化性質正式接納並同步基準）
+* **實驗紀錄（[`tournament_colab_runner_se_multicut copy 6.ipynb`](../../tournament_colab_runner_se_multicut%20copy%206.ipynb)，`E-2` (`7dc1dce`) vs `S-6a` `classical_old` 基準）**：`NODES = 300000`、8 Workers、64 MB TT、`--sprt-elo0 0 --sprt-elo1 5`。
+* **對戰結算（5,680 局 / 2,840 對換先）**：**`New 2849.0 - 2831.0 Old`（`1041W 3616D 1023L`，得分率 `50.16%`，和棋率 `63.66%`，淨勝 `+18` 局）**，Runner 三項式 `Elo = +1.1 ± 5.4`、`SPRT[0,+5] LLR = -0.98`；精確五項式統計 **`Pentanomial [LL, LD, DD+WL, WD, WW] = [70, 646, 1405, 634, 85]`**、**`Penta Elo = +1.10 ± 5.23`**（`95% CI [-4.12, +6.33]`），五項式 LLR：`[-5, 0] = +2.53`、`[-3, +1] = +1.18`、`[-3, +3] = +0.93`、`[0, +5] = -0.98`、`[0, +10] = -5.48`。
+* **處置決議**：`E-2` 屬修補 P7 雙重扣減與 `hmc >= 80` 斷崖之簡化修正（且 5,680 局雙分均微幅為正 `+1.10 Elo`、明顯無退步）；經使用者授權正式接納並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/)（`--diff` 確認邏輯完全一致）作為 Wave 3-12 衛冕基準。
