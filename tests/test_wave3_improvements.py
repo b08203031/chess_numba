@@ -1102,5 +1102,81 @@ class TestWave3E2Rule50Damping(unittest.TestCase):
         self.assertNotIn("FIFTY_MOVE_MAX_SCALE", src)
 
 
+class TestWave3E1DynamicOptimism(unittest.TestCase):
+    def test_optimism_formula_symmetry_and_bounds(self):
+        from chess_engine.classical.constants import OPTIMISM_SCALE_K
+        from chess_engine.classical.search import _compute_dynamic_optimism
+
+        self.assertEqual(tuple(int(x) for x in _compute_dynamic_optimism(0, 0)), (0, 0))
+        self.assertEqual(tuple(int(x) for x in _compute_dynamic_optimism(0, 1)), (0, 0))
+        self.assertEqual(tuple(int(x) for x in _compute_dynamic_optimism(100, 0)), (20, 10))
+        self.assertEqual(tuple(int(x) for x in _compute_dynamic_optimism(-100, 0)), (-20, -10))
+        self.assertEqual(tuple(int(x) for x in _compute_dynamic_optimism(100, 1)), (-20, -10))
+        self.assertEqual(tuple(int(x) for x in _compute_dynamic_optimism(-100, 1)), (20, 10))
+
+        for avg in (0, 100, -100, 500, -500, 30000, -30000):
+            w_mg, w_eg = (int(x) for x in _compute_dynamic_optimism(avg, 0))
+            b_mg, b_eg = (int(x) for x in _compute_dynamic_optimism(-avg, 1))
+            self.assertEqual((w_mg, w_eg), (b_mg, b_eg))
+            self.assertLessEqual(abs(w_mg), OPTIMISM_SCALE_K)
+            self.assertLessEqual(abs(w_eg), OPTIMISM_SCALE_K // 2)
+
+    def test_eval_applies_optimism_and_skips_special_endgames(self):
+        from chess_engine.classical.evaluation import _evaluate_position_jit
+
+        _, ctx = _make_context(tt_mb=4)
+        fen_w = "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 0 9"
+        fen_b = "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R b KQ - 0 9"
+
+        pb_w, ob_w, gs_w = parse_fen(fen_w)
+        pb_b, ob_b, gs_b = parse_fen(fen_b)
+        v_none_w = int(_evaluate_position_jit(pb_w, ob_w, gs_w, False, None)[0])
+        v_none_b = int(_evaluate_position_jit(pb_b, ob_b, gs_b, False, None)[0])
+
+        ctx.optimism_mg = 0
+        ctx.optimism_eg = 0
+        self.assertEqual(int(_evaluate_position_jit(pb_w, ob_w, gs_w, False, ctx)[0]), v_none_w)
+        self.assertEqual(int(_evaluate_position_jit(pb_b, ob_b, gs_b, False, ctx)[0]), v_none_b)
+
+        ctx.optimism_mg = 40
+        ctx.optimism_eg = 20
+        v_opt_w = int(_evaluate_position_jit(pb_w, ob_w, gs_w, False, ctx)[0])
+        v_opt_b = int(_evaluate_position_jit(pb_b, ob_b, gs_b, False, ctx)[0])
+        self.assertGreater(v_opt_w, v_none_w)
+        self.assertLess(v_opt_b, v_none_b)
+        self.assertEqual(v_opt_w - v_none_w, v_none_b - v_opt_b)
+
+        pb_sp, ob_sp, gs_sp = parse_fen("4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1")
+        v_sp_opt = int(_evaluate_position_jit(pb_sp, ob_sp, gs_sp, False, ctx)[0])
+        ctx.optimism_mg = 0
+        ctx.optimism_eg = 0
+        v_sp_zero = int(_evaluate_position_jit(pb_sp, ob_sp, gs_sp, False, ctx)[0])
+        self.assertEqual(v_sp_opt, v_sp_zero)
+
+    def test_search_resets_optimism_and_smoke_1t_2t(self):
+        _, ctx = _make_context(tt_mb=4)
+        pb, ob, gs = parse_fen("r1bqk2r/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 5")
+        mv1, _sc1, ns1, _qs1, _th1, d1 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=1,
+        )
+        self.assertEqual(int(d1), 5)
+        self.assertGreater(int(ns1), 0)
+        self.assertIn(int(mv1), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+        self.assertEqual(int(ctx.optimism_mg), 0)
+        self.assertEqual(int(ctx.optimism_eg), 0)
+
+        make_move(pb, ob, gs, mv1)
+        mv2, _sc2, ns2, _qs2, _th2, d2 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=2,
+        )
+        self.assertEqual(int(d2), 5)
+        self.assertGreater(int(ns2), 0)
+        self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+        self.assertEqual(int(ctx.optimism_mg), 0)
+        self.assertEqual(int(ctx.optimism_eg), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

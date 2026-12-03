@@ -1104,3 +1104,30 @@
 * **實驗紀錄（[`tournament_colab_runner_se_multicut copy 6.ipynb`](../../tournament_colab_runner_se_multicut%20copy%206.ipynb)，`E-2` (`7dc1dce`) vs `S-6a` `classical_old` 基準）**：`NODES = 300000`、8 Workers、64 MB TT、`--sprt-elo0 0 --sprt-elo1 5`。
 * **對戰結算（5,680 局 / 2,840 對換先）**：**`New 2849.0 - 2831.0 Old`（`1041W 3616D 1023L`，得分率 `50.16%`，和棋率 `63.66%`，淨勝 `+18` 局）**，Runner 三項式 `Elo = +1.1 ± 5.4`、`SPRT[0,+5] LLR = -0.98`；精確五項式統計 **`Pentanomial [LL, LD, DD+WL, WD, WW] = [70, 646, 1405, 634, 85]`**、**`Penta Elo = +1.10 ± 5.23`**（`95% CI [-4.12, +6.33]`），五項式 LLR：`[-5, 0] = +2.53`、`[-3, +1] = +1.18`、`[-3, +3] = +0.93`、`[0, +5] = -0.98`、`[0, +10] = -5.48`。
 * **處置決議**：`E-2` 屬修補 P7 雙重扣減與 `hmc >= 80` 斷崖之簡化修正（且 5,680 局雙分均微幅為正 `+1.10 Elo`、明顯無退步）；經使用者授權正式接納並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/)（`--diff` 確認邏輯完全一致）作為 Wave 3-12 衛冕基準。
+
+---
+
+### Wave 3-12：`E-1` 動態 Optimism / Contempt（SF11/SF19 `SearchContext` + HCE 整合）
+
+#### 1. 動機、零重編消融與設計
+1. 現行基準對戰（如 `E-2` vs `S-6a`）和棋率達 `63.66%`；相比風格化靜態 Contempt，`E-1` 參考 SF11 [`search.cpp:441-444`](../../stockfish_11/src/search.cpp#L441-L444) 與 SF19 [`search.cpp:381-383`](../../stockfish_repo/src/search.cpp#L381-L383)，依根搜尋 `averageScore` 動態調整進攻／保和偏好，在有實質優劣局避開早期重複和棋、劣勢局維持複雜度，均勢開局保持近似零偏移。同時相比 `S-11`（`64 MB TT` 4M 格於 `300k` 節點壓力小）、`E-4`（僅純異色格象殘局）與 `E-3`（僅變動 2.9% 局面），`E-1` 覆蓋面最廣且與高和棋率痛點直連。
+2. 初版試跑（`K=48, C=75, min_depth=2`）暴露深度 2 `center_score` 在不穩定局預早放大，導致 [`tests/test_wave1b_fixes.py`](../../tests/test_wave1b_fixes.py#L92-L122) 單側 `non_pawn_correction_history_black` 負向樣本歸零（`10+ / 0-`）。為避免多次重編，利用暖快取在 Python 層對 `_compute_dynamic_optimism` 與 `OPTIMISM_MIN_DEPTH` 執行零重編消融（`min_depth=4` 對齊 SF11 `rootDepth >= 4` 後立即恢復負向更新）：
+   * 3-FEN `D10` 檢核：`K=48, md=2` `np_b=(10+/0-)` 失敗；`K=32/48, md=4` 皆恢復正常分佈。
+   * `8×24 @ D11` 中立重播 + `48 EPDs @ 150k` 零重編比較（`md=4, C=75`）：`K=0` `7,723,387`（`22/48`, `d=13.73`）、`K=16` `-2.22%`（`22/48`）、`K=24` `+5.76%`（`25/48`）、**`K=36` `-8.01% (gm=0.9091)`（`23/48`, `d=13.75`）**、`K=48` `-2.30%`（`19/48`）。故拍板 **`K=36, C=75, min_depth=4`**（且後續僅需重編 `classical/search.py` 單一模組，不再全庫重編）。
+
+#### 2. 核心實作與變更檔案
+1. [`constants.py`](constants.py#L720-L723)：新增 `OPTIMISM_SCALE_K = 36`、`OPTIMISM_OFFSET_C = 75`、`OPTIMISM_MIN_DEPTH = 4`。
+2. [`engine_types.py`](engine_types.py)：在 `SearchContext`（82 欄 StructRef）末端新增 `optimism_mg`、`optimism_eg`（`numba.int32`），重用既有 `_sc_get_i32` / `_sc_set_i32`（`idx 3/4`）與 `reset_search_context`，未新增任何公開建構位置參數或 `.nbc` accessor blob。
+3. [`evaluation.py`](evaluation.py)：在 `_evaluate_position_jit` 從 `search_context` 讀取 `optimism_mg` / `optimism_eg`（`search_context is None` 時為 `0`，Texel 零影響）；於主評估（Lazy 檢查點前）與多兵 K+P 縮放前注入，豁免特殊殘局（`hit_special`）與 `SCALE_FACTOR_DRAW` 零分回傳，並自動承接 `endgame.py` `sf` 與 `E-2` 線性 50 步衰減。
+4. [`search.py`](search.py)：新增 `_compute_dynamic_optimism(avg_score, side_to_move)`（於 `avg=0` 及正負雙色嚴格維持白方 POV 對稱性），在 `_prepare_search_context_jit`、`_lazy_smp_helper_loop_jit` 與 `iterative_deepening_search` 於深度 `>= OPTIMISM_MIN_DEPTH` 動態更新並在搜尋結束一律歸零（遞迴核心簽名零更動）。
+5. Sidecars 與測試：更新 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py) 與 [`tuner/tunable_eval.py`](../../tuner/tunable_eval.py)；於 [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py) 新增 **`TestWave3E1DynamicOptimism`**（3 項：飽和邊界與雙色對稱性、主評估注入與 KQK 特殊殘局豁免、1T/2T 搜後歸零冒煙測試）。
+
+#### 3. 驗證與 Pre-Match 診斷數據（相對已同步 `E-2` `classical_old/` 基準）
+* **單元測試**：21 個套件聯合批次 **`Ran 263 tests in 50.888s OK`**（僅單次重編 `classical/search.py`，其餘全程暖快取；無失敗／無跳過；依規範排除 `tests/test_vision_and_assistant.py` 與 `tests/test_search_param_sweep.py`）。
+* **JIT Cache / 過載驗證**：`warm_import_s = 6.901s`、`warmup_s = 0.347s`、`warnings = 0`；`_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit` 皆為 **`signatures=1, hits=1, misses=0, ir_unresolved=0`**、`nbc_unresolved_files=[]`；`numba.typeof(ctx) == search_context_type` 與 Python `optimism_mg`/`optimism_eg` 存取子驗證通過；`sync_classical_old.py --diff` 僅含 `constants.py` / `engine_types.py` / `evaluation.py` / `search.py` 預期差異。
+* **中立 Stockfish D8 重播（`48×24 @ D13`, TT 保留，[`diagnostics/long_warm_bench.py`](../../diagnostics/long_warm_bench.py)）**：`Old (E-2) 90,350,392 (19.1s) → New (E-1) prod (18.2s)`：**`Total = -1.62%`（`gm=0.9817`, `gm_ply=0.9850`, `W/L=557/524`；Early `+1.19%`, Mid `-2.24%`, Late `-3.93%`）**；`16×24 @ 300k` `Old mean_d=16.26 (NPS 455,054) → New 16.38 (NPS 475,097 +4.4%)`，配對 **`Δd = +0.117 ± 0.126 ply`**。
+* **完整 EPD 解題**：**`D12`**：Tactical `158/240 (21,192,389 n) → 163/240 (21,929,068 n, +3.48%)`、Fortress **`8/154 → 17/154`**（`+6.37%` 節點，解題倍增）；**`300k nodes`**：Tactical **`166/240 → 173/240`（`+7` 題**、`mean_d 15.62 → 15.56`, `NPS 417,167 → 442,375 +6.0%`）、Fortress **`8/154 → 13/154`（`+5` 題**、`mean_d 17.07 → 16.89`, `NPS -1.6%`）。（`variant_ab` 未改動歷史衰減或 `tune` 參數故依規略過；`E-1` 實效主要體現於實戰不等勢局拒和／挽和選擇，仍以實戰 SPRT 為最終仲裁。）
+* **600 盤面 5 模組 HCE 診斷（[`report_classical_e1_20261204_012338.md`](../../tournament_analysis/diagnostics/report_classical_e1_20261204_012338.md)）**：`tactical_sacrifices` `Dev-Base total -4.37 cp`、`endgame_passed_pawns` `Dev-Base total +2.43 cp`、`general_balanced` `Dev-Base total +3.16 cp`；388 題 `bm` D6 **遺忘解法自 `102 → 92`（解出 `150 → 163` `+13` 題**、`never=136 → 133`）。
+
+#### 4. Colab 實戰對戰與基準同步決議（⏳ 待對戰）
+* 已推送挑戰者分支狀態至 `origin/main`，建議 Colab 預先鎖定 **`--sprt-elo0 0 --sprt-elo1 5`** 執行 `classical (E-1)` vs `classical_old (E-2)` 實戰對戰後決定是否接納。

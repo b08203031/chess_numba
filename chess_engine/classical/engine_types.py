@@ -161,6 +161,9 @@ search_context_spec = [
     ('eval_weights', numba.int32[::1]),
     # Opt-in: production searches avoid diagnostic hot-path memory writes.
     ('diag_enabled', numba.boolean),
+    # Wave 3-12 (E-1): dynamic optimism in White POV (centipawns MG/EG).
+    ('optimism_mg', numba.int32),
+    ('optimism_eg', numba.int32),
 ]
 
 _SEARCH_CONTEXT_FIELD_NAMES = [name for name, _ in search_context_spec]
@@ -211,6 +214,7 @@ def _construct_search_context_proxy(
     move_is_capture_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
     last_iteration_pv, last_iteration_pv_len, pawn_table,
     diag_stats, tune, eval_weights, diag_enabled,
+    optimism_mg, optimism_eg,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
     return SearchContextProxy(
@@ -231,6 +235,7 @@ def _construct_search_context_proxy(
         move_is_capture_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
         last_iteration_pv, last_iteration_pv_len, pawn_table,
         diag_stats, tune, eval_weights, diag_enabled,
+        optimism_mg, optimism_eg,
     )
 
 
@@ -243,6 +248,7 @@ _SCALAR_FIELDS = {
     "enable_see_pruning", "enable_lmp", "enable_fp", "enable_probcut",
     "enable_multicut",
     "last_iteration_pv_len",
+    "optimism_mg", "optimism_eg",
 }
 
 
@@ -282,8 +288,12 @@ def _sc_get_i32(self, idx):
         return self.game_history_count
     elif idx == 1:
         return self.nmp_min_ply
-    else:
+    elif idx == 2:
         return self.last_iteration_pv_len
+    elif idx == 3:
+        return self.optimism_mg
+    else:
+        return self.optimism_eg
 
 
 @numba.njit(cache=True, nogil=True)
@@ -292,8 +302,12 @@ def _sc_set_i32(self, idx, value):
         self.game_history_count = value
     elif idx == 1:
         self.nmp_min_ply = value
-    else:
+    elif idx == 2:
         self.last_iteration_pv_len = value
+    elif idx == 3:
+        self.optimism_mg = value
+    else:
+        self.optimism_eg = value
 
 
 @numba.njit(cache=True, nogil=True)
@@ -524,7 +538,7 @@ _SCALAR_ACCESSOR_GROUPS = (
     (_sc_get_u64, _sc_set_u64, _coerce_u64, ("nodes_searched",)),
     (_sc_get_f64, _sc_set_f64, _coerce_f64, ("end_time",)),
     (_sc_get_u8, _sc_set_u8, _coerce_u8, ("tt_generation",)),
-    (_sc_get_i32, _sc_set_i32, _coerce_i32, ("game_history_count", "nmp_min_ply", "last_iteration_pv_len")),
+    (_sc_get_i32, _sc_set_i32, _coerce_i32, ("game_history_count", "nmp_min_ply", "last_iteration_pv_len", "optimism_mg", "optimism_eg")),
     (
         _sc_get_bool,
         _sc_set_bool,
@@ -745,6 +759,8 @@ def SearchContext(
 
     diag_stats = np.zeros(DIAG_SIZE, dtype=np.uint64)
     diag_enabled = bool(enable_diagnostics)
+    optimism_mg = np.int32(0)
+    optimism_eg = np.int32(0)
     tune = np.zeros(TUNE_SIZE, dtype=np.int32)
     # Bug #17: never silently degrade to a short/zero weight table. evaluation.py reads indices up
     # to 98 under boundscheck=False, so a 64-long (or all-zero) fallback means out-of-bounds reads
@@ -884,6 +900,8 @@ def SearchContext(
         tune,
         eval_weights,
         diag_enabled,
+        optimism_mg,
+        optimism_eg,
     )
     return ctx
 
@@ -979,6 +997,8 @@ def reset_search_context(ctx):
     ctx.game_history_count = np.int32(0)
     ctx.tt_generation = np.uint8(0)
     ctx.nmp_min_ply = np.int32(0)
+    ctx.optimism_mg = np.int32(0)
+    ctx.optimism_eg = np.int32(0)
     ctx.diag_stats.fill(0)
     ctx.cutoff_cnt.fill(0)
     ctx.move_count_stack.fill(0)

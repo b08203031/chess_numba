@@ -56,6 +56,7 @@ from chess_engine.classical.constants import (
     HISTORY_MAX_CONTINUATION, HISTORY_MAX_PAWN, PAWN_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
     GOOD_QUIET_THRESHOLD, CAPTURE_GOOD_SEE_DIV,
     FIFTY_MOVE_RULE_LIMIT,
+    OPTIMISM_SCALE_K, OPTIMISM_OFFSET_C, OPTIMISM_MIN_DEPTH,
     HISTORY_QUIET_MALUS_SCALE_NUM, HISTORY_QUIET_MALUS_SCALE_DEN,
     HISTORY_QUIET_MALUS_DECAY_NUM, HISTORY_QUIET_MALUS_DECAY_DEN,
     HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN,
@@ -4312,6 +4313,21 @@ def _age_history_tables_jit(search_context):
     search_context.low_ply_history.fill(LOW_PLY_HISTORY_AGE_RESET)
 
 
+@numba.njit(cache=True, inline='always')
+def _compute_dynamic_optimism(avg_score, side_to_move):
+    # Wave 3-12 (E-1): SF11/SF19 score-dependent dynamic optimism in White POV.
+    # Sign-invariant across side-to-move: (+avg, White) == (-avg, Black).
+    a = np.int64(avg_score)
+    abs_a = a if a >= 0 else -a
+    denom = abs_a + np.int64(OPTIMISM_OFFSET_C)
+    num = np.int64(OPTIMISM_SCALE_K) * a
+    dct = num // denom if num >= 0 else -((-num) // denom)
+    eg = dct // 2 if dct >= 0 else -((-dct) // 2)
+    if side_to_move == 0:
+        return np.int32(dct), np.int32(eg)
+    return np.int32(-dct), np.int32(-eg)
+
+
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _prepare_search_context_jit(search_context, game_history_arr, game_history_count, tt_generation):
     """Prepare a thread-local SearchContext for a new root search completely inside nogil JIT."""
@@ -4329,6 +4345,8 @@ def _prepare_search_context_jit(search_context, game_history_arr, game_history_c
     search_context.move_stack.fill(NO_MOVE)
     search_context.piece_stack.fill(-1)
     search_context.nmp_min_ply = np.int32(0)
+    search_context.optimism_mg = np.int32(0)
+    search_context.optimism_eg = np.int32(0)
     search_context.last_iteration_pv_len = np.int32(0)
     search_context.nodes_searched = np.uint64(0)
     search_context.nodes_searched_array[0] = np.uint64(0)
@@ -4415,6 +4433,9 @@ def _lazy_smp_helper_loop_jit(
     total_tt_hits = np.uint64(0)
     # SF19 aspiration window diversification across threads without skipping depths
     asp_base = ASPIRATION_WINDOW_BASE + (int(thread_idx) & 7)
+    root_side = np.int32(game_state[0])
+    search_context.optimism_mg = np.int32(0)
+    search_context.optimism_eg = np.int32(0)
 
     for current_depth in range(1, max_depth + 1):
         if search_context.stop_flag[0]:
@@ -4425,6 +4446,10 @@ def _lazy_smp_helper_loop_jit(
         delta = ASPIRATION_WINDOW_MIN
         if current_depth > 1 and last_completed_depth > 0:
             center_score = int(average_score) if has_average_score else int(last_score)
+            if current_depth >= OPTIMISM_MIN_DEPTH:
+                opt_mg, opt_eg = _compute_dynamic_optimism(np.int32(center_score), root_side)
+                search_context.optimism_mg = opt_mg
+                search_context.optimism_eg = opt_eg
             delta = max(
                 ASPIRATION_WINDOW_MIN,
                 asp_base + abs(center_score) // ASPIRATION_WINDOW_SCALE_DIV,
@@ -4605,6 +4630,9 @@ def _lazy_smp_helper_loop_jit(
         search_context.last_iteration_pv_len = np.int32(copy_len)
     else:
         search_context.last_iteration_pv_len = np.int32(0)
+
+    search_context.optimism_mg = np.int32(0)
+    search_context.optimism_eg = np.int32(0)
 
     return (
         np.uint16(cand_move),
@@ -5078,6 +5106,9 @@ def iterative_deepening_search(
     search_context.move_stack.fill(NO_MOVE)
     search_context.piece_stack.fill(-1)
     search_context.nmp_min_ply = np.int32(0)
+    root_side = np.int32(game_state[0])
+    search_context.optimism_mg = np.int32(0)
+    search_context.optimism_eg = np.int32(0)
 
     # --- Spawn Lazy SMP Helper Threads (when num_threads > 1) ---
     active_helpers = []
@@ -5156,6 +5187,10 @@ def iterative_deepening_search(
         if current_depth > 1:
             # S-10: SF19 effort-weighted averageScore center + tightened linear delta
             center_score = average_score if has_average_score else last_score
+            if current_depth >= OPTIMISM_MIN_DEPTH:
+                opt_mg, opt_eg = _compute_dynamic_optimism(np.int32(center_score), root_side)
+                search_context.optimism_mg = opt_mg
+                search_context.optimism_eg = opt_eg
             delta = max(
                 ASPIRATION_WINDOW_MIN,
                 ASPIRATION_WINDOW_BASE
@@ -5422,6 +5457,8 @@ def iterative_deepening_search(
         t.join()
     for hc in active_helpers:
         hc.nodes_searched_array[1] = np.uint64(0)
+    search_context.optimism_mg = np.int32(0)
+    search_context.optimism_eg = np.int32(0)
 
     for h_res in helper_results:
         if h_res is not None:
