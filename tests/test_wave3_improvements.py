@@ -1102,5 +1102,72 @@ class TestWave3E2Rule50Damping(unittest.TestCase):
         self.assertNotIn("FIFTY_MOVE_MAX_SCALE", src)
 
 
+class TestWave4C1SearchEntryAndHygiene(unittest.TestCase):
+    def test_c1_source_contracts(self):
+        src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
+        qs_start = src.index("def quiescence_search(")
+        qs_end = src.index("def get_next_move(", qs_start)
+        qs_src = src[qs_start:qs_end]
+        self.assertIn("_has_upcoming_repetition_jit(", qs_src)
+
+        search_start = src.index("def _search(")
+        search_end = src.index("def reset_search_diagnostics(", search_start)
+        search_src = src[search_start:search_end]
+        self.assertIn("if depth <= 0 and ply > 0:", search_src)
+        self.assertLess(
+            search_src.index("if depth <= 0 and ply > 0:"),
+            search_src.index("probe_tt_snapshot("),
+        )
+        self.assertEqual(search_src.count("compute_full_corrected_static_eval("), 0)
+        self.assertIn("tt_score_d = _value_from_tt(tt_score_raw, ply, halfmove_clock)", search_src)
+        self.assertIn("tt_score_pc = _value_from_tt(tt_score_raw, ply, halfmove_clock)", search_src)
+        self.assertIn("se_tt_score = _value_from_tt(tt_score_raw, ply, halfmove_clock)", search_src)
+        self.assertIn("tt_score = _value_from_tt(tt_score_raw, ply, halfmove_clock)", search_src)
+
+    def test_c1_depth0_fast_exit_no_double_node_and_qs_upcoming_rep(self):
+        tt, ctx = _make_context(tt_mb=2)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        _mv, _sc, s_nodes, q_nodes, _tth = _search(
+            pb, ob, gs, _i32(0), _i32(-500), _i32(500),
+            ctx, _i32(1), _u16(NO_MOVE), _b_false(), _b_false(),
+        )
+        self.assertEqual(int(s_nodes), 0)
+        self.assertGreaterEqual(int(q_nodes), 1)
+
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        ply = _play_moves(pb, ob, gs, ctx, [], ["e2e3", "e7e6", "g1f3", "g8f6", "f3g1"])
+        q_sc, q_n = quiescence_search(
+            pb, ob, gs, _i32(-50), _i32(-1), _i32(ply), ctx, _i32(0), _b_false(),
+        )
+        self.assertEqual(int(q_sc), 0)
+        self.assertEqual(int(q_n), 1)
+
+    def test_c1_search_smoke_1t_and_2t(self):
+        tt, ctx = _make_context(tt_mb=4)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        mv1, _s1, n1, _q1, _th1, d1 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=1,
+        )
+        self.assertEqual(int(d1), 5)
+        self.assertGreater(int(n1), 0)
+        self.assertIn(int(mv1), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+
+        make_move(pb, ob, gs, mv1)
+        mv2, _s2, n2, _q2, _th2, d2 = iterative_deepening_search(
+            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=2,
+        )
+        self.assertEqual(int(d2), 5)
+        self.assertGreater(int(n2), 0)
+        self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+
+
 if __name__ == "__main__":
     unittest.main()

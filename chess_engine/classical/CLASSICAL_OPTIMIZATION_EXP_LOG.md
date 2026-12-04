@@ -1243,5 +1243,34 @@
 
 * **結論**：僅 **`T-A1`** 在 `Tactical (+5)` 與 `Fortress (+1)` 同時增解並降低節點；`Route C-1`（`SharedHistories`）已接納並同步至 [`classical_old/`](../classical_old/)，緊接著依 §七順序推進 **Wave C-1**。
 
+---
+
+## Wave 4-4：`Wave C-1` `_search` 入口 `depth <= 0` 快退 ＋ QS Cuckoo 重複 ＋ 死分支清理 ＋ `_value_from_tt` 補齊（2026-12-04）
+
+> **對照基準**：Commit `4fa85ac`（已同步 Track 1 `SharedHistories` 與 Route A 之 [`classical_old/`](../classical_old/)）；`classical_old/` **尚未同步** Wave C-1，維持作為限時 SPRT 對照基準。
+
+### 1. 修改內容
+1. **前置 `depth <= 0` 快退（[`search.py`](search.py) `_search` 入口）**：
+   * 在 `_search` 入口（`nodes_searched += 1`、MDP、重複檢查、TT Probe 與 `_is_in_check_jit` 之前）加入 `if depth <= 0 and ply > 0:`，直接清空 `pv_table[ply, ply]` 並轉入 `quiescence_search`，回傳 `(eval_score, NO_MOVE, 0, q_nodes, 0)`；移除原本 `is_currently_in_check` 之後的重複 `if depth <= 0:` 分支，同時修復過去 `_search` 與 `quiescence_search` 對同一葉節點雙重計數（double counting）的問題。
+2. **QSearch Cuckoo 即將重複偵測（[`search.py`](search.py) `quiescence_search`）**：
+   * 對齊 SF19 `search.cpp:1662`，於 50 步／不足子力檢查之後、TT Probe 之前，加入 `ply > 0 and alpha < 0 and halfmove_clock_qs >= 3` 的 `_has_upcoming_repetition_jit` 和棋收斂檢查。
+3. **移除 5 處 `S-6a` 後不可達的 `static_eval_is_full` 死分支（[`search.py`](search.py)）**：
+   * 清除 PR-C、Razoring、RFP、NMP 與 Quiet FP 內部 5 段冗餘 `if not static_eval_is_full: compute_full_corrected_static_eval(...)` 區塊縮減 LLVM IR；保留 `def compute_full_corrected_static_eval`、TT Probe `static_eval_is_full = True` 及 Correction History 區段，維持既有單元測試契約完整。
+4. **補齊 4 處 `_value_from_tt(tt_score_raw, ply, halfmove_clock)`（[`search.py`](search.py)）**：
+   * 將 Dissonance、ProbCut TT Defense、Singular Extensions 與 LMR `tt_pv` 4 處手動 `MATE_IN_MAX_PLY` 距離換算統一替換為 `_value_from_tt`，確保高 50 步半步鐘情境下一致的不可達將死分降級。
+5. **單元測試（[`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)）**：新增 `TestWave4C1SearchEntryAndHygiene`（含源碼契約檢查、`depth=0, ply=1` 無雙重計數驗證、QS 即將重複截斷與 1T/2T 實搜煙霧測試）。
+
+### 2. 驗證與診斷數據
+* **單元測試（9 套件聯合批次）**：**`Ran 125 tests in 8.738s OK`**（含 `test_wave1a/1b/1c_fixes`、`test_wave3_improvements`、`test_lazy_smp`、`test_history`、`test_route_a_nps`、`test_sync_classical_old`、`test_sync_constants_snapshot`）。
+* **JIT 快取與潔淨度**：`warm_import_s = 8.458s`；`_search`、`quiescence_search` 與 `_lazy_smp_helper_loop_jit` 各 **`1` 過載**；`282` 個 `__pycache__/*.nbc` 檔掃描 **`0` `.numba.unresolved$`**。
+* **長序列預診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`，vs 已同步 `SharedHistories` `classical_old/`）**：
+  * **`48×24 @ D13`（中立 SF-D8 重播，保留 TT）**：`88,650,696 nodes (40.8s)` → **總耗時 `37.1s`（`-9.1%` 實測牆鐘時間 / Time-to-Depth 提速 `+10.0%`）**；回報節點 **`-17.63%`**（`gm=0.8361`, `gm_ply=0.8373`, `W/L=695/397`; `Early=-17.89%`, `Mid=-16.02%`, `Late=-18.94%`）。
+  * **`16×24 @ 300k n`（固定重播，`n = 384` plies）**：`Old mean_d = 16.29 (med 16, NPS 216,697)` → `New mean_d = 16.90 (med 17, NPS 184,368, -14.9%)`（**`paired Δd = +0.612 ± 0.134`**）。
+    * *節點計數差異說明*：Wave C-1 消除 `depth <= 0` 葉節點在 `_search` 與 `quiescence_search` 之間的雙重計數，使相同真實搜尋樹回報節點數減少約 18%，因此在名目 `300k` 固定節點下實質可多推進 `+0.612 ply`、且名目 `回報節點 / 耗時` 會看似 `-14.9%`，實測等深度牆鐘耗時其實快 **`9.1%`**（`40.8s → 37.1s`）。
+  * **完整 EPD 解題**：
+    * **`@ D12`**：Tactical `163/240 (21,662,883 n) → 160/240 (17,543,493 n, -19.02%)`；Fortress `10/154 (11,504,596 n) → 9/154 (9,500,013 n, -17.42%)`。跨全集 394 題逐題成對統計為 **`25L / 21G`（McNemar `p = 0.66`，統計持平雜訊）**。
+    * **`@ 300k n`**：Tactical `171/240 (15.57d) → 169/240 (16.19d, Δd=+0.62)`；Fortress `10/154 (17.08d) → 8/154 (17.70d, Δd=+0.62)`。
+* **Colab 驗證注意事項（必讀）**：因 Wave C-1 改變了 `depth <= 0` 葉節點計數口徑（修復 `classical_old/` 雙重計數），**Colab SPRT 必須使用固定時間賽（例如 `--time-ms 500` 或 `250`，`SPRT[0, +5]`）**，不可使用固定 `--nodes` 對抗 `classical_old/`（否則等價於給予 New ~18% 額外搜尋算力）。目前僅更新 `classical/`，[`classical_old/`](../classical_old/) 維持於 `4fa85ac`。
+
 
 
