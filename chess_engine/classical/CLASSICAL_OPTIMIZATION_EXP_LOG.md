@@ -1204,9 +1204,9 @@
 
 ---
 
-## Wave 4-3：`Route C-1` Lazy SMP `SharedHistories` ＋ `Route C-2` SF19 二輪審計與零重編 `ctx.tune` 掃描（2026-12-04）
+## Wave 4-3：`Route C-1` Lazy SMP `SharedHistories`（✅ 已接納並同步）＋ `Route C-2` SF19 二輪審計與零重編 `ctx.tune` 掃描（2026-12-04）
 
-> **基準**：Commit `43eccc1`（已回退 `S-9c` 並保留 Route A `T-1 + T-2 + T-3` 之 [`classical_old/`](../classical_old/)）；本波只修改 `classical/` 端 SMP 共享架構與測試，尚未同步 `classical_old/`，待 4T Colab SPRT 實戰驗證。
+> **基準與處置**：由 Commit `43eccc1`（已回退 `S-9c` 並保留 Route A `T-1 + T-2 + T-3`）出發；經使用者核准接納 Track 1（`Route C-1` `SharedHistories`），已執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/) 作為 Wave C-1 對照基準。
 
 ### 1. `Route C-1`：SF19 對齊 `SharedHistories` 與單次老化競爭修復
 * **修改檔案**：
@@ -1241,7 +1241,7 @@
 | `T-E2_killer0_cnt0` | `8,975,606` (`+12.18%`, `gm_ply=1.0997`) | `145` (`13,850,589`) | `12` (`7,343,102`) |
 | `T-F1_lmr_relief512` | `8,935,020` (`+11.67%`, `gm_ply=1.0511`) | `153` (`13,732,025`) | `12` (`8,041,707`) |
 
-* **結論**：僅 **`T-A1`** 在 `Tactical (+5)` 與 `Fortress (+1)` 同時增解並降低節點；`classical/` 目前維持純淨 **`SharedHistories`（`Route C-1`）** 單軸對戰候選版，待 4T+ Colab 實戰驗證後再依 §七順序推進 Wave C-1 ～ C-5。
+* **結論**：僅 **`T-A1`** 在 `Tactical (+5)` 與 `Fortress (+1)` 同時增解並降低節點；`Route C-1`（`SharedHistories`）已接納並同步至 [`classical_old/`](../classical_old/)，緊接著依 §七順序推進 **Wave C-1**。
 
 
 
