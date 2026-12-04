@@ -11,12 +11,14 @@ from chess_engine.classical.move_generator import (
     _is_in_check_jit, has_sufficient_material,
     generate_pseudo_legal_moves_buffer, generate_pseudo_legal_captures_buffer,
     generate_pseudo_legal_quiets_buffer, generate_legal_moves,
+    generate_evasions_buffer, generate_evasion_captures_buffer,
+    generate_evasion_quiets_buffer,
     is_square_attacked, is_square_attacked_with_occ, is_move_pseudo_legal,
     get_blockers_for_king,
     PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS, get_bishop_attacks, get_rook_attacks
 )
 from chess_engine.classical.bitboard_utils import (
-    get_lsb_index, count_bits, LINE_BB, SQUARES_BETWEEN, ROOK_RAYS,
+    get_lsb_index, count_bits, LINE_BB, SQUARES_BETWEEN, ROOK_RAYS, BISHOP_RAYS,
 )
 from chess_engine.classical.board_operations import make_move, unmake_move, make_null_move
 from chess_engine.classical.move import (
@@ -648,7 +650,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             return np.int32(eval_score), q_nodes
 
         # We must generate ALL legal moves (evasions).
-        move_count = generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply)
+        move_count = generate_evasions_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply)
         if move_count == 0:
             # Checkmate
             return np.int32(-MATE_SCORE + ply), q_nodes
@@ -1195,7 +1197,15 @@ def get_next_move(
                 return move
             
         elif mp_stage == STAGE_GEN_CAPTURES:
-            search_context.mp_captures_end[ply] = generate_pseudo_legal_captures_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply)
+            if is_in_check:
+                search_context.mp_captures_end[ply] = generate_evasion_captures_buffer(
+                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer,
+                    ply, int(in_check_checker_count), in_check_evasion_targets,
+                )
+            else:
+                search_context.mp_captures_end[ply] = generate_pseudo_legal_captures_buffer(
+                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply
+                )
             if is_in_check and search_context.diag_enabled:
                 generated_captures = search_context.mp_captures_end[ply]
                 for capture_idx in range(generated_captures):
@@ -1264,7 +1274,15 @@ def get_next_move(
                 
         elif mp_stage == STAGE_GEN_QUIETS:
             captures_end = search_context.mp_captures_end[ply]
-            search_context.mp_quiets_end[ply] = generate_pseudo_legal_quiets_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply, captures_end)
+            if is_in_check:
+                search_context.mp_quiets_end[ply] = generate_evasion_quiets_buffer(
+                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer,
+                    ply, captures_end, int(in_check_checker_count), in_check_evasion_targets,
+                )
+            else:
+                search_context.mp_quiets_end[ply] = generate_pseudo_legal_quiets_buffer(
+                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply, captures_end
+                )
             if is_in_check and search_context.diag_enabled:
                 generated_quiets = search_context.mp_quiets_end[ply]
                 for quiet_idx in range(captures_end, generated_quiets):
@@ -2205,12 +2223,12 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     pinned_us_s = pinned_white if side_to_move_s == WHITE else pinned_black
     all_occ_s = occupancy_bbs[2]
 
-    # P3 shadow diagnostics: build checker/evasion geometry only while
-    # diagnostics are enabled.  Production ordering remains the baseline.
+    # Compute checker/evasion geometry whenever in check (used by T-2 staged evasion
+    # generators and P3 shadow diagnostics).
     main_checkers_s = np.uint64(0)
     main_evasion_targets_s = np.uint64(0)
     main_checker_count_s = np.int32(0)
-    if is_currently_in_check and search_context.diag_enabled:
+    if is_currently_in_check:
         _diag_add(search_context, DIAG_MAIN_IN_CHECK_NODE)
         opponent_offset_s = 6 if opponent_side_s == BLACK else 0
         main_checkers_s |= (
@@ -2221,16 +2239,18 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             piece_bbs[opponent_offset_s + KNIGHT]
             & KNIGHT_ATTACKS[our_king_sq_s]
         )
-        main_checkers_s |= (
-            (piece_bbs[opponent_offset_s + BISHOP]
-             | piece_bbs[opponent_offset_s + QUEEN])
-            & get_bishop_attacks(our_king_sq_s, all_occ_s)
+        diag_checkers_s = (
+            piece_bbs[opponent_offset_s + BISHOP]
+            | piece_bbs[opponent_offset_s + QUEEN]
         )
-        main_checkers_s |= (
-            (piece_bbs[opponent_offset_s + ROOK]
-             | piece_bbs[opponent_offset_s + QUEEN])
-            & get_rook_attacks(our_king_sq_s, all_occ_s)
+        if diag_checkers_s & BISHOP_RAYS[our_king_sq_s]:
+            main_checkers_s |= get_bishop_attacks(our_king_sq_s, all_occ_s) & diag_checkers_s
+        orth_checkers_s = (
+            piece_bbs[opponent_offset_s + ROOK]
+            | piece_bbs[opponent_offset_s + QUEEN]
         )
+        if orth_checkers_s & ROOK_RAYS[our_king_sq_s]:
+            main_checkers_s |= get_rook_attacks(our_king_sq_s, all_occ_s) & orth_checkers_s
         main_checkers_s |= (
             piece_bbs[opponent_offset_s + KING]
             & KING_ATTACKS[our_king_sq_s]
@@ -3149,7 +3169,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                 _diag_add(search_context, DIAG_LMR_RESEARCH_KEEP)
                                 if is_quiet_move:
                                     _diag_add(search_context, DIAG_POST_LMR_BONUS_SAMPLE)
-                                    if search_context.butterfly_history[from_sq, to_sq] >= 0:
+                                    if search_context.butterfly_history[original_side, from_sq, to_sq] >= 0:
                                         _diag_add(
                                             search_context,
                                             DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG,
@@ -3164,7 +3184,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                 _diag_add(search_context, DIAG_LMR_RESEARCH_REJECT)
                                 if is_quiet_move:
                                     _diag_add(search_context, DIAG_POST_LMR_MALUS_SAMPLE)
-                                    if search_context.butterfly_history[from_sq, to_sq] >= 0:
+                                    if search_context.butterfly_history[original_side, from_sq, to_sq] >= 0:
                                         _diag_add(
                                             search_context,
                                             DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG,
@@ -3374,12 +3394,13 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         # --- Best Move Quiet History Bonus & Malus ---
         if not best_is_capture and get_special_move_flag(best_move) != SPECIAL_MOVE_FLAG_PROMOTION and best_moved_piece != -1:
             aggressor_type = best_moved_piece
+            best_side = 0 if aggressor_type < 6 else 1
             best_to_sq = get_to_square(best_move)
             best_from_sq = get_from_square(best_move)
 
             # Apply Gravity Bonus to the best quiet move
             update_history(search_context.history_table, aggressor_type, best_to_sq, bonus)
-            update_butterfly_history(search_context.butterfly_history, best_from_sq, best_to_sq, bonus)
+            update_butterfly_history(search_context.butterfly_history, best_side, best_from_sq, best_to_sq, bonus)
             update_pawn_history(search_context.pawn_history, pawn_key_idx, aggressor_type, best_to_sq, bonus)
             _diag_add(search_context, DIAG_HIST_QUIET_BONUS)
             _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
@@ -3416,8 +3437,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 bad_aggressor = quiet_pieces_tried[q_idx]
                 if bad_aggressor == -1:
                     continue
+                bad_side = 0 if bad_aggressor < 6 else 1
                 update_history(search_context.history_table, bad_aggressor, bad_to, -actual_malus)
-                update_butterfly_history(search_context.butterfly_history, bad_from, bad_to, -actual_malus)
+                update_butterfly_history(search_context.butterfly_history, bad_side, bad_from, bad_to, -actual_malus)
                 update_pawn_history(search_context.pawn_history, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
                 _diag_add(search_context, DIAG_HIST_QUIET_MALUS)
                 _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
@@ -3455,9 +3477,10 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 base_bonus = min(search_context.tune[TUNE_HIST_BONUS_SCALE] * depth, search_context.tune[TUNE_HIST_BONUS_CAP])
                 sub_bonus = base_bonus // 4
                 
+                prev_side = 0 if prev_piece < 6 else 1
                 update_pawn_history(search_context.pawn_history, pawn_key_idx, prev_piece, prev_to, sub_bonus)
                 update_history(search_context.history_table, prev_piece, prev_to, sub_bonus)
-                update_butterfly_history(search_context.butterfly_history, prev_from, prev_to, sub_bonus)
+                update_butterfly_history(search_context.butterfly_history, prev_side, prev_from, prev_to, sub_bonus)
                 _diag_add(search_context, DIAG_HIST_FAIL_LOW)
                 _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
                 _diag_add(search_context, DIAG_HIST_PAWN_UPD)
@@ -4299,9 +4322,10 @@ def _age_history_tables_jit(search_context):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     bh = search_context.butterfly_history
-    for i in range(bh.shape[0]):
-        for j in range(bh.shape[1]):
-            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+    for s in range(bh.shape[0]):
+        for i in range(bh.shape[1]):
+            for j in range(bh.shape[2]):
+                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     ph = search_context.pawn_history
     for i in range(ph.shape[0]):

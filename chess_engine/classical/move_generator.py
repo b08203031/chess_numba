@@ -662,9 +662,9 @@ def generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, mov
                 from_sq = np.uint8(en_passant_square - 9)
                 moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT); move_count += 1
  
-        # --- Castling ---
-        if (castling_rights & WK) and not(all_pieces_bb & 0x60) and not is_square_attacked(piece_bbs, occupancy_bbs, 4, BLACK) and not is_square_attacked(piece_bbs, occupancy_bbs, 5, BLACK) and not is_square_attacked(piece_bbs, occupancy_bbs, 6, BLACK): moves_buffer[ply, move_count]=encode_move(4,6,0,SPECIAL_MOVE_FLAG_CASTLING); move_count+=1
-        if (castling_rights & WQ) and not(all_pieces_bb & 0xe) and not is_square_attacked(piece_bbs, occupancy_bbs, 4, BLACK) and not is_square_attacked(piece_bbs, occupancy_bbs, 3, BLACK) and not is_square_attacked(piece_bbs, occupancy_bbs, 2, BLACK): moves_buffer[ply, move_count]=encode_move(4,2,0,SPECIAL_MOVE_FLAG_CASTLING); move_count+=1
+        # --- Castling (attack checks deferred to legal filter / search, T-3) ---
+        if (castling_rights & WK) and not (all_pieces_bb & 0x60): moves_buffer[ply, move_count]=encode_move(4,6,0,SPECIAL_MOVE_FLAG_CASTLING); move_count+=1
+        if (castling_rights & WQ) and not (all_pieces_bb & 0xe): moves_buffer[ply, move_count]=encode_move(4,2,0,SPECIAL_MOVE_FLAG_CASTLING); move_count+=1
  
     else: # BLACK
         # --- Pawn Moves ---
@@ -734,9 +734,9 @@ def generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, mov
                 from_sq = np.uint8(en_passant_square + 9)
                 moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT); move_count += 1
  
-        # --- Castling ---
-        if (castling_rights & BK) and not(all_pieces_bb & 0x6000000000000000) and not is_square_attacked(piece_bbs, occupancy_bbs, 60, WHITE) and not is_square_attacked(piece_bbs, occupancy_bbs, 61, WHITE) and not is_square_attacked(piece_bbs, occupancy_bbs, 62, WHITE): moves_buffer[ply, move_count]=encode_move(60,62,0,SPECIAL_MOVE_FLAG_CASTLING); move_count+=1
-        if (castling_rights & BQ) and not(all_pieces_bb & 0xe00000000000000) and not is_square_attacked(piece_bbs, occupancy_bbs, 60, WHITE) and not is_square_attacked(piece_bbs, occupancy_bbs, 59, WHITE) and not is_square_attacked(piece_bbs, occupancy_bbs, 58, WHITE): moves_buffer[ply, move_count]=encode_move(60,58,0,SPECIAL_MOVE_FLAG_CASTLING); move_count+=1
+        # --- Castling (attack checks deferred to legal filter / search, T-3) ---
+        if (castling_rights & BK) and not (all_pieces_bb & 0x6000000000000000): moves_buffer[ply, move_count]=encode_move(60,62,0,SPECIAL_MOVE_FLAG_CASTLING); move_count+=1
+        if (castling_rights & BQ) and not (all_pieces_bb & 0xe00000000000000): moves_buffer[ply, move_count]=encode_move(60,58,0,SPECIAL_MOVE_FLAG_CASTLING); move_count+=1
  
     # --- Leaper Moves (Knights, Bishops, Rooks, Queens, Kings) ---
     leaper_bbs = (wn_bb, wb_bb, wr_bb, wq_bb, wk_bb) if side_to_move == WHITE else (bn_bb, bb_bb, br_bb, bq_bb, bk_bb)
@@ -758,52 +758,646 @@ def generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, mov
      
     return move_count
  
+@numba.njit(cache=True, inline="always")
+def _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, target_mask, moves_buffer, ply, move_count):
+    """Emit N/B/R/Q pseudo-legal evasion moves targeting squares in target_mask."""
+    bb = n_bb
+    while bb:
+        from_sq = get_lsb_index(bb)
+        targets = KNIGHT_ATTACKS[from_sq] & target_mask
+        while targets:
+            to_sq = get_lsb_index(targets)
+            moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+            move_count += 1
+            targets &= targets - np.uint64(1)
+        bb &= bb - np.uint64(1)
+
+    bb = b_bb
+    while bb:
+        from_sq = get_lsb_index(bb)
+        if BISHOP_RAYS[from_sq] & target_mask:
+            targets = get_bishop_attacks(from_sq, all_pieces_bb) & target_mask
+            while targets:
+                to_sq = get_lsb_index(targets)
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                move_count += 1
+                targets &= targets - np.uint64(1)
+        bb &= bb - np.uint64(1)
+
+    bb = r_bb
+    while bb:
+        from_sq = get_lsb_index(bb)
+        if ROOK_RAYS[from_sq] & target_mask:
+            targets = get_rook_attacks(from_sq, all_pieces_bb) & target_mask
+            while targets:
+                to_sq = get_lsb_index(targets)
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                move_count += 1
+                targets &= targets - np.uint64(1)
+        bb &= bb - np.uint64(1)
+
+    bb = q_bb
+    while bb:
+        from_sq = get_lsb_index(bb)
+        targets = np.uint64(0)
+        if BISHOP_RAYS[from_sq] & target_mask:
+            targets |= get_bishop_attacks(from_sq, all_pieces_bb)
+        if ROOK_RAYS[from_sq] & target_mask:
+            targets |= get_rook_attacks(from_sq, all_pieces_bb)
+        targets &= target_mask
+        while targets:
+            to_sq = get_lsb_index(targets)
+            moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+            move_count += 1
+            targets &= targets - np.uint64(1)
+        bb &= bb - np.uint64(1)
+
+    return move_count
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def generate_evasions_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
+    """
+    Generate pseudo-legal check evasions directly (SF19 movegen.cpp:207-240 style).
+    Excludes moves that cannot resolve check (non-blocking/non-capturing pieces, castling,
+    non-king moves on double check, and king moves along checking slider rays).
+    """
+    move_count = 0
+    side_to_move = game_state[0]
+    en_passant_square = game_state[2]
+
+    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
+     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
+    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
+
+    own_pieces_bb = white_pieces_bb if side_to_move == WHITE else black_pieces_bb
+    empty_squares = ~all_pieces_bb
+    king_bb = wk_bb if side_to_move == WHITE else bk_bb
+    if not king_bb:
+        return 0
+    king_sq = get_lsb_index(king_bb)
+
+    enemy_side = 1 - side_to_move
+    if side_to_move == WHITE:
+        ep_p, ep_n, ep_b, ep_r, ep_q, ep_k = bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb
+    else:
+        ep_p, ep_n, ep_b, ep_r, ep_q, ep_k = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb
+
+    diag_sliders = ep_b | ep_q
+    orth_sliders = ep_r | ep_q
+    checkers = (
+        (ep_p & PAWN_ATTACKS[enemy_side, king_sq])
+        | (ep_n & KNIGHT_ATTACKS[king_sq])
+        | (ep_k & KING_ATTACKS[king_sq])
+    )
+    if diag_sliders & BISHOP_RAYS[king_sq]:
+        checkers |= get_bishop_attacks(king_sq, all_pieces_bb) & diag_sliders
+    if orth_sliders & ROOK_RAYS[king_sq]:
+        checkers |= get_rook_attacks(king_sq, all_pieces_bb) & orth_sliders
+
+    slider_attacks = np.uint64(0)
+    sliders = checkers & (diag_sliders | orth_sliders)
+    while sliders:
+        s_sq = get_lsb_index(sliders)
+        slider_attacks |= LINE_BB[king_sq, s_sq] & ~BB_SQUARES[s_sq]
+        sliders &= sliders - np.uint64(1)
+
+    if checkers != np.uint64(0) and (checkers & (checkers - np.uint64(1))) == np.uint64(0):
+        checker_sq = get_lsb_index(checkers)
+        capture_target = checkers
+        block_targets = SQUARES_BETWEEN[king_sq, checker_sq]
+        evasion_targets = capture_target | block_targets
+
+        if side_to_move == WHITE:
+            all_single_pushes = (wp_bb << 8) & empty_squares
+            double_pushes = ((all_single_pushes & RANK_3) << 8) & empty_squares & block_targets
+            single_pushes = all_single_pushes & block_targets
+            captures_west = ((wp_bb & NOT_A_FILE) << 7) & capture_target
+            captures_east = ((wp_bb & NOT_H_FILE) << 9) & capture_target
+
+            pushes = single_pushes
+            while pushes:
+                to_sq = get_lsb_index(pushes)
+                from_sq = to_sq - 8
+                if to_sq >= 56:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                    move_count += 4
+                else:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                pushes &= pushes - np.uint64(1)
+
+            pushes = double_pushes
+            while pushes:
+                to_sq = get_lsb_index(pushes)
+                from_sq = to_sq - 16
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                move_count += 1
+                pushes &= pushes - np.uint64(1)
+
+            caps_west = captures_west
+            while caps_west:
+                to_sq = get_lsb_index(caps_west)
+                from_sq = to_sq - 7
+                if to_sq >= 56:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                    move_count += 4
+                else:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                caps_west &= caps_west - np.uint64(1)
+
+            caps_east = captures_east
+            while caps_east:
+                to_sq = get_lsb_index(caps_east)
+                from_sq = to_sq - 9
+                if to_sq >= 56:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                    move_count += 4
+                else:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                caps_east &= caps_east - np.uint64(1)
+
+            if en_passant_square != 64:
+                ep_target_bb = BB_SQUARES[np.uint8(en_passant_square)]
+                ep_cap_bb = BB_SQUARES[np.uint8(en_passant_square - 8)]
+                if ((ep_target_bb & block_targets) | (ep_cap_bb & capture_target)) != np.uint64(0):
+                    west_attackers = ((wp_bb & NOT_A_FILE) << 7) & ep_target_bb
+                    if west_attackers:
+                        from_sq = np.uint8(en_passant_square - 7)
+                        moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+                        move_count += 1
+                    east_attackers = ((wp_bb & NOT_H_FILE) << 9) & ep_target_bb
+                    if east_attackers:
+                        from_sq = np.uint8(en_passant_square - 9)
+                        moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+                        move_count += 1
+
+            n_bb, b_bb, r_bb, q_bb = wn_bb, wb_bb, wr_bb, wq_bb
+        else:
+            all_single_pushes = (bp_bb >> 8) & empty_squares
+            double_pushes = ((all_single_pushes & RANK_6) >> 8) & empty_squares & block_targets
+            single_pushes = all_single_pushes & block_targets
+            captures_west = ((bp_bb & NOT_H_FILE) >> 7) & capture_target
+            captures_east = ((bp_bb & NOT_A_FILE) >> 9) & capture_target
+
+            pushes = single_pushes
+            while pushes:
+                to_sq = get_lsb_index(pushes)
+                from_sq = to_sq + 8
+                if to_sq <= 7:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                    move_count += 4
+                else:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                pushes &= pushes - np.uint64(1)
+
+            pushes = double_pushes
+            while pushes:
+                to_sq = get_lsb_index(pushes)
+                from_sq = to_sq + 16
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                move_count += 1
+                pushes &= pushes - np.uint64(1)
+
+            caps_west = captures_west
+            while caps_west:
+                to_sq = get_lsb_index(caps_west)
+                from_sq = to_sq + 7
+                if to_sq <= 7:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                    move_count += 4
+                else:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                caps_west &= caps_west - np.uint64(1)
+
+            caps_east = captures_east
+            while caps_east:
+                to_sq = get_lsb_index(caps_east)
+                from_sq = to_sq + 9
+                if to_sq <= 7:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                    move_count += 4
+                else:
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                caps_east &= caps_east - np.uint64(1)
+
+            if en_passant_square != 64:
+                ep_target_bb = BB_SQUARES[np.uint8(en_passant_square)]
+                ep_cap_bb = BB_SQUARES[np.uint8(en_passant_square + 8)]
+                if ((ep_target_bb & block_targets) | (ep_cap_bb & capture_target)) != np.uint64(0):
+                    west_attackers = ((bp_bb & NOT_H_FILE) >> 7) & ep_target_bb
+                    if west_attackers:
+                        from_sq = np.uint8(en_passant_square + 7)
+                        moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+                        move_count += 1
+                    east_attackers = ((bp_bb & NOT_A_FILE) >> 9) & ep_target_bb
+                    if east_attackers:
+                        from_sq = np.uint8(en_passant_square + 9)
+                        moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+                        move_count += 1
+
+            n_bb, b_bb, r_bb, q_bb = bn_bb, bb_bb, br_bb, bq_bb
+
+        move_count = _emit_piece_evasions(
+            n_bb, b_bb, r_bb, q_bb, all_pieces_bb, evasion_targets, moves_buffer, ply, move_count
+        )
+
+    targets = KING_ATTACKS[king_sq] & ~own_pieces_bb & ~slider_attacks
+    while targets:
+        to_sq = get_lsb_index(targets)
+        moves_buffer[ply, move_count] = encode_move(king_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+        move_count += 1
+        targets &= targets - np.uint64(1)
+
+    return move_count
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def generate_evasion_captures_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply, checker_count, evasion_targets):
+    """
+    Generate pseudo-legal capture/queen-promotion evasions for staged MovePicker while in check.
+    Exact disjoint complement of generate_evasion_quiets_buffer.
+    """
+    move_count = 0
+    side_to_move = game_state[0]
+    en_passant_square = game_state[2]
+
+    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
+     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
+    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
+
+    opponent_pieces_bb = black_pieces_bb if side_to_move == WHITE else white_pieces_bb
+    empty_squares = ~all_pieces_bb
+    king_bb = wk_bb if side_to_move == WHITE else bk_bb
+    if not king_bb:
+        return 0
+    king_sq = get_lsb_index(king_bb)
+
+    slider_attacks = np.uint64(0)
+    if checker_count == 1:
+        capture_target = evasion_targets & opponent_pieces_bb
+        block_targets = evasion_targets & empty_squares
+
+        if side_to_move == WHITE:
+            enemy_sliders = bb_bb | br_bb | bq_bb
+        else:
+            enemy_sliders = wb_bb | wr_bb | wq_bb
+        if capture_target & enemy_sliders:
+            checker_sq = get_lsb_index(capture_target)
+            slider_attacks = LINE_BB[king_sq, checker_sq] & ~capture_target
+
+        if side_to_move == WHITE:
+            promo_pushes = ((wp_bb << 8) & empty_squares & block_targets) & RANK_8
+            while promo_pushes:
+                to_sq = get_lsb_index(promo_pushes)
+                from_sq = to_sq - 8
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                move_count += 1
+                promo_pushes &= promo_pushes - np.uint64(1)
+
+            captures_west = ((wp_bb & NOT_A_FILE) << 7) & capture_target
+            captures_east = ((wp_bb & NOT_H_FILE) << 9) & capture_target
+
+            promo_caps_west = captures_west & RANK_8
+            while promo_caps_west:
+                to_sq = get_lsb_index(promo_caps_west)
+                from_sq = to_sq - 7
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                move_count += 4
+                promo_caps_west &= promo_caps_west - np.uint64(1)
+
+            promo_caps_east = captures_east & RANK_8
+            while promo_caps_east:
+                to_sq = get_lsb_index(promo_caps_east)
+                from_sq = to_sq - 9
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                move_count += 4
+                promo_caps_east &= promo_caps_east - np.uint64(1)
+
+            caps_west = captures_west & ~RANK_8
+            while caps_west:
+                to_sq = get_lsb_index(caps_west)
+                from_sq = to_sq - 7
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                move_count += 1
+                caps_west &= caps_west - np.uint64(1)
+
+            caps_east = captures_east & ~RANK_8
+            while caps_east:
+                to_sq = get_lsb_index(caps_east)
+                from_sq = to_sq - 9
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                move_count += 1
+                caps_east &= caps_east - np.uint64(1)
+
+            if en_passant_square != 64:
+                ep_target_bb = BB_SQUARES[np.uint8(en_passant_square)]
+                ep_cap_bb = BB_SQUARES[np.uint8(en_passant_square - 8)]
+                if ((ep_target_bb & block_targets) | (ep_cap_bb & capture_target)) != np.uint64(0):
+                    west_attackers = ((wp_bb & NOT_A_FILE) << 7) & ep_target_bb
+                    if west_attackers:
+                        from_sq = np.uint8(en_passant_square - 7)
+                        moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+                        move_count += 1
+                    east_attackers = ((wp_bb & NOT_H_FILE) << 9) & ep_target_bb
+                    if east_attackers:
+                        from_sq = np.uint8(en_passant_square - 9)
+                        moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+                        move_count += 1
+
+            n_bb, b_bb, r_bb, q_bb = wn_bb, wb_bb, wr_bb, wq_bb
+        else:
+            promo_pushes = ((bp_bb >> 8) & empty_squares & block_targets) & RANK_1
+            while promo_pushes:
+                to_sq = get_lsb_index(promo_pushes)
+                from_sq = to_sq + 8
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                move_count += 1
+                promo_pushes &= promo_pushes - np.uint64(1)
+
+            captures_west = ((bp_bb & NOT_H_FILE) >> 7) & capture_target
+            captures_east = ((bp_bb & NOT_A_FILE) >> 9) & capture_target
+
+            promo_caps_west = captures_west & RANK_1
+            while promo_caps_west:
+                to_sq = get_lsb_index(promo_caps_west)
+                from_sq = to_sq + 7
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                move_count += 4
+                promo_caps_west &= promo_caps_west - np.uint64(1)
+
+            promo_caps_east = captures_east & RANK_1
+            while promo_caps_east:
+                to_sq = get_lsb_index(promo_caps_east)
+                from_sq = to_sq + 9
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_QUEEN, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                moves_buffer[ply, move_count + 3] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                move_count += 4
+                promo_caps_east &= promo_caps_east - np.uint64(1)
+
+            caps_west = captures_west & ~RANK_1
+            while caps_west:
+                to_sq = get_lsb_index(caps_west)
+                from_sq = to_sq + 7
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                move_count += 1
+                caps_west &= caps_west - np.uint64(1)
+
+            caps_east = captures_east & ~RANK_1
+            while caps_east:
+                to_sq = get_lsb_index(caps_east)
+                from_sq = to_sq + 9
+                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                move_count += 1
+                caps_east &= caps_east - np.uint64(1)
+
+            if en_passant_square != 64:
+                ep_target_bb = BB_SQUARES[np.uint8(en_passant_square)]
+                ep_cap_bb = BB_SQUARES[np.uint8(en_passant_square + 8)]
+                if ((ep_target_bb & block_targets) | (ep_cap_bb & capture_target)) != np.uint64(0):
+                    west_attackers = ((bp_bb & NOT_H_FILE) >> 7) & ep_target_bb
+                    if west_attackers:
+                        from_sq = np.uint8(en_passant_square + 7)
+                        moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+                        move_count += 1
+                    east_attackers = ((bp_bb & NOT_A_FILE) >> 9) & ep_target_bb
+                    if east_attackers:
+                        from_sq = np.uint8(en_passant_square + 9)
+                        moves_buffer[ply, move_count] = encode_move(from_sq, np.uint8(en_passant_square), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+                        move_count += 1
+
+            n_bb, b_bb, r_bb, q_bb = bn_bb, bb_bb, br_bb, bq_bb
+
+        move_count = _emit_piece_evasions(
+            n_bb, b_bb, r_bb, q_bb, all_pieces_bb, capture_target, moves_buffer, ply, move_count
+        )
+
+    capture_targets = KING_ATTACKS[king_sq] & opponent_pieces_bb & ~slider_attacks
+    while capture_targets:
+        to_sq = get_lsb_index(capture_targets)
+        moves_buffer[ply, move_count] = encode_move(king_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+        move_count += 1
+        capture_targets &= capture_targets - np.uint64(1)
+
+    return move_count
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def generate_evasion_quiets_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply, start_idx, checker_count, evasion_targets):
+    """
+    Generate pseudo-legal quiet check evasions (and quiet underpromotions) starting at start_idx.
+    Exact disjoint complement of generate_evasion_captures_buffer.
+    """
+    move_count = start_idx
+    side_to_move = game_state[0]
+
+    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
+     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
+    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
+
+    opponent_pieces_bb = black_pieces_bb if side_to_move == WHITE else white_pieces_bb
+    empty_squares = ~all_pieces_bb
+    king_bb = wk_bb if side_to_move == WHITE else bk_bb
+    if not king_bb:
+        return move_count
+    king_sq = get_lsb_index(king_bb)
+
+    slider_attacks = np.uint64(0)
+    if checker_count == 1:
+        capture_target = evasion_targets & opponent_pieces_bb
+        block_targets = evasion_targets & empty_squares
+
+        if side_to_move == WHITE:
+            enemy_sliders = bb_bb | br_bb | bq_bb
+        else:
+            enemy_sliders = wb_bb | wr_bb | wq_bb
+        if capture_target & enemy_sliders:
+            checker_sq = get_lsb_index(capture_target)
+            slider_attacks = LINE_BB[king_sq, checker_sq] & ~capture_target
+
+        if block_targets != np.uint64(0):
+            if side_to_move == WHITE:
+                all_single_pushes = (wp_bb << 8) & empty_squares
+                double_pushes = ((all_single_pushes & RANK_3) << 8) & empty_squares & block_targets
+                single_pushes = all_single_pushes & block_targets
+
+                pushes = single_pushes & ~RANK_8
+                while pushes:
+                    to_sq = get_lsb_index(pushes)
+                    from_sq = to_sq - 8
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                    pushes &= pushes - np.uint64(1)
+
+                quiet_underpromos = single_pushes & RANK_8
+                while quiet_underpromos:
+                    to_sq = get_lsb_index(quiet_underpromos)
+                    from_sq = to_sq - 8
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                    move_count += 3
+                    quiet_underpromos &= quiet_underpromos - np.uint64(1)
+
+                pushes = double_pushes
+                while pushes:
+                    to_sq = get_lsb_index(pushes)
+                    from_sq = to_sq - 16
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                    pushes &= pushes - np.uint64(1)
+
+                n_bb, b_bb, r_bb, q_bb = wn_bb, wb_bb, wr_bb, wq_bb
+            else:
+                all_single_pushes = (bp_bb >> 8) & empty_squares
+                double_pushes = ((all_single_pushes & RANK_6) >> 8) & empty_squares & block_targets
+                single_pushes = all_single_pushes & block_targets
+
+                pushes = single_pushes & ~RANK_1
+                while pushes:
+                    to_sq = get_lsb_index(pushes)
+                    from_sq = to_sq + 8
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                    pushes &= pushes - np.uint64(1)
+
+                quiet_underpromos = single_pushes & RANK_1
+                while quiet_underpromos:
+                    to_sq = get_lsb_index(quiet_underpromos)
+                    from_sq = to_sq + 8
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, PROMO_ROOK, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 1] = encode_move(from_sq, to_sq, PROMO_BISHOP, SPECIAL_MOVE_FLAG_PROMOTION)
+                    moves_buffer[ply, move_count + 2] = encode_move(from_sq, to_sq, PROMO_KNIGHT, SPECIAL_MOVE_FLAG_PROMOTION)
+                    move_count += 3
+                    quiet_underpromos &= quiet_underpromos - np.uint64(1)
+
+                pushes = double_pushes
+                while pushes:
+                    to_sq = get_lsb_index(pushes)
+                    from_sq = to_sq + 16
+                    moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+                    move_count += 1
+                    pushes &= pushes - np.uint64(1)
+
+                n_bb, b_bb, r_bb, q_bb = bn_bb, bb_bb, br_bb, bq_bb
+
+            move_count = _emit_piece_evasions(
+                n_bb, b_bb, r_bb, q_bb, all_pieces_bb, block_targets, moves_buffer, ply, move_count
+            )
+
+    targets = KING_ATTACKS[king_sq] & empty_squares & ~slider_attacks
+    while targets:
+        to_sq = get_lsb_index(targets)
+        moves_buffer[ply, move_count] = encode_move(king_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+        move_count += 1
+        targets &= targets - np.uint64(1)
+
+    return move_count
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def generate_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
     """
     Generates all fully legal moves for the current position into the provided buffer at the given ply.
     Returns the count of legal moves.
     """
-    move_count = generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply)
     side_to_move = game_state[0]
- 
-    # --- Filter for legality ---
-    legal_move_count = 0
- 
-    king_bb = piece_bbs[5] if side_to_move == WHITE else piece_bbs[11]
-    original_king_sq = get_lsb_index(king_bb) if king_bb else 0
- 
-    # Optimization: Pre-calculate pinned pieces and check status to skip expensive make/unmake
     opponent_side = 1 - side_to_move
-    in_check = is_square_attacked(piece_bbs, occupancy_bbs, int(original_king_sq), int(opponent_side))
-    pinned = get_pinned_pieces(piece_bbs, occupancy_bbs, int(side_to_move)) if not in_check else np.uint64(0)
- 
+    king_bb = piece_bbs[5] if side_to_move == WHITE else piece_bbs[11]
+    if king_bb:
+        original_king_sq = get_lsb_index(king_bb)
+        in_check = is_square_attacked(piece_bbs, occupancy_bbs, int(original_king_sq), int(opponent_side))
+    else:
+        original_king_sq = np.int8(-1)
+        in_check = False
+
+    if in_check:
+        move_count = generate_evasions_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply)
+    else:
+        move_count = generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply)
+
+    legal_move_count = 0
+    pinned = get_pinned_pieces(piece_bbs, occupancy_bbs, int(side_to_move))
+    all_pieces_bb = occupancy_bbs[2]
+    occ_without_king = all_pieces_bb ^ king_bb
+
     for i in range(move_count):
         move = moves_buffer[ply, i]
         from_sq = get_from_square(move)
-        
-        # Fast path: if not in check, not pinned, not a king move, and not en passant, it MUST be legal.
-        if not in_check and not (pinned & BB_SQUARES[from_sq]) and from_sq != original_king_sq and get_special_move_flag(move) != SPECIAL_MOVE_FLAG_EN_PASSANT:
-            moves_buffer[ply, legal_move_count] = move
-            legal_move_count += 1
-            continue
- 
-        # Slow path: full legality check via make/unmake
-        unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, move)
- 
-        # After the move, the 'side_to_move' in game_state is the opponent.
-        # We need to check if the ORIGINAL side's king is attacked.
-        king_bb_after_move = piece_bbs[5] if side_to_move == WHITE else piece_bbs[11]
-        king_sq = get_lsb_index(king_bb_after_move) if king_bb_after_move else original_king_sq
- 
-        # Check if the king is attacked by the new side to move (the opponent)
-        if not is_square_attacked(piece_bbs, occupancy_bbs, int(king_sq), int(game_state[0])):
-            moves_buffer[ply, legal_move_count] = move
-            legal_move_count += 1
- 
-        # Unmake the move to restore the board state for the next iteration
-        unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
-                 
+        to_sq = get_to_square(move)
+        flag = get_special_move_flag(move)
+
+        if in_check:
+            if from_sq == original_king_sq:
+                if not is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king, opponent_side):
+                    moves_buffer[ply, legal_move_count] = move
+                    legal_move_count += 1
+            elif flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
+                if (pinned & BB_SQUARES[from_sq]) == np.uint64(0):
+                    moves_buffer[ply, legal_move_count] = move
+                    legal_move_count += 1
+            else:
+                unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, move)
+                if not is_square_attacked(piece_bbs, occupancy_bbs, int(original_king_sq), int(game_state[0])):
+                    moves_buffer[ply, legal_move_count] = move
+                    legal_move_count += 1
+                unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
+        else:
+            if from_sq != original_king_sq and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
+                if (pinned & BB_SQUARES[from_sq]) == np.uint64(0) or (LINE_BB[from_sq, to_sq] & king_bb) != np.uint64(0):
+                    moves_buffer[ply, legal_move_count] = move
+                    legal_move_count += 1
+            elif from_sq == original_king_sq and flag != SPECIAL_MOVE_FLAG_CASTLING:
+                if not is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king, opponent_side):
+                    moves_buffer[ply, legal_move_count] = move
+                    legal_move_count += 1
+            elif flag == SPECIAL_MOVE_FLAG_CASTLING:
+                mid_sq = (from_sq + to_sq) >> 1
+                if (not is_square_attacked(piece_bbs, occupancy_bbs, int(mid_sq), int(opponent_side))
+                        and not is_square_attacked(piece_bbs, occupancy_bbs, int(to_sq), int(opponent_side))):
+                    moves_buffer[ply, legal_move_count] = move
+                    legal_move_count += 1
+            else:
+                ep_cap_sq = (from_sq & 56) | (to_sq & 7)
+                occ_ep = (all_pieces_bb ^ BB_SQUARES[from_sq] ^ BB_SQUARES[ep_cap_sq]) | BB_SQUARES[to_sq]
+                if not is_square_attacked_with_occ(piece_bbs, original_king_sq, occ_ep, opponent_side):
+                    moves_buffer[ply, legal_move_count] = move
+                    legal_move_count += 1
+
     return legal_move_count
  
  
@@ -935,18 +1529,13 @@ def generate_pseudo_legal_quiets_buffer(piece_bbs, occupancy_bbs, game_state, mo
             moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL); move_count += 1
             pushes &= (pushes - np.uint64(1))
 
-        # --- Castling ---
-        if (castling_rights & (WK | WQ)):
-            can_wk = (castling_rights & WK) and not (all_pieces_bb & 0x60)
-            can_wq = (castling_rights & WQ) and not (all_pieces_bb & 0xE)
-            if can_wk or can_wq:
-                if not is_square_attacked(piece_bbs, occupancy_bbs, 4, BLACK):
-                    if can_wk and not is_square_attacked(piece_bbs, occupancy_bbs, 5, BLACK) and not is_square_attacked(piece_bbs, occupancy_bbs, 6, BLACK):
-                        moves_buffer[ply, move_count] = encode_move(4, 6, 0, SPECIAL_MOVE_FLAG_CASTLING)
-                        move_count += 1
-                    if can_wq and not is_square_attacked(piece_bbs, occupancy_bbs, 3, BLACK) and not is_square_attacked(piece_bbs, occupancy_bbs, 2, BLACK):
-                        moves_buffer[ply, move_count] = encode_move(4, 2, 0, SPECIAL_MOVE_FLAG_CASTLING)
-                        move_count += 1
+        # --- Castling (attack checks deferred to legal filter / search, T-3) ---
+        if (castling_rights & WK) and not (all_pieces_bb & 0x60):
+            moves_buffer[ply, move_count] = encode_move(4, 6, 0, SPECIAL_MOVE_FLAG_CASTLING)
+            move_count += 1
+        if (castling_rights & WQ) and not (all_pieces_bb & 0xE):
+            moves_buffer[ply, move_count] = encode_move(4, 2, 0, SPECIAL_MOVE_FLAG_CASTLING)
+            move_count += 1
 
     else: # BLACK
         # --- Pawn Moves ---
@@ -980,18 +1569,13 @@ def generate_pseudo_legal_quiets_buffer(piece_bbs, occupancy_bbs, game_state, mo
             moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL); move_count += 1
             pushes &= (pushes - np.uint64(1))
 
-        # --- Castling ---
-        if (castling_rights & (BK | BQ)):
-            can_bk = (castling_rights & BK) and not (all_pieces_bb & 0x6000000000000000)
-            can_bq = (castling_rights & BQ) and not (all_pieces_bb & 0xE00000000000000)
-            if can_bk or can_bq:
-                if not is_square_attacked(piece_bbs, occupancy_bbs, 60, WHITE):
-                    if can_bk and not is_square_attacked(piece_bbs, occupancy_bbs, 61, WHITE) and not is_square_attacked(piece_bbs, occupancy_bbs, 62, WHITE):
-                        moves_buffer[ply, move_count] = encode_move(60, 62, 0, SPECIAL_MOVE_FLAG_CASTLING)
-                        move_count += 1
-                    if can_bq and not is_square_attacked(piece_bbs, occupancy_bbs, 59, WHITE) and not is_square_attacked(piece_bbs, occupancy_bbs, 58, WHITE):
-                        moves_buffer[ply, move_count] = encode_move(60, 58, 0, SPECIAL_MOVE_FLAG_CASTLING)
-                        move_count += 1
+        # --- Castling (attack checks deferred to legal filter / search, T-3) ---
+        if (castling_rights & BK) and not (all_pieces_bb & 0x6000000000000000):
+            moves_buffer[ply, move_count] = encode_move(60, 62, 0, SPECIAL_MOVE_FLAG_CASTLING)
+            move_count += 1
+        if (castling_rights & BQ) and not (all_pieces_bb & 0xE00000000000000):
+            moves_buffer[ply, move_count] = encode_move(60, 58, 0, SPECIAL_MOVE_FLAG_CASTLING)
+            move_count += 1
 
     # --- Leaper Moves (Knights, Bishops, Rooks, Queens, Kings) ---
     if side_to_move == WHITE:

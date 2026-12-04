@@ -6,7 +6,7 @@ from numba import types
 from numba.experimental import structref
 from chess_engine.classical.transposition_table import tt_entry_dtype, numba_tt_entry_type
 from chess_engine.classical.constants import (
-    MAX_PLY, CORRECTION_HISTORY_SIZE, DIAG_SIZE, TUNE_SIZE,
+    MAX_PLY, CORRECTION_HISTORY_SIZE, DIAG_SIZE, TUNE_SIZE, MATERIAL_TABLE_SIZE,
     ENABLE_NMP, ENABLE_RFP, ENABLE_RAZORING,
     ENABLE_LMR, ENABLE_SHALLOW_SEE_PRUNING, ENABLE_LMP, ENABLE_FP,
     ENABLE_PROBCUT, ENABLE_MULTICUT,
@@ -65,7 +65,7 @@ piece_counts_signature = numba.types.UniTuple(numba.int32, 12)
 
 unmake_info_signature = numba.types.Tuple([
     numba.int8, numba.int8, numba.uint8, numba.uint8, numba.uint16, numba.uint64, numba.uint64,
-    numba.uint64, numba.uint64, numba.uint64
+    numba.uint64, numba.uint64, numba.uint64, numba.uint64
 ])
 
 # --- Search Context / 搜尋上下文 (StructRef) ---
@@ -90,6 +90,16 @@ pawn_table_entry_dtype = np.dtype([
     ('padding', np.uint8, 5),       # 5B (offset 59..63) -> 64 bytes
 ])
 numba_pawn_table_entry_type = numba.from_dtype(pawn_table_entry_dtype)
+
+material_table_entry_dtype = np.dtype([
+    ('key', np.uint64),     # 8B: packed 10 piece counts (sentinel 0xFFFFFFFFFFFFFFFF)
+    ('ew_sig', np.uint64),  # 8B: signature of material/imbalance eval_weights[36..45, 63]
+    ('mg_val', np.int32),   # 4B: material_mg + imbalance_mg
+    ('eg_val', np.int32),   # 4B: material_eg + imbalance_eg
+    ('npm', np.int32),      # 4B: w_npm + b_npm
+    ('phase', np.int32),    # 4B: 0..PHASE_MIDGAME
+])
+numba_material_table_entry_type = numba.from_dtype(material_table_entry_dtype)
 
 search_context_spec = [
     ('transposition_table', numba.types.Array(numba_tt_entry_type, 1, 'C')),
@@ -128,7 +138,7 @@ search_context_spec = [
     ('non_pawn_correction_history_white', numba.int16[::1]),
     ('non_pawn_correction_history_black', numba.int16[::1]),
     ('continuation_correction_history', numba.int16[:, :, :, ::1]),
-    ('butterfly_history', numba.int32[:, ::1]),
+    ('butterfly_history', numba.int16[:, :, ::1]),
     ('capture_history', numba.int32[:, :, ::1]),
     ('capture_moves_tried', numba.uint16[:, ::1]),
     ('capture_aggressor_tried', numba.int8[:, ::1]),
@@ -155,6 +165,7 @@ search_context_spec = [
     ('last_iteration_pv', numba.uint16[::1]),
     ('last_iteration_pv_len', numba.int32),
     ('pawn_table', numba.types.Array(numba_pawn_table_entry_type, 1, 'C')),
+    ('material_table', numba.types.Array(numba_material_table_entry_type, 1, 'C')),
     ('diag_stats', numba.uint64[::1]),
     ('tune', numba.int32[::1]),
     # Runtime HCE weights for match-SPSA (live under Numba when mutated in-place)
@@ -209,7 +220,7 @@ def _construct_search_context_proxy(
     enable_lmr, enable_see_pruning, enable_lmp, enable_fp, enable_probcut,
     enable_multicut, cutoff_cnt, move_count_stack, tt_hit_stack,
     move_is_capture_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
-    last_iteration_pv, last_iteration_pv_len, pawn_table,
+    last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
     diag_stats, tune, eval_weights, diag_enabled,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
@@ -229,7 +240,7 @@ def _construct_search_context_proxy(
         enable_lmr, enable_see_pruning, enable_lmp, enable_fp, enable_probcut,
         enable_multicut, cutoff_cnt, move_count_stack, tt_hit_stack,
         move_is_capture_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
-        last_iteration_pv, last_iteration_pv_len, pawn_table,
+        last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
         diag_stats, tune, eval_weights, diag_enabled,
     )
 
@@ -355,6 +366,11 @@ def _sc_get_pawn_table(self):
 
 
 @numba.njit(cache=True, nogil=True)
+def _sc_get_material_table(self):
+    return self.material_table
+
+
+@numba.njit(cache=True, nogil=True)
 def _sc_get_i8_1d(self):
     return self.piece_stack
 
@@ -415,8 +431,11 @@ def _sc_get_i16_2d(self):
 
 
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i16_3d(self):
-    return self.pawn_history
+def _sc_get_i16_3d(self, idx):
+    if idx == 0:
+        return self.pawn_history
+    else:
+        return self.butterfly_history
 
 
 @numba.njit(cache=True, nogil=True)
@@ -461,10 +480,8 @@ def _sc_get_i32_1d(self, idx):
 def _sc_get_i32_2d(self, idx):
     if idx == 0:
         return self.history_table
-    elif idx == 1:
-        return self.move_scores
     else:
-        return self.butterfly_history
+        return self.move_scores
 
 
 @numba.njit(cache=True, nogil=True)
@@ -540,6 +557,7 @@ _SCALAR_ACCESSOR_GROUPS = (
 _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_tt, ("transposition_table",)),
     (_sc_get_pawn_table, ("pawn_table",)),
+    (_sc_get_material_table, ("material_table",)),
     (_sc_get_i8_1d, ("piece_stack",)),
     (
         _sc_get_i8_2d,
@@ -564,7 +582,7 @@ _ARRAY_ACCESSOR_GROUPS = (
         ),
     ),
     (_sc_get_i16_2d, ("low_ply_history",)),
-    (_sc_get_i16_3d, ("pawn_history",)),
+    (_sc_get_i16_3d, ("pawn_history", "butterfly_history")),
     (_sc_get_i16_4d, ("continuation_correction_history",)),
     (_sc_get_i16_5d, ("continuation_history",)),
     (
@@ -576,7 +594,7 @@ _ARRAY_ACCESSOR_GROUPS = (
             "tune", "eval_weights",
         ),
     ),
-    (_sc_get_i32_2d, ("history_table", "move_scores", "butterfly_history")),
+    (_sc_get_i32_2d, ("history_table", "move_scores")),
     (_sc_get_i32_3d, ("capture_history",)),
     (
         _sc_get_u64_1d,
@@ -680,7 +698,10 @@ def SearchContext(
     killer_moves = np.ascontiguousarray(killer_moves)
     pv_table = np.ascontiguousarray(pv_table)
     history_table = np.ascontiguousarray(history_table)
-    butterfly_history = np.ascontiguousarray(butterfly_history)
+    if butterfly_history.ndim != 3 or butterfly_history.shape != (2, 64, 64) or butterfly_history.dtype != np.int16:
+        butterfly_history = np.zeros((2, 64, 64), dtype=np.int16)
+    else:
+        butterfly_history = np.ascontiguousarray(butterfly_history)
     continuation_history = np.ascontiguousarray(continuation_history)
     capture_history = np.ascontiguousarray(capture_history)
     pawn_history = np.ascontiguousarray(pawn_history)
@@ -742,6 +763,9 @@ def SearchContext(
     pawn_table['keys'].fill(np.uint64(0xFFFFFFFFFFFFFFFF))
     pawn_table['w_king_sq'].fill(-1)
     pawn_table['b_king_sq'].fill(-1)
+
+    material_table = np.zeros(MATERIAL_TABLE_SIZE, dtype=material_table_entry_dtype)
+    material_table['key'].fill(np.uint64(0xFFFFFFFFFFFFFFFF))
 
     diag_stats = np.zeros(DIAG_SIZE, dtype=np.uint64)
     diag_enabled = bool(enable_diagnostics)
@@ -880,6 +904,7 @@ def SearchContext(
         last_iteration_pv,
         last_iteration_pv_len,
         pawn_table,
+        material_table,
         diag_stats,
         tune,
         eval_weights,
@@ -903,7 +928,7 @@ def create_smp_helper_context(main_context):
     killer_moves = np.zeros(MAX_PLY * 2, dtype=np.uint16)
     pv_table = np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16)
     history_table = np.zeros((12, 64), dtype=np.int32)
-    butterfly_history = np.zeros((64, 64), dtype=np.int32)
+    butterfly_history = np.zeros((2, 64, 64), dtype=np.int16)
     continuation_history = np.zeros((5, 12, 64, 12, 64), dtype=np.int16)
     capture_history = np.zeros((12, 64, 6), dtype=np.int32)
     pawn_history = np.full((8192, 12, 64), -1238, dtype=np.int16)
@@ -987,6 +1012,7 @@ def reset_search_context(ctx):
     ctx.pawn_table_keys.fill(np.uint64(0xFFFFFFFFFFFFFFFF))
     ctx.pawn_table_w_king_sq.fill(-1)
     ctx.pawn_table_b_king_sq.fill(-1)
+    ctx.material_table['key'].fill(np.uint64(0xFFFFFFFFFFFFFFFF))
     ctx.stop_flag[0] = False
     search_mod = sys.modules.get(__package__ + ".search")
     if search_mod is not None and hasattr(search_mod, "_reset_cached_helper_contexts"):

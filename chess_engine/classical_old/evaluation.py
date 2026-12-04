@@ -25,7 +25,7 @@ from chess_engine.classical_old.pawns import (
     evaluate_pawn_structure, evaluate_pawn_structure_cached,
     evaluate_piece_coordination
 )
-from chess_engine.classical_old.material import compute_imbalance, _trunc_div
+from chess_engine.classical_old.material import compute_imbalance, probe_material_table, _trunc_div
 
 # Runtime HCE weight indices (must match tune_eval_match.eval_weights)
 _EW_TEMPO = 0
@@ -1607,23 +1607,25 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
 
     # --- Specialized endgames (SF11): KBNK (enhanced), KPK, KRKP, KQKP, KXK,
     #     KNNK, KRKB, KRKN, KQKR, KNNKP ---
-    # Score from the specialized evaluator is White's perspective. Pass the
-    # active material scale explicitly so generated Texel candidates evaluate
-    # KXK/KRKP/KQKP/KQKR/KNNKP with their candidate values too.
-    mat_0_mg = MG_MATERIAL_VALUES[0]
-    mat_1_mg, mat_1_eg = _material_mg_eg(1, ew, use_ew)
-    mat_2_mg, mat_2_eg = _material_mg_eg(2, ew, use_ew)
-    mat_3_mg, mat_3_eg = _material_mg_eg(3, ew, use_ew)
-    mat_4_mg, mat_4_eg = _material_mg_eg(4, ew, use_ew)
-    mat_0_eg = EG_MATERIAL_VALUES[0]
-    hit_special, special_score = evaluate_special_endgame_with_material(
-        piece_bbs, occupancy_bbs, game_state, np.int32(0),
-        mat_0_mg, mat_1_mg, mat_2_mg, mat_3_mg, mat_4_mg,
-        mat_0_eg, mat_1_eg, mat_2_eg, mat_3_eg, mat_4_eg,
-    )
-    if hit_special:
-        val = np.int32(special_score) if side_to_move == 0 else np.int32(-special_score)
-        return val, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
+    # All 10 specialized endgames require at least one side to have <= 1 non-king piece.
+    w_non_king_eval = piece_bbs[0] | piece_bbs[1] | piece_bbs[2] | piece_bbs[3] | piece_bbs[4]
+    b_non_king_eval = piece_bbs[6] | piece_bbs[7] | piece_bbs[8] | piece_bbs[9] | piece_bbs[10]
+    if ((w_non_king_eval & (w_non_king_eval - np.uint64(1))) == np.uint64(0)
+            or (b_non_king_eval & (b_non_king_eval - np.uint64(1))) == np.uint64(0)):
+        mat_0_mg = MG_MATERIAL_VALUES[0]
+        mat_1_mg, mat_1_eg = _material_mg_eg(1, ew, use_ew)
+        mat_2_mg, mat_2_eg = _material_mg_eg(2, ew, use_ew)
+        mat_3_mg, mat_3_eg = _material_mg_eg(3, ew, use_ew)
+        mat_4_mg, mat_4_eg = _material_mg_eg(4, ew, use_ew)
+        mat_0_eg = EG_MATERIAL_VALUES[0]
+        hit_special, special_score = evaluate_special_endgame_with_material(
+            piece_bbs, occupancy_bbs, game_state, np.int32(0),
+            mat_0_mg, mat_1_mg, mat_2_mg, mat_3_mg, mat_4_mg,
+            mat_0_eg, mat_1_eg, mat_2_eg, mat_3_eg, mat_4_eg,
+        )
+        if hit_special:
+            val = np.int32(special_score) if side_to_move == 0 else np.int32(-special_score)
+            return val, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
 
     # --- Multi-pawn pure king-and-pawn endgame (not covered by single-pawn KPK) ---
     all_pieces_except_pawns_and_kings = (
@@ -1653,54 +1655,96 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
     white_king_sq = get_lsb_index(piece_bbs[5])
     black_king_sq = get_lsb_index(piece_bbs[11])
 
-    # --- 1. & 2. Phase, Material, and PST (Unrolled & Fused; Kings evaluated directly) ---
-    mg_0, eg_0, cnt_0 = _process_piece_score_and_count(0, piece_bbs[0], True, ew, use_ew)
-    mg_1, eg_1, cnt_1 = _process_piece_score_and_count(1, piece_bbs[1], True, ew, use_ew)
-    mg_2, eg_2, cnt_2 = _process_piece_score_and_count(2, piece_bbs[2], True, ew, use_ew)
-    mg_3, eg_3, cnt_3 = _process_piece_score_and_count(3, piece_bbs[3], True, ew, use_ew)
-    mg_4, eg_4, cnt_4 = _process_piece_score_and_count(4, piece_bbs[4], True, ew, use_ew)
-    mg_5 = PST_MG[5, white_king_sq] + MG_MATERIAL_VALUES[5]
-    eg_5 = PST_EG[5, white_king_sq] + EG_MATERIAL_VALUES[5]
-    cnt_5 = 1
+    # --- 1. & 2. Phase, Material, Imbalance, and PST ---
+    if search_context is not None and len(game_state) > PSQT_SCORE_INDEX:
+        cnt_0 = np.int32(count_bits(piece_bbs[0]))
+        cnt_1 = np.int32(count_bits(piece_bbs[1]))
+        cnt_2 = np.int32(count_bits(piece_bbs[2]))
+        cnt_3 = np.int32(count_bits(piece_bbs[3]))
+        cnt_4 = np.int32(count_bits(piece_bbs[4]))
+        cnt_5 = np.int32(1)
+        cnt_6 = np.int32(count_bits(piece_bbs[6]))
+        cnt_7 = np.int32(count_bits(piece_bbs[7]))
+        cnt_8 = np.int32(count_bits(piece_bbs[8]))
+        cnt_9 = np.int32(count_bits(piece_bbs[9]))
+        cnt_10 = np.int32(count_bits(piece_bbs[10]))
+        cnt_11 = np.int32(1)
+        piece_counts = (cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_5, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, cnt_11)
 
-    mg_6, eg_6, cnt_6 = _process_piece_score_and_count(0, piece_bbs[6], False, ew, use_ew)
-    mg_7, eg_7, cnt_7 = _process_piece_score_and_count(1, piece_bbs[7], False, ew, use_ew)
-    mg_8, eg_8, cnt_8 = _process_piece_score_and_count(2, piece_bbs[8], False, ew, use_ew)
-    mg_9, eg_9, cnt_9 = _process_piece_score_and_count(3, piece_bbs[9], False, ew, use_ew)
-    mg_10, eg_10, cnt_10 = _process_piece_score_and_count(4, piece_bbs[10], False, ew, use_ew)
-    mg_11 = -(PST_MG[5, black_king_sq ^ 56] + MG_MATERIAL_VALUES[5])
-    eg_11 = -(PST_EG[5, black_king_sq ^ 56] + EG_MATERIAL_VALUES[5])
-    cnt_11 = 1
+        psqt_packed = game_state[PSQT_SCORE_INDEX]
+        psqt_mg = np.int32(np.uint32(psqt_packed))
+        psqt_eg = np.int32(np.uint32((psqt_packed + np.uint64(0x80000000)) >> np.uint64(32)))
 
-    mg_score = np.int32(mg_0 + mg_1 + mg_2 + mg_3 + mg_4 + mg_5 + mg_6 + mg_7 + mg_8 + mg_9 + mg_10 + mg_11)
-    eg_score = np.int32(eg_0 + eg_1 + eg_2 + eg_3 + eg_4 + eg_5 + eg_6 + eg_7 + eg_8 + eg_9 + eg_10 + eg_11)
-
-    piece_counts = (cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_5, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, cnt_11)
-
-    # Game phase from non-pawn material (runtime N/B/R/Q MG values when use_ew)
-    w_npm = (cnt_1 * mat_1_mg + cnt_2 * mat_2_mg + cnt_3 * mat_3_mg + cnt_4 * mat_4_mg)
-    b_npm = (cnt_7 * mat_1_mg + cnt_8 * mat_2_mg + cnt_9 * mat_3_mg + cnt_10 * mat_4_mg)
-    npm = w_npm + b_npm
-    midgame_limit, endgame_limit = _phase_limits_from_material(
-        mat_1_mg, mat_2_mg, mat_3_mg, mat_4_mg
-    )
-    npm_clamped = npm
-    if npm_clamped < endgame_limit:
-        npm_clamped = endgame_limit
-    elif npm_clamped > midgame_limit:
-        npm_clamped = midgame_limit
-    phase_denominator = midgame_limit - endgame_limit
-    if phase_denominator <= 0:
-        phase = PHASE_MIDGAME
+        mat_mg, mat_eg, npm, phase = probe_material_table(
+            cnt_0, cnt_1, cnt_2, cnt_3, cnt_4,
+            cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, search_context,
+        )
+        mg_score = np.int32(psqt_mg + mat_mg)
+        eg_score = np.int32(psqt_eg + mat_eg)
     else:
-        phase = ((npm_clamped - endgame_limit) * PHASE_MIDGAME) // phase_denominator
+        mat_1_mg, _ = _material_mg_eg(1, ew, use_ew)
+        mat_2_mg, _ = _material_mg_eg(2, ew, use_ew)
+        mat_3_mg, _ = _material_mg_eg(3, ew, use_ew)
+        mat_4_mg, _ = _material_mg_eg(4, ew, use_ew)
 
-    # --- Material Imbalance ---
-    mg_imb, eg_imb = compute_imbalance(
-        cnt_0, cnt_1, cnt_2, cnt_3, cnt_4,
-        cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, use_ew)
-    mg_score += mg_imb
-    eg_score += eg_imb
+        mg_0, eg_0, cnt_0_raw = _process_piece_score_and_count(0, piece_bbs[0], True, ew, use_ew)
+        mg_1, eg_1, cnt_1_raw = _process_piece_score_and_count(1, piece_bbs[1], True, ew, use_ew)
+        mg_2, eg_2, cnt_2_raw = _process_piece_score_and_count(2, piece_bbs[2], True, ew, use_ew)
+        mg_3, eg_3, cnt_3_raw = _process_piece_score_and_count(3, piece_bbs[3], True, ew, use_ew)
+        mg_4, eg_4, cnt_4_raw = _process_piece_score_and_count(4, piece_bbs[4], True, ew, use_ew)
+        mg_5 = PST_MG[5, white_king_sq] + MG_MATERIAL_VALUES[5]
+        eg_5 = PST_EG[5, white_king_sq] + EG_MATERIAL_VALUES[5]
+
+        mg_6, eg_6, cnt_6_raw = _process_piece_score_and_count(0, piece_bbs[6], False, ew, use_ew)
+        mg_7, eg_7, cnt_7_raw = _process_piece_score_and_count(1, piece_bbs[7], False, ew, use_ew)
+        mg_8, eg_8, cnt_8_raw = _process_piece_score_and_count(2, piece_bbs[8], False, ew, use_ew)
+        mg_9, eg_9, cnt_9_raw = _process_piece_score_and_count(3, piece_bbs[9], False, ew, use_ew)
+        mg_10, eg_10, cnt_10_raw = _process_piece_score_and_count(4, piece_bbs[10], False, ew, use_ew)
+        mg_11 = -(PST_MG[5, black_king_sq ^ 56] + MG_MATERIAL_VALUES[5])
+        eg_11 = -(PST_EG[5, black_king_sq ^ 56] + EG_MATERIAL_VALUES[5])
+
+        cnt_0 = np.int32(cnt_0_raw)
+        cnt_1 = np.int32(cnt_1_raw)
+        cnt_2 = np.int32(cnt_2_raw)
+        cnt_3 = np.int32(cnt_3_raw)
+        cnt_4 = np.int32(cnt_4_raw)
+        cnt_5 = np.int32(1)
+        cnt_6 = np.int32(cnt_6_raw)
+        cnt_7 = np.int32(cnt_7_raw)
+        cnt_8 = np.int32(cnt_8_raw)
+        cnt_9 = np.int32(cnt_9_raw)
+        cnt_10 = np.int32(cnt_10_raw)
+        cnt_11 = np.int32(1)
+
+        mg_score = np.int32(mg_0 + mg_1 + mg_2 + mg_3 + mg_4 + mg_5 + mg_6 + mg_7 + mg_8 + mg_9 + mg_10 + mg_11)
+        eg_score = np.int32(eg_0 + eg_1 + eg_2 + eg_3 + eg_4 + eg_5 + eg_6 + eg_7 + eg_8 + eg_9 + eg_10 + eg_11)
+
+        piece_counts = (cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_5, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, cnt_11)
+
+        # Game phase from non-pawn material (runtime N/B/R/Q MG values when use_ew)
+        w_npm = (cnt_1 * mat_1_mg + cnt_2 * mat_2_mg + cnt_3 * mat_3_mg + cnt_4 * mat_4_mg)
+        b_npm = (cnt_7 * mat_1_mg + cnt_8 * mat_2_mg + cnt_9 * mat_3_mg + cnt_10 * mat_4_mg)
+        npm = np.int32(w_npm + b_npm)
+        midgame_limit, endgame_limit = _phase_limits_from_material(
+            mat_1_mg, mat_2_mg, mat_3_mg, mat_4_mg
+        )
+        npm_clamped = npm
+        if npm_clamped < endgame_limit:
+            npm_clamped = endgame_limit
+        elif npm_clamped > midgame_limit:
+            npm_clamped = midgame_limit
+        phase_denominator = midgame_limit - endgame_limit
+        if phase_denominator <= 0:
+            phase = np.int32(PHASE_MIDGAME)
+        else:
+            phase = np.int32(((npm_clamped - endgame_limit) * PHASE_MIDGAME) // phase_denominator)
+
+        # --- Material Imbalance ---
+        mg_imb, eg_imb = compute_imbalance(
+            cnt_0, cnt_1, cnt_2, cnt_3, cnt_4,
+            cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, use_ew)
+        mg_score = np.int32(mg_score + mg_imb)
+        eg_score = np.int32(eg_score + eg_imb)
 
     # --- Lazy Evaluation Checkpoint ---
     if lazy:

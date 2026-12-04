@@ -11,12 +11,14 @@ from chess_engine.classical_old.move_generator import (
     _is_in_check_jit, has_sufficient_material,
     generate_pseudo_legal_moves_buffer, generate_pseudo_legal_captures_buffer,
     generate_pseudo_legal_quiets_buffer, generate_legal_moves,
+    generate_evasions_buffer, generate_evasion_captures_buffer,
+    generate_evasion_quiets_buffer,
     is_square_attacked, is_square_attacked_with_occ, is_move_pseudo_legal,
     get_blockers_for_king,
     PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS, get_bishop_attacks, get_rook_attacks
 )
 from chess_engine.classical_old.bitboard_utils import (
-    get_lsb_index, count_bits, LINE_BB, SQUARES_BETWEEN, ROOK_RAYS,
+    get_lsb_index, count_bits, LINE_BB, SQUARES_BETWEEN, ROOK_RAYS, BISHOP_RAYS,
 )
 from chess_engine.classical_old.board_operations import make_move, unmake_move, make_null_move
 from chess_engine.classical_old.move import (
@@ -648,7 +650,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             return np.int32(eval_score), q_nodes
 
         # We must generate ALL legal moves (evasions).
-        move_count = generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply)
+        move_count = generate_evasions_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply)
         if move_count == 0:
             # Checkmate
             return np.int32(-MATE_SCORE + ply), q_nodes
@@ -1195,7 +1197,15 @@ def get_next_move(
                 return move
             
         elif mp_stage == STAGE_GEN_CAPTURES:
-            search_context.mp_captures_end[ply] = generate_pseudo_legal_captures_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply)
+            if is_in_check:
+                search_context.mp_captures_end[ply] = generate_evasion_captures_buffer(
+                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer,
+                    ply, int(in_check_checker_count), in_check_evasion_targets,
+                )
+            else:
+                search_context.mp_captures_end[ply] = generate_pseudo_legal_captures_buffer(
+                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply
+                )
             if is_in_check and search_context.diag_enabled:
                 generated_captures = search_context.mp_captures_end[ply]
                 for capture_idx in range(generated_captures):
@@ -1264,7 +1274,15 @@ def get_next_move(
                 
         elif mp_stage == STAGE_GEN_QUIETS:
             captures_end = search_context.mp_captures_end[ply]
-            search_context.mp_quiets_end[ply] = generate_pseudo_legal_quiets_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply, captures_end)
+            if is_in_check:
+                search_context.mp_quiets_end[ply] = generate_evasion_quiets_buffer(
+                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer,
+                    ply, captures_end, int(in_check_checker_count), in_check_evasion_targets,
+                )
+            else:
+                search_context.mp_quiets_end[ply] = generate_pseudo_legal_quiets_buffer(
+                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply, captures_end
+                )
             if is_in_check and search_context.diag_enabled:
                 generated_quiets = search_context.mp_quiets_end[ply]
                 for quiet_idx in range(captures_end, generated_quiets):
@@ -2205,12 +2223,12 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     pinned_us_s = pinned_white if side_to_move_s == WHITE else pinned_black
     all_occ_s = occupancy_bbs[2]
 
-    # P3 shadow diagnostics: build checker/evasion geometry only while
-    # diagnostics are enabled.  Production ordering remains the baseline.
+    # Compute checker/evasion geometry whenever in check (used by T-2 staged evasion
+    # generators and P3 shadow diagnostics).
     main_checkers_s = np.uint64(0)
     main_evasion_targets_s = np.uint64(0)
     main_checker_count_s = np.int32(0)
-    if is_currently_in_check and search_context.diag_enabled:
+    if is_currently_in_check:
         _diag_add(search_context, DIAG_MAIN_IN_CHECK_NODE)
         opponent_offset_s = 6 if opponent_side_s == BLACK else 0
         main_checkers_s |= (
@@ -2221,16 +2239,18 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             piece_bbs[opponent_offset_s + KNIGHT]
             & KNIGHT_ATTACKS[our_king_sq_s]
         )
-        main_checkers_s |= (
-            (piece_bbs[opponent_offset_s + BISHOP]
-             | piece_bbs[opponent_offset_s + QUEEN])
-            & get_bishop_attacks(our_king_sq_s, all_occ_s)
+        diag_checkers_s = (
+            piece_bbs[opponent_offset_s + BISHOP]
+            | piece_bbs[opponent_offset_s + QUEEN]
         )
-        main_checkers_s |= (
-            (piece_bbs[opponent_offset_s + ROOK]
-             | piece_bbs[opponent_offset_s + QUEEN])
-            & get_rook_attacks(our_king_sq_s, all_occ_s)
+        if diag_checkers_s & BISHOP_RAYS[our_king_sq_s]:
+            main_checkers_s |= get_bishop_attacks(our_king_sq_s, all_occ_s) & diag_checkers_s
+        orth_checkers_s = (
+            piece_bbs[opponent_offset_s + ROOK]
+            | piece_bbs[opponent_offset_s + QUEEN]
         )
+        if orth_checkers_s & ROOK_RAYS[our_king_sq_s]:
+            main_checkers_s |= get_rook_attacks(our_king_sq_s, all_occ_s) & orth_checkers_s
         main_checkers_s |= (
             piece_bbs[opponent_offset_s + KING]
             & KING_ATTACKS[our_king_sq_s]

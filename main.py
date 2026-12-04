@@ -63,7 +63,7 @@ def uci_loop():
     # Phase 1a history tables (restored from classical_old shapes)
     killer_moves = np.zeros(MAX_PLY * 2, dtype=np.uint16)
     history_table = np.zeros((12, 64), dtype=np.int32)
-    butterfly_history = np.zeros((64, 64), dtype=np.int32)
+    butterfly_history = np.zeros((2, 64, 64), dtype=np.int16)
     continuation_history = np.zeros((5, 12, 64, 12, 64), dtype=np.int16)
     capture_history = np.zeros((12, 64, 6), dtype=np.int32)
     pawn_history = np.full((8192, 12, 64), -1238, dtype=np.int16)
@@ -208,6 +208,7 @@ def uci_loop():
                 global_search_context.pawn_table_keys.fill(np.uint64(0xFFFFFFFFFFFFFFFF))
                 global_search_context.pawn_table_w_king_sq.fill(-1)
                 global_search_context.pawn_table_b_king_sq.fill(-1)
+                global_search_context.material_table['key'].fill(np.uint64(0xFFFFFFFFFFFFFFFF))
                 global_search_context.stop_flag[0] = False
                 for hc in helper_search_contexts:
                     reset_search_context(hc)

@@ -42,7 +42,7 @@ def make_search_context(tt_mb: int = 16) -> SearchContext:
     tt = create_transposition_table(tt_mb)
     killer_moves = np.zeros(MAX_PLY * 2, dtype=np.uint16)
     history_table = np.zeros((12, 64), dtype=np.int32)
-    butterfly_history = np.zeros((64, 64), dtype=np.int32)
+    butterfly_history = np.zeros((2, 64, 64), dtype=np.int16)
     continuation_history = np.zeros((5, 12, 64, 12, 64), dtype=np.int16)
     capture_history = np.zeros((12, 64, 6), dtype=np.int32)
     pawn_history = np.full((8192, 12, 64), -1238, dtype=np.int16)
@@ -64,6 +64,7 @@ def make_search_context(tt_mb: int = 16) -> SearchContext:
 def set_eval_params(ctx: SearchContext, params: dict) -> None:
     """In-place update of live eval_weights array (visible to Numba)."""
     apply_param_dict(ctx.eval_weights, params)
+    ctx.material_table["key"][:] = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 
 def reset_ctx_tables(ctx: SearchContext) -> None:
@@ -93,10 +94,11 @@ def reset_ctx_tables(ctx: SearchContext) -> None:
     ctx.nodes_searched_array[0] = 0
     ctx.stop_flag[0] = False
     ctx.diag_stats[:] = 0
-    # Clear pawn structure TT
+    # Clear pawn structure TT & material TT
     ctx.pawn_table_keys[:] = np.uint64(0xFFFFFFFFFFFFFFFF)
     ctx.pawn_table_w_king_sq[:] = -1
     ctx.pawn_table_b_king_sq[:] = -1
+    ctx.material_table["key"][:] = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 
 def load_openings(path: Optional[Path], limit: int) -> List[str]:

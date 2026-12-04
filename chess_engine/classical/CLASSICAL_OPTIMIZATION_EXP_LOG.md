@@ -1135,3 +1135,68 @@
 * **五項式統計與 SPRT**：**`Pentanomial [0, 0.5, 1, 1.5, 2] = [68, 462, 1088, 491, 60]`**（`WW:60 | WD:290 | WL:111 | DW:201 | DD:931 | DL:270 | LW:46 | LD:192 | LL:68`），**`Penta Elo = +1.04 ± 6.01`**（`95% CI [-4.97, +7.05]`）、`nElo = +1.79 ± 10.34`、`Trinomial Elo = +1.04 ± 6.13`。多模型 Penta LLR：`[0, +10] = -4.21 H0 ❌`（`@459 對 / 918 局`）、`[0, +5] = -0.78 Cont`（`P(H1)=8.5%`，預估仍需 `9,335g`）、`[0, +3] = -0.15`、`[-3, +3] = +0.66`、`[-3, +1] = +0.87`、`[-5, 0] = +1.88`。
 * **搜尋遙測**：`mean_d = 17.83 vs 17.85 (-0.02 ply)`、**`NPS = 272,609 vs 274,244 (-0.6%, Welch t = -4.591, p = 4.41e-6 [顯著下降])`**、`d=10..24` 同深度節點比 `0.988–1.003`。
 * **失敗根因與處置決議**：`E-1` 屬新增 StructRef 欄位與搜尋/評估邏輯之投機型修改，實戰未能降低和棋率（`64.89%` 反高於 `E-2` `63.66%`）、出現雙輸高於雙勝（`LL=68 > WW=60`，推測缺少類似 SF19 `nnueComplexity` 的局面複雜度加權，純常數偏移偶爾將均勢／微劣局拉進冒險分枝），且造成顯著 `-0.6%` NPS 損耗。依紀律將 `constants.py`、`engine_types.py`、`evaluation.py`、`search.py`、`tuner/{constants_snapshot,tunable_eval}.py` 與 [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py) 完整還原至 **`045865a`（`Wave 3-11 E-2`）**（`git diff 045865a` 零位元組差異、`sync_classical_old.py --diff` 邏輯完全一致），並於 [`CLASSICAL_ENGINE_AUDIT_20261122.md`](CLASSICAL_ENGINE_AUDIT_20261122.md#L257) **§六** 明確規劃後續升級路線圖供跨機接續。
+
+---
+
+## Wave 4：路線 A（純 NPS 優化 T-1 → T-2 → T-3，2026-12-04）
+
+> **策略**：依 [`CLASSICAL_ENGINE_AUDIT_20261122.md`](CLASSICAL_ENGINE_AUDIT_20261122.md) §6 路線 A 逐階段實作，每階段嚴格先過單元測試、再過 **5 盤面 Perft depth 1–6**（`11,915,979,654` 節點零誤差）與 **成對交替 NPS 基準** 才進下一階段。`classical_old/` 基準目錄維持凍結未同步。
+
+### 1. 各階段實作與門檻數據
+
+| 階段 | 核心改動 | 5 盤面 Perft D6 | Wave2-20 D10×5（vs `classical_old`） | Diverse-30 D12×3（vs `classical_old`） | 階段間對比 |
+| :---: | :--- | :---: | :---: | :---: | :--- |
+| **`T-1`** | [`constants.py`](constants.py) 新增 `PST_PACKED`（6,144 B）、`PSQT_SCORE_INDEX=9`、`MATERIAL_TABLE_SIZE=8192`；[`fen_parser.py`](fen_parser.py) / [`board_operations.py`](board_operations.py) 增量維護打包雙 32-bit MG/EG PST（11 元組 `unmake_info`）；[`material.py`](material.py) 新增 `probe_material_table`（60-bit 計數 + `ew_sig`）；[`evaluation.py`](evaluation.py) 非王殘局 O(1) 位元檢查早退 + 查表評估（`search_context is None` 保留給 Tuner 路徑）；Sidecar 同步 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py) / [`tuner/tunable_eval.py`](../../tuner/tunable_eval.py) | `11,915,979,654` 節點 `26.154s`（`455.6M NPS`）**all_ok=True** | Weighted `588,511 → 605,673` (**`+2.92%`**)<br>MeanMed `594,845 → 613,229` (**`+3.09%`**)<br>合法局 0/49 節點差異 | Weighted `551,277 → 578,368` (**`+4.91%`**)<br>MeanMed `558,615 → 584,482` (**`+4.63%`**)<br>0/30 節點差異 | Baseline (`classical_old`) → T-1 |
+| **`T-2`** | [`move_generator.py`](move_generator.py) 新增專用將軍解將產生器 `generate_evasions_buffer`、`generate_evasion_captures_buffer`、`generate_evasion_quiets_buffer` 與 O(1) `generate_legal_moves_buffer`；[`search.py`](search.py) QSearch 與主搜尋 `is_in_check` 分支接線使用（並讓 `main_checker_count_s` / `main_evasion_targets_s` 于將軍時無條件計算；`generate_evasions_buffer` 先產生王著法使 QSearch 同分打破平手順序略異，6,053 盤面 / 172 將軍盤面及 147 吃子／靜止分割與 Oracle 100% 集合等價、0 重複） | `11,915,979,654` 節點 `27.233s`（`437.5M NPS`）**all_ok=True** | Weighted `635,328 → 721,788` (**`+13.61%`**)<br>MeanMed `629,142 → 720,107` (**`+14.46%`**)<br>總節點 `778,957 → 773,677` | Weighted `658,048 → 696,241` (**`+5.80%`**)<br>MeanMed `712,899 → 757,039` (**`+6.19%`**) | vs T-1：Wave2-20 `+19.17%` / Diverse-30 `+20.38%` |
+| **`T-3`** | [`move_generator.py`](move_generator.py) 將 `generate_pseudo_legal_moves_buffer` 與 `generate_pseudo_legal_quiets_buffer` 內之易位路徑攻擊檢查移除（僅保留易位權與空格位元掩碼，交由 `generate_legal_moves_buffer` 與 [`search.py`](search.py) 實際走步時驗證）；`is_move_pseudo_legal` 保持完整檢查守護 TT Deep Verify | `11,915,979,654` 節點 `30.730s`（`387.8M NPS`）**all_ok=True** | Weighted `573,640 → 640,679` (**`+11.69%`**)<br>MeanMed `581,348 → 646,534` (**`+11.21%`**)<br>（緊接 D6 溫降期兩側同降，交替比仍 `+11.69%`） | Weighted `679,961 → 754,202` (**`+10.92%`**)<br>MeanMed `757,122 → 838,289` (**`+10.72%`**)<br>`Open_*` / `Cst_2` 全面轉正（+5.5%~+20.3%） | vs T-2：Diverse-30 `+8.32%`（Weighted）/ `+10.73%`（MeanMed） |
+
+### 2. 最終整合驗證（T-1 + T-2 + T-3）
+* **單元測試**：新增 [`tests/test_route_a_nps.py`](../../tests/test_route_a_nps.py) 並與 12 個相關引擎／Tuner／搜尋契約套件合批執行：**`Ran 208 tests in 19.617s OK`**（Zobrist 獨立檢查 10/10 通過）。
+* **JIT 快取與編譯品質**：冷靜重匯 `warm_import_s = 5.253s`、`warmup_s = 0.165s`（共 **`5.418s`**）；`_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit`、`is_square_attacked`、`get_pinned_pieces` 皆維持 **`1` 過載**；`__pycache__/*.nbc` 掃描 **`0` `.numba.unresolved$`** 符號。
+* **長序列診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`）**：
+  * `16×24 @ 300,000 n` 固定重播暖深度：`Old mean_d=16.09 (NPS 590,601) → New mean_d=16.06 med=16 (NPS 632,279, +7.1%)`（`Δd = -0.029 ± 0.155`）。
+  * 完整 EPD 解題：
+    * `@ D12`：Tactical `158/240 → 162/240`、Fortress `8/154 → 10/154`（`-0.54%` 節點）。
+    * `@ 300k nodes`：Tactical `166/240 (NPS 580,095) → 173/240 (NPS 599,018, +3.3%)`、Fortress `8/154 (NPS 586,247) → 10/154 (NPS 643,109, +9.7%)`。
+  * **處置決議**：於實戰驗證與審計確認不退步後正式接納，執行 `python tools/sync_classical_old.py --sync-code` 並補齊衍生常數表 `PST_PACKED` 至 [`classical_old/constants.py`](../classical_old/constants.py)（`--diff-constants` 與 `--diff-code` 完全一致），固化為 Wave 4-2 基準。
+
+---
+
+## Wave 4-2：`S-9c` 分色 `butterfly_history` + `S-9d` 單編譯消融決策（2026-12-04）
+
+> **基準**：已同步 Route A（`T-1 + T-2 + T-3`）[`classical_old/`](../classical_old/)。
+
+### 1. `S-9c`：分色 `butterfly_history[2, 64, 64] int16`（Bug #19）
+* **設計與修改**：
+  1. [`engine_types.py`](engine_types.py)：將 `SearchContext.butterfly_history` 由 `(64, 64) int32` 改為 `(2, 64, 64) int16`（維持 **16 KiB**、重用 `_sc_get_i16_3d`、`create_smp_helper_context` 同步更新，並對舊型別傳入保留安全回退）。
+  2. [`search_heuristics.py`](search_heuristics.py)：`update_butterfly_history(butterfly_table, side, from_sq, to_sq, bonus)` 改以 `np.int32` 中間值計算重力公式避免 `int16` 乘法溢位；`update_quiet_stats_on_tt_hit`、`get_quiet_stat_score`、`get_quiet_ordering_score`、`get_quiet_stat_components` 與 `score_quiets` 統一依行棋色／`piece_type < 6` 索引 `side`（`get_lmr_stat_score` 保持不含 `butterfly_history` 契約）。
+  3. [`search.py`](search.py)：最佳靜止步、fail-low 靜止步懲罰、對手前步 fail-low 獎勵（使用 `prev_piece < 6` 而非當前行棋方）、P4 影子診斷與 `_age_history_tables_jit`（3D `int16` 截斷衰減 `729/1024`）全面對齊分色索引。
+  4. 呼叫端與診斷測試同步：[`main.py`](../../main.py)、[`tools/hist_diag_bench.py`](../../tools/hist_diag_bench.py)、[`tune_eval_match/inprocess_match.py`](../../tune_eval_match/inprocess_match.py)、[`diagnostics/long_warm_bench.py`](../../diagnostics/long_warm_bench.py)、[`diagnostics/variant_ab.py`](../../diagnostics/variant_ab.py)、[`tests/test_history.py`](../../tests/test_history.py) 與 [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)（新增 `TestWave4S9cColorButterflyHistory`）。
+* **診斷結果（vs 已同步 Route A `classical_old/`）**：
+  * **單向重播自偏澄清**：因本機未設 Stockfish 執行檔，`long_warm_bench` 預設走 `old-PV` 重播（`OLD-PV` `80.22M → 89.29M, +11.30%`），實測 `NEW-PV` 反向卻為 `85.66M → 73.27M (-14.46%)`；經核對 10,000 次隨機 `int16` 重力計算 100% 位元一致、FEN 16 在 `d=1..3` 零分歧、`d=4` 起於跨色格產生合理排序分支。
+  * **對稱雙軌交叉重播（`OLD-PV` + `NEW-PV` 無偏合併）**：
+    * **`48×24 @ D13`（TT 保留）**：`165,883,909 → 162,564,422`（**`-2.00%`** 總節點）。
+    * **`16×24 @ 300k n`（`n = 768` plies）**：NPS `648,213 → 665,058`（`+2.6%`）與 `652,831 → 681,384`（`+4.4%`），`Δd = -0.122 ± 0.101`。
+  * **完整 EPD 解題（`S-9c` vs Route A `classical_old`）**：
+    * **`@ D12`**：Tactical `163/240 (21,662,883 n) → 159/240 (21,582,137 n, -0.37%)`；Fortress `10/154 (11,504,596 n) → 10/154 (12,306,306 n, +6.97%)`。
+    * **`@ 300k n`**：Tactical **`171/240 → 175/240`（+4 題）**；Fortress `10/154 (17.08d) → 9/154 (17.15d, NPS +4.1%)`。
+
+### 2. `S-9d`：深度縮放 `partial_insertion_sort_moves` / `GOOD_QUIET_THRESHOLD` 單編譯消融（❌ 駁回）
+在 `S-9c` 上以單次編譯掃描鉤子共享 `classical_old` 中立軌跡（`48×24 @ D13`）與 240/154 EPD（D12 & 300k），結果均未達接納門檻（D13 `>= -1.5%` 且 300k / EPD 不退步）：
+
+| 變體 | `sort_limit` / `good_thr` | `48×24 @ D13` vs `ctrl_s9c` | Stage B（300k `Δd` & EPD） | 處置 |
+| :--- | :---: | :---: | :--- | :---: |
+| `ctrl_s9c` | `-1200` / `-1200` | `89,292,709` (`+0.00%`, `gm=1.0000`) | `16.09d` / Tac `159@D12, 175@300k` / Fort `10@D12, 9@300k` | **保留** |
+| `coupled_{300..1800}` | `-K*d` / `-K*d` | `+0.36% .. +3.21%`（全數膨脹） | — | ❌ 淘汰 |
+| `floor2400_{1200..3560}` | `-K*d` / `-2400` | `+2.40% .. +6.53%`（全數膨脹） | — | ❌ 淘汰 |
+| `sortonly_600` / `2000` | `-K*d` / `-1200` | `+2.34%` / `+2.80%` | — | ❌ 淘汰 |
+| `sortonly_1200` | `-1200*d` / `-1200` | `88,614,478` (`-0.76%`, `gm=1.0100`, `gm_ply=1.0490`) | `16.14d (+0.047)` / Tac `163@D12, 175@300k` / Fort `11, 14` | ❌ 未達 `-1.5%` 且 `gm_ply` 劣於 1 |
+| `sortonly_3560` | `-3560*d` / `-1200` | `88,062,275` (`-1.38%`, `gm=0.9959`, `gm_ply=1.0249`) | `16.13d (+0.042)` / Tac `155@D12 (-4), 172@300k (-3)` | ❌ 戰術雙退步且未達 `-1.5%` |
+
+* **決議**：全面移除 `S-9d` 臨時掃描鉤子，僅保留純淨 **`S-9c`**。
+
+### 3. 純淨 `S-9c` 最終整合驗證
+* **單元測試**：14 個相關套件聯合批次 **`Ran 218 tests in 26.608s OK`**（含 [`tests/test_history.py`](../../tests/test_history.py) 與 `TestWave4S9cColorButterflyHistory`）。
+* **JIT 快取與潔淨度**：`warm_import_s = 5.494s`、`warmup_s = 0.173s`（共 **`5.667s`**）；`_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit` 與 `_age_history_tables_jit` 皆為 **`1` 過載**、`__pycache__/*.nbc` 為 **`0` `.numba.unresolved$`**；確認無任何臨時掃描鉤子殘留，待 Colab `300k nodes` SPRT `[0, +5]` 實戰驗收。
+
+

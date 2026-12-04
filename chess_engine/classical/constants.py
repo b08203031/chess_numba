@@ -91,6 +91,19 @@ PST_EG = np.array([
     [-61, -54, -47, -31, -35, -45, -56, -70, -54, -35, -32, -16, -22, -35, -31, -60, -43, -16, -12, -8, -8, -12, -23, -41, -32, -6, -4, 10, 14, 3, -6, -23, -28, 3, 8, 20, 20, 15, 1, -14, -42, -16, -8, -1, 6, -8, -20, -31, -45, -33, -18, -7, 2, -18, -25, -51, -70, -51, -39, -33, -34, -40, -42, -75],
     [-52, -31, -23, -23, -38, -31, -33, -63, -25, -26, -11, -10, -10, -10, -19, -33, -39, -12, 7, 9, 7, 3, -8, -30, -29, -8, 31, 31, 23, 22, -2, -24, -20, 1, 33, 41, 38, 38, 6, -27, -26, -7, 30, 28, 29, 27, -8, -25, -29, -6, -3, -2, -6, -7, -11, -31, -57, -40, -39, -24, -9, -24, -34, -48],
 ], dtype=np.int32)
+
+# Packed incremental PST table (6,144 B << 1 MB Numba cache limit):
+# White (0..5): +(eg << 32 | mg), Black (6..11): -(eg << 32 | mg) at sq^56.
+# Pure PST only (material values stay in eval_weights / material hash table).
+PST_PACKED = np.zeros((12, 64), dtype=np.uint64)
+for _pt in range(6):
+    for _sq in range(64):
+        _w_mg = int(PST_MG[_pt, _sq])
+        _w_eg = int(PST_EG[_pt, _sq])
+        PST_PACKED[_pt, _sq] = np.uint64(((_w_eg << 32) + _w_mg) & 0xFFFFFFFFFFFFFFFF)
+        _b_mg = -int(PST_MG[_pt, _sq ^ 56])
+        _b_eg = -int(PST_EG[_pt, _sq ^ 56])
+        PST_PACKED[_pt + 6, _sq] = np.uint64(((_b_eg << 32) + _b_mg) & 0xFFFFFFFFFFFFFFFF)
 # =============================================================================
 # --- Other Evaluation Constants / 其他評估常量 ---
 # =============================================================================
@@ -792,6 +805,9 @@ PAWN_KEY_INDEX = 5
 MINOR_KEY_INDEX = 6
 NON_PAWN_KEY_WHITE_INDEX = 7
 NON_PAWN_KEY_BLACK_INDEX = 8
+PSQT_SCORE_INDEX = 9
+MATERIAL_TABLE_SIZE = 8192
+MATERIAL_TABLE_MASK = np.uint64(8191)
 
 # --- Aspiration Windows / 期望窗口 (Wave 3-2 S-10: SF19 effort-weighted averageScore) ---
 ASPIRATION_WINDOW_MIN = 10         # HCE 適配最低初始窗口 (S-10; was 15)

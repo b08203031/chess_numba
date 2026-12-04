@@ -191,7 +191,7 @@
 | **S-6** | **SF19 `DEPTH_UNSEARCHED` 純評估 TT 快取 + 非覆寫時保留 `best_move`**（搭配 Bug #2、#3、#8） | `types.h:234-241`, `tt.cpp:51-52, 104-121`, `search.cpp:853, 1750` | **+5–12 Elo + NPS** / 低–中 | 利用既有 16B `tt_entry_dtype` 的 `uint8 depth` 編碼，零 schema 破壞。 |
 | **S-7** | **歷史回饋升級（已排除 P4 post-LMR）**：(a) 動態 `bonusScale` fail-low 安靜步 + 先前吃子 fail-low 獎勵；(b) 深度加權 Continuation History + `CMHCMultipliers` + `inCheck` 2-ply 上限；(c) TT 截斷時懲罰對手前手早期安靜步 | `search.cpp:886-888, 1579-1609, 2017-2041` | **+6–15 Elo** / 低 | 嚴格單軸 SPRT + warm-sequence 檢驗；新增 128B `captured_piece_stack`。 |
 | **S-8** | **LMR 負減步延伸（`d = search_depth + 1` + `PvNode` 寬免）與 SE 精化**（奇異 `depth++`、`cutoffCnt += (ext < 2) || PvNode`、Multi-Cut 校正歷史、`is_shuffling`、`MIN_SINGULAR_DEPTH + tt_pv`） | `search.cpp:153-160, 1246-1287, 1369-1373, 1529` | **+6–12 Elo** / 低–中 | 純整數邏輯；避開已否決的 E52 `double_ext_min_depth=7`。 |
-| **S-9** | **分色 `butterfly_history[2, 64, 64] int16`、隨深度縮放 `partial_insertion_sort(-K*depth)`，及協同校正 `GOOD_QUIET_THRESHOLD`／歷史老化策略** | `history.h:128, 132`, `movepick.cpp:280, 324`, `search.cpp:326-330` | **+5–12 Elo** / 低–中 | 維持 16 KiB；拆為 3 次單軸 SPRT。 |
+| **S-9** | **分色 `butterfly_history[2, 64, 64] int16`（✅ `S-9c` 已實作待 SPRT）**、隨深度縮放 `partial_insertion_sort(-K*depth)`（❌ `S-9d` 消融駁回）、及歷史老化策略（✅ `S-9a/S-9b` 已同步） | `history.h:128, 132`, `movepick.cpp:280, 324`, `search.cpp:326-330` | **+5–12 Elo** / 低–中 | `S-9c` 維持 16 KiB（`int32` 重力公式防溢位，218/218 測試全過、D13 對稱 `-2.00%`、Tac@300k `171→175`）；`S-9d` 12 組消融最高僅 `-1.38%` 且掉戰術已駁回。 |
 | **S-10** | **Lazy SMP `SharedHistories`（以 `np.frombuffer` 共享 `pawn_history` + 5 張 `correction_history`）+ SF19 `averageScore` 根層抱負視窗** | `search.cpp:88, 117, 171, 376, 2056` | **+5–15 Elo（4T+ SMP）** / 低 | 零 StructRef 欄位變動，並為每條 Helper 省下 ~13–19 MiB RAM。 |
 | **S-11** | **精簡 TT 條目打包（12B 含校驗 5-way 或 10B 3-way）+ `mul_hi64` 支援非 2 的冪次 Hash 大小** | `tt.cpp:37-95, 168-175, 294-296` | **+4–10 Elo（固定 Hash）** / 中 | 每 MB 多存 25–50% 條目；5 行 LLVM `@intrinsic` 實作 `mul_hi64`。 |
 | **S-12** | **NMP 後 `improving |= static >= beta`、RFP 納入 `opponentWorsening` 與 `abs(corr)` 裕度、50 步高半步時降級 TT 將死分** | `search.cpp:1002-1004, 1046, 1928-1949` | **+4–8 Elo** / 極低 | 各 1–10 行，防止 8-ply `RULE50_KEYS` 分桶引發將死幻覺。 |
@@ -262,15 +262,17 @@
 
 > 截至 `Wave 3-11 (E-2)` 同期，`classical/` 與 [`classical_old/`](../classical_old/) 已達完全一致且乾淨的衛冕基準；從 `Wave 3-2` 至 `3-11`（`S-10`、`S-5`、`S-2`、`S-7`、`S-9a`、`S-9b`、`S-12`、`S-6a`、`E-2`）累計吃下原清單絕大多數高 ROI 固定節點搜尋紅利。接下來要再顯著突破棋力，**推薦按以下四條主線推進**（跨機 `git pull origin main` 後即可直接接續）：
 
-### 路線 A（最高確定性限時紅利 — 推薦首選）：限時 NPS 架構升級（`T-1`、`T-2`、`T-3`）
+### 路線 A（最高確定性限時紅利 — ✅ `T-1 / T-2 / T-3` 已同步至 `classical_old/` 成為新基準，2026-12-04）：限時 NPS 架構升級（`T-1`、`T-2`、`T-3`）
 
 固定 `300k nodes` 已接近現行單步效率平台；**改在限時賽（例如 `--time-ms 500` 或 `250`, `--sprt-elo0 0 --sprt-elo1 5`）直接把 eval 與 movegen 省下的時間換成更深搜尋**，確定性最高：
 
-| 代號 | 升級內容 | SF 參考 | 預期效益 | 驗證關卡 |
+| 代號 | 升級內容 | SF 參考 | 預期效益 | 驗證關卡與實測狀態 |
 | :---: | :--- | :--- | :---: | :--- |
-| **`T-1`** | **增量 PST + 每執行緒 8,192 格 Material Hash Table**（~192 KiB 放於 `SearchContext` StructRef，僅於 `eval_weights` 變動時清空；嚴守 ≤ 1 MB cache 規範） | `stockfish_11/src/material.cpp:118-217` | 評估提速 **`+12–20%`／限時 `+8–15 Elo`** | 1. 固定深度（如 30 盤面 D12）節點／著法／評分 **100% 恆等**（zero tree diff）<br>2. 單軸 Colab 限時賽 SPRT `[0, +5]` |
-| **`T-2`** | **專屬 `generate_evasions_buffer`**（被將軍時直接在生成端排除 84.27% 非法候選，取代生成後過濾；避開已淘汰之 P3 後壓縮） | `stockfish_repo/src/movegen.cpp:207-240` | **`+4–8% NPS`／限時 `+5–10 Elo`** | 1. Perft d1–5（Startpos + **Kiwipete depth 5**）<br>2. 節點與選步恆等 + 限時賽 `[0, +5]` |
-| **`T-3`** | **延遲易位路徑受攻檢查至 pre-make 合法性驗證**（減少非易位分支在 MoveGen 階段的 `is_square_attacked` 呼叫） | `stockfish_repo/src/movegen.cpp:234-237` | 開中局 **`+1–2% NPS`** | Perft d1–5（含 Kiwipete d5）+ 節點恆等 + 限時賽 `[-5, 0]`／`[0, +5]` |
+| **`T-1`** | **增量 PST（6,144 B `PST_PACKED` + `PSQT_SCORE_INDEX=9`）+ 每執行緒 8,192 格 `MaterialTable` Hash（60-bit 計數 + `ew_sig`）+ 非王殘局 O(1) 位元檢查早退** | `stockfish_11/src/material.cpp:118-217` | 評估提速 **`+12–20%`／限時 `+8–15 Elo`** | ✅ **已實作並同步基準**（181 單元測試、Zobrist 10/10、5 盤面 Perft d1–6 `11,915,979,654` 節點零誤、`49/49` 合法 FEN 節點恆等；成對 NPS `Wave2-20 +2.92%` / `Diverse-30 +4.91%`） |
+| **`T-2`** | **專屬 `generate_evasions_buffer`、`generate_evasion_captures_buffer`、`generate_evasion_quiets_buffer` 與 O(1) `generate_legal_moves_buffer`** | `stockfish_repo/src/movegen.cpp:207-240` | **`+4–8% NPS`／限時 `+5–10 Elo`** | ✅ **已實作並同步基準**（181 單元測試、Zobrist 10/10、5 盤面 Perft d1–6 零誤、6,053 盤面 / 172 將軍盤面集合與分割 100% 等價；成對 NPS `Wave2-20 +13.61%` [vs T1 +19.17%]、`Diverse-30 +5.80%` [vs T1 +20.38%]） |
+| **`T-3`** | **延遲 `generate_pseudo_legal_moves_buffer` / `generate_pseudo_legal_quiets_buffer` 易位路徑受攻檢查至合法性驗證**（保留 `is_move_pseudo_legal` 守護 TT Deep Verify） | `stockfish_repo/src/movegen.cpp:234-237` | 開中局 **`+1–2% NPS`** | ✅ **已實作並同步基準**（208 單元測試含 `test_route_a_nps.py`、Zobrist 10/10、5 盤面 Perft d1–6 零誤；成對 NPS `Wave2-20 +11.69%`、`Diverse-30 +10.92%` [vs T2 `+8.32%`]；`long_warm_bench` `@300k` `590,601 → 632,279 (+7.1%)`、Tactical `166→173/240`、Fortress `8→10/154`） |
+
+> * **最新進度（2026-12-04）**：已將 Route A 正式同步至 `classical_old/`，並實作 **Wave 4-2 (`S-9c` 分色 `butterfly_history[2, 64, 64] int16`)**（`S-9d` 消融因最高僅 `-1.38%` 且戰術退步已駁回），見 [`CLASSICAL_OPTIMIZATION_EXP_LOG.md`](CLASSICAL_OPTIMIZATION_EXP_LOG.md) Wave 4-2。
 
 ### 路線 B（評估品質躍升）：基於 `S-6a + E-2` 新搜尋基線重調 HCE 權重
 

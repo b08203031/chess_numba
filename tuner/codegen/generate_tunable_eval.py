@@ -295,6 +295,7 @@ def get_2d_val(theta, base_idx, row, col_size, col):
     # Function list that need theta parameter
     funcs = [
         "compute_imbalance",
+        "probe_material_table",
         "_material_mg_eg",
         "_passed_rank_bonus",
         "evaluate_shelter_aligned",

@@ -591,6 +591,8 @@ def _reset_context(
     ctx.pawn_table_keys[:] = np.uint64(0xFFFFFFFFFFFFFFFF)
     ctx.pawn_table_w_king_sq[:] = -1
     ctx.pawn_table_b_king_sq[:] = -1
+    if hasattr(ctx, "material_table"):
+        ctx.material_table["key"][:] = np.uint64(0xFFFFFFFFFFFFFFFF)
     ctx.game_history_count = 0
     ctx.tt_generation = 0
     ctx.nodes_searched = np.uint64(0)

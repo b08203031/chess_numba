@@ -13,7 +13,8 @@ from chess_engine.classical.engine_types import (
     piece_bbs_signature, occupancy_bbs_signature, game_state_signature, unmake_info_signature
 )
 from chess_engine.classical.constants import (
-    PAWN_KEY_INDEX, MINOR_KEY_INDEX, NON_PAWN_KEY_WHITE_INDEX, NON_PAWN_KEY_BLACK_INDEX, BB_SQUARES
+    PAWN_KEY_INDEX, MINOR_KEY_INDEX, NON_PAWN_KEY_WHITE_INDEX, NON_PAWN_KEY_BLACK_INDEX,
+    PSQT_SCORE_INDEX, PST_PACKED, BB_SQUARES,
 )
 
 # --- Piece Type Constants / 棋子類型常量 ---
@@ -116,16 +117,20 @@ def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.n
     occupancy_bbs[side] ^= move_mask
     occupancy_bbs[2] ^= move_mask
 
-    # --- Pawn/Minor/Non-Pawn Key Update (Movement) ---
+    # --- Pawn/Minor/Non-Pawn Key & PSQT Score Update (Movement) ---
     pawn_key = game_state[PAWN_KEY_INDEX]
     minor_key = game_state[MINOR_KEY_INDEX]
     np_white_key = game_state[NON_PAWN_KEY_WHITE_INDEX]
     np_black_key = game_state[NON_PAWN_KEY_BLACK_INDEX]
+    psqt_score = game_state[PSQT_SCORE_INDEX]
     
     old_pawn_key = pawn_key
     old_minor_key = minor_key
     old_np_white_key = np_white_key
     old_np_black_key = np_black_key
+    old_psqt_score = psqt_score
+
+    psqt_score = np.uint64(psqt_score - PST_PACKED[moving_piece_bb_idx, from_sq] + PST_PACKED[moving_piece_bb_idx, to_sq])
 
     if moving_piece_type == PAWN:
         pawn_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, from_sq]
@@ -157,6 +162,7 @@ def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.n
         # Update Zobrist key for captured piece (remove) / 更新被吃棋子的 Zobrist 鍵（移除）
         key ^= PIECE_SQUARE_KEYS[captured_piece_bb_idx, to_sq]
         occupancy_bbs[2] ^= capture_mask
+        psqt_score = np.uint64(psqt_score - PST_PACKED[captured_piece_bb_idx, to_sq])
         
         # --- Pawn/Minor/Non-Pawn Key Update (Capture) ---
         if captured_piece_type == PAWN:
@@ -186,6 +192,7 @@ def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.n
         # 鍵值已更新為兵移動到 'to_sq'。我們需要撤銷該操作並應用升變後棋子的鍵值。
         key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, to_sq]
         key ^= PIECE_SQUARE_KEYS[promo_piece_bb_idx, to_sq]
+        psqt_score = np.uint64(psqt_score - PST_PACKED[moving_piece_bb_idx, to_sq] + PST_PACKED[promo_piece_bb_idx, to_sq])
         
         # --- Pawn/Minor/Non-Pawn Key Update (Promotion) ---
         # The pawn moved to 'to_sq' (XORed in by standard move logic), but then it was promoted.
@@ -217,6 +224,7 @@ def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.n
         # Captured pawn removed from captured_pawn_sq
         pawn_key ^= PIECE_SQUARE_KEYS[captured_pawn_bb_idx, captured_pawn_sq]
         occupancy_bbs[2] ^= capture_mask
+        psqt_score = np.uint64(psqt_score - PST_PACKED[captured_pawn_bb_idx, captured_pawn_sq])
 
     elif flag == SPECIAL_MOVE_FLAG_CASTLING:
         king_side_castle = to_sq > from_sq
@@ -229,6 +237,7 @@ def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.n
         # Update Zobrist key for moving rook / 更新移動車的 Zobrist 鍵
         key ^= PIECE_SQUARE_KEYS[rook_bb_idx, rook_from_sq]
         key ^= PIECE_SQUARE_KEYS[rook_bb_idx, rook_to_sq]
+        psqt_score = np.uint64(psqt_score - PST_PACKED[rook_bb_idx, rook_from_sq] + PST_PACKED[rook_bb_idx, rook_to_sq])
         
         # Castling only involves King and Rook (both non-pawns). King is already updated in main movement block.
         # We need to update the Rook in the non_pawn_key.
@@ -275,6 +284,7 @@ def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.n
     game_state[MINOR_KEY_INDEX] = minor_key
     game_state[NON_PAWN_KEY_WHITE_INDEX] = np_white_key
     game_state[NON_PAWN_KEY_BLACK_INDEX] = np_black_key
+    game_state[PSQT_SCORE_INDEX] = psqt_score
 
     return (
         np.int8(moving_piece_type),
@@ -286,7 +296,8 @@ def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.n
         old_pawn_key,
         old_minor_key,
         old_np_white_key,
-        old_np_black_key
+        old_np_black_key,
+        old_psqt_score,
     )
 
 @numba.jit(numba.void(
@@ -304,7 +315,7 @@ def unmake_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np
         move (np.uint16): 要撤銷的移動。
         unmake_info (tuple): `make_move` 返回的撤銷信息。
     """
-    moving_piece_type, captured_piece_type, old_castling_rights, old_ep_square, old_halfmove_clock, old_zobrist_key, old_pawn_key, old_minor_key, old_np_white_key, old_np_black_key = unmake_info
+    moving_piece_type, captured_piece_type, old_castling_rights, old_ep_square, old_halfmove_clock, old_zobrist_key, old_pawn_key, old_minor_key, old_np_white_key, old_np_black_key, old_psqt_score = unmake_info
 
     side = 1 - game_state[0]
 
@@ -396,6 +407,7 @@ def unmake_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np
     game_state[MINOR_KEY_INDEX] = old_minor_key
     game_state[NON_PAWN_KEY_WHITE_INDEX] = old_np_white_key
     game_state[NON_PAWN_KEY_BLACK_INDEX] = old_np_black_key
+    game_state[PSQT_SCORE_INDEX] = old_psqt_score
 
 @numba.jit(numba.void(game_state_signature), nopython=True, cache=True, boundscheck=False, fastmath=True)
 def make_null_move(game_state: np.ndarray):

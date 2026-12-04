@@ -64,7 +64,7 @@ def _make_new_ctx(tt_mb: int = 32):
         np.zeros(MAX_PLY * 2, dtype=np.uint16),
         np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
         np.zeros((12, 64), dtype=np.int32),
-        np.zeros((64, 64), dtype=np.int32),
+        np.zeros((2, 64, 64), dtype=np.int16),
         np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
         np.zeros((12, 64, 6), dtype=np.int32),
         np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
@@ -108,9 +108,10 @@ def _age_decay_cont78_lph2(ctx):
     for i in range(ht.shape[0]):
         for j in range(ht.shape[1]):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * 729, 1024))
-    for i in range(bh.shape[0]):
-        for j in range(bh.shape[1]):
-            bh[i, j] = np.int32(trunc_div(bh[i, j] * 729, 1024))
+    for s in range(bh.shape[0]):
+        for i in range(bh.shape[1]):
+            for j in range(bh.shape[2]):
+                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * 729, 1024))
     for i in range(ch.shape[0]):
         for j in range(ch.shape[1]):
             for k in range(ch.shape[2]):
@@ -143,9 +144,10 @@ def _age_decay_cont1516_lph2(ctx):
     for i in range(ht.shape[0]):
         for j in range(ht.shape[1]):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * 729, 1024))
-    for i in range(bh.shape[0]):
-        for j in range(bh.shape[1]):
-            bh[i, j] = np.int32(trunc_div(bh[i, j] * 729, 1024))
+    for s in range(bh.shape[0]):
+        for i in range(bh.shape[1]):
+            for j in range(bh.shape[2]):
+                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * 729, 1024))
     for i in range(ch.shape[0]):
         for j in range(ch.shape[1]):
             for k in range(ch.shape[2]):
@@ -175,9 +177,10 @@ def _age_keep_lph2(ctx):
     for i in range(ht.shape[0]):
         for j in range(ht.shape[1]):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * 729, 1024))
-    for i in range(bh.shape[0]):
-        for j in range(bh.shape[1]):
-            bh[i, j] = np.int32(trunc_div(bh[i, j] * 729, 1024))
+    for s in range(bh.shape[0]):
+        for i in range(bh.shape[1]):
+            for j in range(bh.shape[2]):
+                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * 729, 1024))
     for i in range(lph.shape[0]):
         for j in range(lph.shape[1]):
             lph[i, j] = np.int16(trunc_div(lph[i, j], 2))

@@ -1,5 +1,6 @@
 # chess_engine/fen_parser.py
 import numpy as np
+from chess_engine.classical_old.constants import PST_PACKED
 from chess_engine.classical_old.zobrist import compute_initial_hash
 
 # --- Piece Type and Color Constants (for mapping FEN chars) ---
@@ -155,21 +156,23 @@ def parse_fen(fen_string: str):
     # Pass NumPy arrays directly to the JIT'd function / 直接將 NumPy 陣列傳遞給 JIT 函數
     zobrist_key = compute_initial_hash(piece_bbs, temp_game_state_arr)
 
-    # Compute initial key sets
+    # Compute initial key sets and incremental packed PST score
     pawn_key = np.uint64(0)
     minor_key = np.uint64(0)
     non_pawn_white_key = np.uint64(0)
     non_pawn_black_key = np.uint64(0)
-    
+    psqt_score = 0
+
     from chess_engine.classical_old.zobrist import PIECE_SQUARE_KEYS, get_lsb_index
-    
-    # helper for keys
+
+    # helper for keys and packed PST
     def _add_pieces(pieces_bb, p_idx, is_pawn=False, is_minor=False, is_white=False):
-        nonlocal pawn_key, minor_key, non_pawn_white_key, non_pawn_black_key
+        nonlocal pawn_key, minor_key, non_pawn_white_key, non_pawn_black_key, psqt_score
         temp_bb = pieces_bb
         while temp_bb:
             sq = get_lsb_index(temp_bb)
             key = PIECE_SQUARE_KEYS[p_idx, sq]
+            psqt_score = (psqt_score + int(PST_PACKED[p_idx, sq])) & 0xFFFFFFFFFFFFFFFF
             if is_pawn:
                 pawn_key ^= key
             elif is_minor:
@@ -206,7 +209,8 @@ def parse_fen(fen_string: str):
         pawn_key,
         minor_key,
         non_pawn_white_key,
-        non_pawn_black_key
+        non_pawn_black_key,
+        np.uint64(psqt_score),
     ], dtype=np.uint64)
 
     # --- Sanity Checks / 健全性檢查 ---
