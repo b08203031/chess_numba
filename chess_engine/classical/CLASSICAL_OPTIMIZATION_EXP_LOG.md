@@ -1245,9 +1245,9 @@
 
 ---
 
-## Wave 4-4：`Wave C-1` `_search` 入口 `depth <= 0` 快退 ＋ QS Cuckoo 重複 ＋ 死分支清理 ＋ `_value_from_tt` 補齊（2026-12-04）
+## Wave 4-4：`Wave C-1` `_search` 入口 `depth <= 0` 快退 ＋ QS Cuckoo 重複 ＋ 死分支清理 ＋ `_value_from_tt` 補齊（2026-12-04，✅ 已接納並同步）
 
-> **對照基準**：Commit `4fa85ac`（已同步 Track 1 `SharedHistories` 與 Route A 之 [`classical_old/`](../classical_old/)）；`classical_old/` **尚未同步** Wave C-1，維持作為限時 SPRT 對照基準。
+> **對照與處置**：由 Commit `4fa85ac`（`SharedHistories`）出發；實戰表現良好且獲使用者核准接納，已執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/) 作為 Wave C-2 對照基準。
 
 ### 1. 修改內容
 1. **前置 `depth <= 0` 快退（[`search.py`](search.py) `_search` 入口）**：
@@ -1270,7 +1270,7 @@
   * **完整 EPD 解題**：
     * **`@ D12`**：Tactical `163/240 (21,662,883 n) → 160/240 (17,543,493 n, -19.02%)`；Fortress `10/154 (11,504,596 n) → 9/154 (9,500,013 n, -17.42%)`。跨全集 394 題逐題成對統計為 **`25L / 21G`（McNemar `p = 0.66`，統計持平雜訊）**。
     * **`@ 300k n`**：Tactical `171/240 (15.57d) → 169/240 (16.19d, Δd=+0.62)`；Fortress `10/154 (17.08d) → 8/154 (17.70d, Δd=+0.62)`。
-* **Colab 驗證注意事項（必讀）**：因 Wave C-1 改變了 `depth <= 0` 葉節點計數口徑（修復 `classical_old/` 雙重計數），**Colab SPRT 必須使用固定時間賽（例如 `--time-ms 500` 或 `250`，`SPRT[0, +5]`）**，不可使用固定 `--nodes` 對抗 `classical_old/`（否則等價於給予 New ~18% 額外搜尋算力）。目前僅更新 `classical/`，[`classical_old/`](../classical_old/) 維持於 `4fa85ac`。
+* **處置**：經對戰初期表現良好與使用者核准，已接納並同步至 [`classical_old/`](../classical_old/) 作為 **Wave C-2** 基線（注意：後續跨版比較實測 NPS 時須留意舊版 `4fa85ac` 含 `depth <= 0` 葉節點雙重計數）。
 
 
 

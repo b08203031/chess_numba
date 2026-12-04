@@ -603,6 +603,16 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
         if not _is_in_check_jit(piece_bbs, occupancy_bbs, game_state):
             return np.int32(0), q_nodes
 
+    # Wave C-1 (SF19 search.cpp:1662): upcoming repetition draw detection in QSearch.
+    if (ply > 0 and alpha < 0 and halfmove_clock_qs >= 3
+            and _has_upcoming_repetition_jit(
+                occupancy_bbs, game_state[0], zobrist_key,
+                np.int32(halfmove_clock_qs), np.int32(ply), search_context,
+            )):
+        alpha = np.int32(0)
+        if alpha >= beta:
+            return np.int32(0), q_nodes
+
     # M4: TT Probe in QSearch — avoids re-evaluating positions already in TT
     tt_key = get_tt_key(zobrist_key, int(game_state[3]))  # GHI: halfmove-aware key for TT
     qs_tt_flag, _qs_tt_depth, qs_tt_score_raw, qs_tt_static_eval, qs_tt_is_pv, qs_tt_best_move = probe_tt_snapshot(
@@ -1365,6 +1375,16 @@ search_return_type = numba.types.Tuple([
 # recursive/root calls pass _i32/_u16/_b_true/_b_false to prevent Literal leaks.
 @numba.njit(search_return_type(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.int32, numba.int32, numba.int32, search_context_type, numba.int32, numba.uint16, numba.boolean, numba.boolean), cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_context, ply, excluded_move, is_pv, cut_node):
+    # Wave C-1 (SF19 search.cpp:730): dive into QSearch immediately at depth <= 0
+    # to avoid redundant MDP / repetition / TT probe / in-check checks and double node counting.
+    if depth <= 0 and ply > 0:
+        if ply < MAX_PLY:
+            search_context.pv_table[ply, ply] = NO_MOVE
+        eval_score, q_nodes = quiescence_search(
+            piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, search_context, _i32(0), is_pv,
+        )
+        return (np.int32(eval_score), NO_MOVE, np.uint64(0), q_nodes, np.uint64(0))
+
     # ==========================================
     # PHASE 1: Initialize and Base Cases
     # ==========================================
@@ -1642,14 +1662,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # --- H1: is_in_check MUST be computed before any node-level pruning/sub-searches ---
     is_currently_in_check = _is_in_check_jit(piece_bbs, occupancy_bbs, game_state)
 
-    # --- Depth 0: drop into Quiescence Search ---
-    if depth <= 0:
-        search_context.pv_table[ply, ply] = NO_MOVE
-        eval_score, q_nodes = quiescence_search(
-            piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, search_context, _i32(0), is_pv,
-        )
-        return (np.int32(eval_score), NO_MOVE, nodes_searched, q_nodes, tt_hits)
-
     # --- H2: Static Evaluation & Improving Flag (computed BEFORE any pruning) ---
     # static_score: 對應 SF19 ss->staticEval (純靜態評估 + Correction History，絕不被 tt_score 覆蓋)
     # tt_refined_eval: 對應 SF19 eval (套用可信 TT Bound 修正後的評估，專供 Razoring 與 RFP 使用)
@@ -1733,9 +1745,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     if tt_hit and not is_currently_in_check and static_score != -INFINITY:
         # Check if depth is reasonably close to current depth to trust the TT score
         if tt_depth >= depth - DISSONANCE_TT_DEPTH_SLACK:
-            tt_score_d = tt_score_raw
-            if tt_score_d > MATE_IN_MAX_PLY: tt_score_d -= ply
-            elif tt_score_d < -MATE_IN_MAX_PLY: tt_score_d += ply
+            tt_score_d = _value_from_tt(tt_score_raw, ply, halfmove_clock)
             # Avoid using mate scores for dissonance calculation
             if abs(tt_score_d) < MATE_IN_MAX_PLY and abs(static_score) < MATE_IN_MAX_PLY:
                 dissonance = abs(tt_score_d - static_score)
@@ -1755,23 +1765,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
     low_material_pruning_guard = total_piece_count <= LOW_MATERIAL_PRUNING_PIECE_COUNT
 
-    # PR-C: if lazy/TT static is already near known-win band, force full HCE before pruning
-    if (not is_currently_in_check and not static_eval_is_full
-            and (is_win(static_score) or is_loss(static_score) or is_win(tt_refined_eval) or is_loss(tt_refined_eval)
-                 or abs(static_score) >= (VALUE_KNOWN_WIN - FULL_EVAL_KNOWN_WIN_MARGIN))):
-        raw_static_eval, static_score, improving, cached_pinned_white, cached_pinned_black = compute_full_corrected_static_eval(
-            piece_bbs, occupancy_bbs, game_state, search_context, ply
-        )
-        static_eval_is_full = True
-        tt_refined_eval = static_score
-        if trusted_tt_score:
-            if tt_flag == TT_FLAG_BETA and tt_score_adj > tt_refined_eval:
-                tt_refined_eval = tt_score_adj
-            elif tt_flag == TT_FLAG_ALPHA and tt_score_adj < tt_refined_eval:
-                tt_refined_eval = tt_score_adj
-            elif tt_flag == TT_FLAG_EXACT and trusted_exact_depth:
-                tt_refined_eval = tt_score_adj
-
     # =====================================================================
     # --- Node-Level Pruning (H3: ALL guarded by not is_currently_in_check) ---
     # =====================================================================
@@ -1782,28 +1775,13 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 and abs(alpha) < VALUE_KNOWN_WIN):
             razor_margin = search_context.tune[TUNE_RAZOR_COEFF] * depth * depth
             if tt_refined_eval < alpha - razor_margin:
-                if not static_eval_is_full:
-                    raw_static_eval, static_score, improving, cached_pinned_white, cached_pinned_black = compute_full_corrected_static_eval(
-                        piece_bbs, occupancy_bbs, game_state, search_context, ply
-                    )
-                    static_eval_is_full = True
-                    tt_refined_eval = static_score
-                    if trusted_tt_score:
-                        if tt_flag == TT_FLAG_BETA and tt_score_adj > tt_refined_eval:
-                            tt_refined_eval = tt_score_adj
-                        elif tt_flag == TT_FLAG_ALPHA and tt_score_adj < tt_refined_eval:
-                            tt_refined_eval = tt_score_adj
-                        elif tt_flag == TT_FLAG_EXACT and trusted_exact_depth:
-                            tt_refined_eval = tt_score_adj
-                if (tt_refined_eval < alpha - razor_margin
-                        and not is_win(tt_refined_eval) and not is_loss(alpha)):
-                    search_context.pv_table[ply, ply] = NO_MOVE
-                    razor_score, child_q_nodes = quiescence_search(
-                        piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, search_context, _i32(0), _b_false(),
-                    )
-                    quiescence_nodes += child_q_nodes
-                    _diag_add(search_context, DIAG_RAZOR_CUT)
-                    return (np.int32(razor_score), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
+                search_context.pv_table[ply, ply] = NO_MOVE
+                razor_score, child_q_nodes = quiescence_search(
+                    piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, search_context, _i32(0), _b_false(),
+                )
+                quiescence_nodes += child_q_nodes
+                _diag_add(search_context, DIAG_RAZOR_CUT)
+                return (np.int32(razor_score), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
         # --- Step 9: Reverse Futility Pruning (SF19 Step 9: !tt_pv, !tt_move or tt_capture) ---
         # P2: never return known-win / loss-band static as a proven cutoff (SF11/18/19).
@@ -1821,35 +1799,15 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             rfp_margin = rfp_multiplier * rfp_depth_factor
 
             if tt_refined_eval - rfp_margin >= beta:
-                if not static_eval_is_full:
-                    raw_static_eval, static_score, improving, cached_pinned_white, cached_pinned_black = compute_full_corrected_static_eval(
-                        piece_bbs, occupancy_bbs, game_state, search_context, ply
-                    )
-                    static_eval_is_full = True
-                    tt_refined_eval = static_score
-                    if trusted_tt_score:
-                        if tt_flag == TT_FLAG_BETA and tt_score_adj > tt_refined_eval:
-                            tt_refined_eval = tt_score_adj
-                        elif tt_flag == TT_FLAG_ALPHA and tt_score_adj < tt_refined_eval:
-                            tt_refined_eval = tt_score_adj
-                        elif tt_flag == TT_FLAG_EXACT and trusted_exact_depth:
-                            tt_refined_eval = tt_score_adj
-                    rfp_depth_factor = depth - (1 if improving else 0)
-                    if rfp_depth_factor < 1:
-                        rfp_depth_factor = 1
-                    rfp_margin = rfp_multiplier * rfp_depth_factor
-                # Re-check known-win after full eval (specialized EG may surface)
-                if (tt_refined_eval - rfp_margin >= beta
-                        and not is_win(tt_refined_eval) and not is_loss(beta)):
-                    _diag_add(search_context, DIAG_RFP_CUT)
-                    # SF19 Step 9: Fail-soft score blending via TUNE_RFP_BLEND_BETA
-                    w_beta = np.int64(search_context.tune[TUNE_RFP_BLEND_BETA])
-                    w_stat = np.int64(1024) - w_beta
-                    rfp_score = np.int32(trunc_div(
-                        w_beta * np.int64(beta) + w_stat * np.int64(tt_refined_eval),
-                        np.int64(1024)
-                    ))
-                    return (rfp_score, NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
+                _diag_add(search_context, DIAG_RFP_CUT)
+                # SF19 Step 9: Fail-soft score blending via TUNE_RFP_BLEND_BETA
+                w_beta = np.int64(search_context.tune[TUNE_RFP_BLEND_BETA])
+                w_stat = np.int64(1024) - w_beta
+                rfp_score = np.int32(trunc_div(
+                    w_beta * np.int64(beta) + w_stat * np.int64(tt_refined_eval),
+                    np.int64(1024)
+                ))
+                return (rfp_score, NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
     # =========================================================================
     # Step 10. Null move search with verification search (aligned to SF19 Step 10)
@@ -1870,29 +1828,12 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
         _diag_add(search_context, DIAG_NMP_ELIGIBLE)
 
-        # 1. Linear gate with Lazy Evaluation (uses max(static_score, tt_refined_eval) for outer gate to detect positional advantage)
+        # 1. Linear gate (uses max(static_score, tt_refined_eval) for outer gate to detect positional advantage)
         nmp_threshold = (beta - search_context.tune[TUNE_NMP_DEPTH_COEF] * depth
                               - search_context.tune[TUNE_NMP_IMP_COEF] * (1 if improving else 0)
                               + search_context.tune[TUNE_NMP_BASE])
 
         if max(static_score, tt_refined_eval) >= nmp_threshold:
-            if not static_eval_is_full:
-                raw_static_eval, static_score, improving, cached_pinned_white, cached_pinned_black = compute_full_corrected_static_eval(
-                    piece_bbs, occupancy_bbs, game_state, search_context, ply
-                )
-                static_eval_is_full = True
-                tt_refined_eval = static_score
-                if trusted_tt_score:
-                    if tt_flag == TT_FLAG_BETA and tt_score_adj > tt_refined_eval:
-                        tt_refined_eval = tt_score_adj
-                    elif tt_flag == TT_FLAG_ALPHA and tt_score_adj < tt_refined_eval:
-                        tt_refined_eval = tt_score_adj
-                    elif tt_flag == TT_FLAG_EXACT and trusted_exact_depth:
-                        tt_refined_eval = tt_score_adj
-                nmp_threshold = (beta - search_context.tune[TUNE_NMP_DEPTH_COEF] * depth
-                                      - search_context.tune[TUNE_NMP_IMP_COEF] * (1 if improving else 0)
-                                      + search_context.tune[TUNE_NMP_BASE])
-
             if static_score >= nmp_threshold and not is_win(static_score):
                 _diag_add(search_context, DIAG_NMP_GATE_PASS)
 
@@ -2047,10 +1988,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         # it is highly unlikely a reduced depth search will exceed probcut_beta. Skip ProbCut.
         skip_probcut = False
         if tt_hit:
-            tt_score_pc = tt_score_raw
-            if tt_score_pc > MATE_IN_MAX_PLY: tt_score_pc -= ply
-            elif tt_score_pc < -MATE_IN_MAX_PLY: tt_score_pc += ply
-            
+            tt_score_pc = _value_from_tt(tt_score_raw, ply, halfmove_clock)
             if ((tt_flag == TT_FLAG_ALPHA or tt_flag == TT_FLAG_EXACT)
                     and tt_depth >= depth - probcut_r
                     and tt_score_pc < probcut_beta):
@@ -2660,30 +2598,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             margin += dissonance // 2
 
                         if margin > 0 and tt_refined_eval + margin < alpha:
-                            if not static_eval_is_full:
-                                raw_static_eval, static_score, improving, cached_pinned_white, cached_pinned_black = compute_full_corrected_static_eval(
-                                    piece_bbs, occupancy_bbs, game_state, search_context, ply
-                                )
-                                static_eval_is_full = True
-                                tt_refined_eval = static_score
-                                if trusted_tt_score:
-                                    if tt_flag == TT_FLAG_BETA and tt_score_adj > tt_refined_eval:
-                                        tt_refined_eval = tt_score_adj
-                                    elif tt_flag == TT_FLAG_ALPHA and tt_score_adj < tt_refined_eval:
-                                        tt_refined_eval = tt_score_adj
-                                    elif tt_flag == TT_FLAG_EXACT and trusted_exact_depth:
-                                        tt_refined_eval = tt_score_adj
-                                fp_lmr_d = compute_quiet_pruning_lmr_depth(
-                                    depth, quiet_move_counter, improving, search_context, ply,
-                                    from_sq, to_sq, see_piece,
-                                )
-                                margin = search_context.tune[TUNE_FP_BASE] + search_context.tune[TUNE_FP_MULT] * fp_lmr_d
-                                if dissonance > FP_DISSONANCE_THRESHOLD:
-                                    margin += dissonance // 2
-                            if margin > 0 and tt_refined_eval + margin < alpha:
-                                _diag_add(search_context, DIAG_FP_SKIP)
-                                pruned_moves += 1
-                                continue
+                            _diag_add(search_context, DIAG_FP_SKIP)
+                            pruned_moves += 1
+                            continue
 
                     # --- Step 14d: Quiet SEE Pruning ---
                     if search_context.enable_see_pruning:
@@ -2773,12 +2690,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 and not is_currently_in_check and skip_post_legality_s):
             if ((tt_flag == TT_FLAG_BETA or tt_flag == TT_FLAG_EXACT)
                     and tt_depth >= depth - SINGULAR_TT_DEPTH_SLACK):
-                se_tt_score = tt_score_raw
-                if se_tt_score > MATE_IN_MAX_PLY:
-                    se_tt_score -= ply
-                elif se_tt_score < -MATE_IN_MAX_PLY:
-                    se_tt_score += ply
-
+                se_tt_score = _value_from_tt(tt_score_raw, ply, halfmove_clock)
                 if abs(se_tt_score) < VALUE_KNOWN_WIN:
                     se_tt_pv_bonus = search_context.tune[TUNE_SINGULAR_TTPV_BONUS] if (tt_pv and not is_pv) else 0
                     singular_margin = (search_context.tune[TUNE_SINGULAR_MARGIN_BASE] + se_tt_pv_bonus) * depth // SINGULAR_MARGIN_DIV
@@ -2956,9 +2868,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         if is_pv:
                             r -= LMR_TTPV_PV_BONUS  # PV node bonus (SF: 1017)
                         if tt_hit:
-                            tt_score = tt_score_raw
-                            if tt_score > MATE_IN_MAX_PLY: tt_score -= ply
-                            elif tt_score < -MATE_IN_MAX_PLY: tt_score += ply
+                            tt_score = _value_from_tt(tt_score_raw, ply, halfmove_clock)
                             if tt_score > alpha:
                                 r -= LMR_TT_SCORE_GT_ALPHA
                             if tt_depth >= depth:
