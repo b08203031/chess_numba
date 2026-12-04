@@ -1272,5 +1272,31 @@
     * **`@ 300k n`**：Tactical `171/240 (15.57d) → 169/240 (16.19d, Δd=+0.62)`；Fortress `10/154 (17.08d) → 8/154 (17.70d, Δd=+0.62)`。
 * **處置**：經對戰初期表現良好與使用者核准，已接納並同步至 [`classical_old/`](../classical_old/) 作為 **Wave C-2** 基線（注意：後續跨版比較實測 NPS 時須留意舊版 `4fa85ac` 含 `depth <= 0` 葉節點雙重計數）。
 
+---
+
+## Wave 4-5：`Wave C-2` Correction History（`UPDATE_DEPTH=1` ＋ 分色 `pawn`/`minor` ＋ `NO_MOVE_DIV=7`）（2026-12-04）
+
+> **對照基準**：Commit `04ea893`（已同步 Wave C-1 與 `SharedHistories` 之 [`classical_old/`](../classical_old/)）；`classical_old/` **尚未同步** Wave C-2，待 Colab `300k nodes` `SPRT[0, +5]` 實戰驗收。
+
+### 1. 修改內容
+1. **常數與 Registry 同步（[`constants.py`](constants.py#L791-L802)、[`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)、[`tune_search/search_param_registry.py`](../../tune_search/search_param_registry.py#L234)）**：
+   * 新增 `CORRECTION_COLOR_MASK = 8191`、`CORRECTION_COLOR_SHIFT = 13`（沿用既有 `CORRECTION_HISTORY_SIZE = 16384` `int16` 佈局，無 StructRef ABI 變動：`0..8191` 供白方、`8192..16383` 供黑方，對齊 `PAWN_HISTORY_SIZE = 8192`）。
+   * 藉由 `S-6a` 已確保每個非將軍節點具完整靜態評估，將 `CORRECTION_HISTORY_UPDATE_DEPTH` 由 `4` 下調至 **`1`**（對齊 SF19 `search.cpp:1631-1638`），同步將 `search_param_registry.py` 下界由 `2` 調整為 `1`。
+   * 將 Fail-Low 除數 `CORRECTION_BONUS_NO_MOVE_DIV` 由 `8` 調整為 **`7`**（`1/7 = 0.1429` ≈ SF19 `18/128 = 0.1406`，保留 `HAS_MOVE_DIV = 10` 與鎖定之 `CORRECTION_MINOR_SCALE_NUM = 170`）。
+2. **分色與 side-relative 讀寫（[`search.py`](search.py) `apply_correction_history_score` 與 `# --- Update Correction History ---`）**：
+   * 去除原先 `pawn`/`minor` 白方絕對視角符號反轉（改為 `(key & CORRECTION_COLOR_MASK) | (side << CORRECTION_COLOR_SHIFT)` 分色且一律儲存與讀取 side-relative 值，消除雙色對稱 Tempo/Initiative 誤差互相抵銷），更新路徑使用 `np.int32` 中間值計算重力公式再轉回 `np.int16`。
+3. **單元測試（[`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)）**：新增 `TestWave4C2CorrectionHistory`（驗證常數契約、`apply_correction_history_score` 雙色隔離與無跨色反號、以及 `depth=3` 同時寫入白／黑雙側 `pawn_correction_history` 與 2T 煙霧）。
+
+### 2. 驗證與診斷數據
+* **單元測試（9 套件聯合批次）**：**`Ran 127 tests in 13.058s OK`**（含 `test_wave1a/1b/1c_fixes`、`test_wave3_improvements`、`test_lazy_smp`、`test_history`、`test_route_a_nps`、`test_sync_classical_old`、`test_sync_constants_snapshot`）。
+* **JIT 快取與潔淨度**：`warm_import_s = 11.961s`；`_search`、`quiescence_search` 與 `_lazy_smp_helper_loop_jit` 各 **`1` 過載**；`269` 個 `__pycache__/*.nbc` 檔掃描 **`0` `.numba.unresolved$`**。
+* **長序列預診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`，vs 已同步 Wave C-1 `classical_old/`）**：
+  * **`48×24 @ D13`（中立 SF-D8 重播，保留 TT）**：`73,023,027 nodes (18.6s)` → **`Total = -0.84%`（`17.6s`）**、`gm = 0.9863`、`gm_ply = 0.9919`、`W/L = 570/517`（`Early = +6.25% (1.034)`、`Mid = -2.83% (0.991)`、**`Late = -6.02% (0.932)`**，後程收斂顯著加速）。
+  * **`16×24 @ 300k n`（固定重播，`n = 384` plies）**：`Old mean_d = 16.90 (med 17, NPS 393,972)` → `New mean_d = 16.83 (med 17, NPS 395,405, +0.4%)`（`paired Δd = -0.076 ± 0.133`）。
+  * **完整 EPD 解題**：
+    * **`@ D12`**：Tactical `160/240 (17,543,493 n) → 158/240 (17,394,695 n, -0.85%)`；Fortress **`9/154 → 12/154`（+3 題）**。
+    * **`@ 300k n`**：Tactical **`169/240 → 170/240`（+1 題）**；Fortress **`8/154 → 12/154`（+4 題，NPS +3.3%）**（雙項合計 `177 → 182`, **+5 題**）。
+
+
 
 

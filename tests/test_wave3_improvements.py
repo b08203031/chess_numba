@@ -1169,5 +1169,88 @@ class TestWave4C1SearchEntryAndHygiene(unittest.TestCase):
         self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
 
 
+class TestWave4C2CorrectionHistory(unittest.TestCase):
+    def test_c2_constants_and_color_separated_eval_lookup(self):
+        from chess_engine.classical.constants import (
+            CORRECTION_BONUS_HAS_MOVE_DIV,
+            CORRECTION_BONUS_NO_MOVE_DIV,
+            CORRECTION_COLOR_MASK,
+            CORRECTION_COLOR_SHIFT,
+            CORRECTION_HISTORY_DIVISOR,
+            CORRECTION_HISTORY_MINOR_WEIGHT,
+            CORRECTION_HISTORY_PAWN_WEIGHT,
+            CORRECTION_HISTORY_UPDATE_DEPTH,
+            MINOR_KEY_INDEX,
+            PAWN_KEY_INDEX,
+        )
+        from chess_engine.classical.search import apply_correction_history_score
+
+        self.assertEqual(CORRECTION_HISTORY_UPDATE_DEPTH, 1)
+        self.assertEqual(CORRECTION_BONUS_HAS_MOVE_DIV, 10)
+        self.assertEqual(CORRECTION_BONUS_NO_MOVE_DIV, 7)
+        self.assertEqual(CORRECTION_COLOR_MASK, 8191)
+        self.assertEqual(CORRECTION_COLOR_SHIFT, 13)
+
+        tt, ctx = _make_context(tt_mb=1)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+
+        pb_w, ob_w, gs_w = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        pb_b, ob_b, gs_b = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1")
+        p_idx = int(gs_w[PAWN_KEY_INDEX]) & CORRECTION_COLOR_MASK
+        m_idx = int(gs_w[MINOR_KEY_INDEX]) & CORRECTION_COLOR_MASK
+
+        # Populate White side (0..8191) positive and Black side (8192..16383) negative;
+        # side-relative read must never bleed or flip sign across colors.
+        ctx.pawn_correction_history[p_idx] = 512
+        ctx.pawn_correction_history[p_idx | (1 << CORRECTION_COLOR_SHIFT)] = -256
+        ctx.minor_correction_history[m_idx] = 256
+        ctx.minor_correction_history[m_idx | (1 << CORRECTION_COLOR_SHIFT)] = -512
+
+        exp_w = (512 * CORRECTION_HISTORY_PAWN_WEIGHT + 256 * CORRECTION_HISTORY_MINOR_WEIGHT) // CORRECTION_HISTORY_DIVISOR
+        exp_b = -((256 * CORRECTION_HISTORY_PAWN_WEIGHT + 512 * CORRECTION_HISTORY_MINOR_WEIGHT) // CORRECTION_HISTORY_DIVISOR)
+
+        self.assertEqual(int(apply_correction_history_score(gs_w, ctx, _i32(100), _i32(0))), 100 + exp_w)
+        self.assertEqual(int(apply_correction_history_score(gs_b, ctx, _i32(100), _i32(0))), 100 + exp_b)
+
+    def test_c2_shallow_depth_updates_and_smoke(self):
+        tt, ctx = _make_context(tt_mb=4)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+
+        # Depth 3 (< old UPDATE_DEPTH=4) must populate both White and Black correction slots.
+        for fen in (
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r2q1rk1/ppp2ppp/2n1bn2/2bpp3/4P3/2NP1NP1/PPP1QPBP/R1B2RK1 b - - 0 8",
+        ):
+            pb, ob, gs = parse_fen(fen)
+            iterative_deepening_search(
+                pb, ob, gs, 3, {"optimum_time": 0, "maximum_time": 0},
+                ctx, verbose=False, num_threads=1,
+            )
+        half = ctx.pawn_correction_history.shape[0] // 2
+        self.assertGreater(
+            int(np.count_nonzero(ctx.pawn_correction_history[:half])),
+            0,
+            "Depth-3 search must populate White pawn correction entries at UPDATE_DEPTH=1",
+        )
+        self.assertGreater(
+            int(np.count_nonzero(ctx.pawn_correction_history[half:])),
+            0,
+            "Depth-3 search must populate Black pawn correction entries at UPDATE_DEPTH=1",
+        )
+
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        pb2, ob2, gs2 = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        mv2, _s2, n2, _q2, _th2, d2 = iterative_deepening_search(
+            pb2, ob2, gs2, 5, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=2,
+        )
+        self.assertEqual(int(d2), 5)
+        self.assertGreater(int(n2), 0)
+        self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb2, ob2, gs2)])
+
+
 if __name__ == "__main__":
     unittest.main()

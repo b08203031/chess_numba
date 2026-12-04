@@ -231,7 +231,7 @@ _COMPILE_SPECS = [
     _spec("TT_DEEP_VERIFY_DEPTH", "TT_DEEP_VERIFY_DEPTH", 4, 10, 1, "safeguards", kind="discrete", spsa_r_end=0.4),
     _spec("TT_PENALIZE_MIN_DEPTH", "TT_PENALIZE_MIN_DEPTH", 3, 8, 1, "safeguards", kind="discrete", spsa_r_end=0.4),
     _spec("CORRECTION_HISTORY_DIVISOR", "CORRECTION_HISTORY_DIVISOR", 65536, 262144, 8192, "history", spsa_r_end=0.5),
-    _spec("CORRECTION_HISTORY_UPDATE_DEPTH", "CORRECTION_HISTORY_UPDATE_DEPTH", 2, 8, 1, "history", kind="discrete", spsa_r_end=0.4),
+    _spec("CORRECTION_HISTORY_UPDATE_DEPTH", "CORRECTION_HISTORY_UPDATE_DEPTH", 1, 8, 1, "history", kind="discrete", spsa_r_end=0.4),
 ]
 
 
