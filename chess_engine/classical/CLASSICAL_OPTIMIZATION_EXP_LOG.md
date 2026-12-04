@@ -1202,4 +1202,46 @@
   * 跑至 **106 局（53 對換先）**：**`New 45.0`（`15W 60D 31L`, 得分率 `42.5%`, `Elo = -52.8 ± 43.4`, `SPRT LLR = -0.59`）**，實戰早期表現大幅落後（`31L` vs `15W`；亦與預診斷 `16×24 @ 300k` 暖深度 `Δd = -0.122 ± 0.101`、`Tactical@D12` `163→159`、`Fortress@300k` `10→9` 趨勢吻合）。
 * **回退處置**：依使用者指令完整回退 `S-9c`，恢復 `butterfly_history (64, 64) int32` 與原有呼叫介面（[`engine_types.py`](engine_types.py)、[`search.py`](search.py)、[`search_heuristics.py`](search_heuristics.py)、[`main.py`](../../main.py)、[`tools/hist_diag_bench.py`](../../tools/hist_diag_bench.py)、[`tune_eval_match/inprocess_match.py`](../../tune_eval_match/inprocess_match.py)、[`diagnostics/long_warm_bench.py`](../../diagnostics/long_warm_bench.py)、[`diagnostics/variant_ab.py`](../../diagnostics/variant_ab.py)、[`tests/test_history.py`](../../tests/test_history.py)、[`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)）；**保留 Route A（`T-1 + T-2 + T-3`）**，使 [`classical/`](.) 與 [`classical_old/`](../classical_old/) 維持 100% 一致基準。
 
+---
+
+## Wave 4-3：`Route C-1` Lazy SMP `SharedHistories` ＋ `Route C-2` SF19 二輪審計與零重編 `ctx.tune` 掃描（2026-12-04）
+
+> **基準**：Commit `43eccc1`（已回退 `S-9c` 並保留 Route A `T-1 + T-2 + T-3` 之 [`classical_old/`](../classical_old/)）；本波只修改 `classical/` 端 SMP 共享架構與測試，尚未同步 `classical_old/`，待 4T Colab SPRT 實戰驗證。
+
+### 1. `Route C-1`：SF19 對齊 `SharedHistories` 與單次老化競爭修復
+* **修改檔案**：
+  1. [`engine_types.py`](engine_types.py)：[`create_smp_helper_context`](engine_types.py#L912) 以 `np.frombuffer(arr.data, dtype=np.int16).reshape(arr.shape)` 零拷貝共享 6 張 SF19 `SharedHistories`（`pawn_history` 12.00 MiB、`continuation_history` 5.625 MiB、`pawn_correction_history`、`minor_correction_history`、`non_pawn_correction_history_white`、`non_pawn_correction_history_black` 共 **`18,612,224` bytes = `17.75 MiB / Helper`**），保留各自獨立 `NRT_MemInfo` 標頭，並維持 `continuation_correction_history`、`history_table`、`butterfly_history`、`capture_history`、`low_ply_history` 執行緒私有；[`reset_search_context`](engine_types.py#L986) 新增 `reset_shared=True` 預設參數。
+  2. [`search.py`](search.py)：新增 [`_age_helper_private_histories_jit`](search.py#L4314) 供 [`_prepare_search_context_jit`](search.py#L4352) 僅衰減 Helper 私有歷史，使共享 `pawn_history` 僅由 Thread 0 單線程呼叫 `_age_history_tables_jit` 衰減一次（消除與主執行緒併發競爭及 `÷2^N` 過度衰減，並保留 `tests/test_wave3_improvements.py` 源碼切片契約）；[`_reset_cached_helper_contexts`](search.py#L4682) 改傳 `reset_shared=False`；[`_get_or_create_helper_contexts`](search.py#L4701) 新增 `_helper_shares_main_buffers` 檢查 6 張共享表指標一致。
+  3. [`tests/test_lazy_smp.py`](../../tests/test_lazy_smp.py)：更新 `test_create_smp_helper_context_shares_tt_and_stop_flag_via_frombuffer` 分別驗證 6 張共享表位址一致／寫入互通與其餘私有表隔離，並新增 `test_shared_histories_no_helper_double_aging_and_reset_shared_flag`（驗證 4T 實搜未訪問 `pawn_history[777, 11, 0]` 嚴格 `1000 → 500` 僅衰減一次）。
+* **測試與 JIT 快取驗證**：
+  * 單批次單元測試（`test_lazy_smp`、`test_wave1c_fixes`、`test_wave3_improvements`、`test_history`、`test_route_a_nps`、`test_sync_classical_old`、`test_sync_constants_snapshot`）：**`Ran 73 tests in 37.305s OK`**。
+  * 暖重匯與編譯品質：`warm_import_s = 8.221s`，`_search` / `quiescence_search` / `_lazy_smp_helper_loop_jit` 皆 **`1` 過載**，`275` 個 `.nbc` 檔掃描 **`0` `.numba.unresolved$`**。
+* **本機 1T–8T 擴展基準（64 MB TT，Startpos / Kiwipete / Middlegame / Endgame 共 4 局面）**：
+
+| 執行緒數 | Fixed Movetime `1500 ms`（總節點 / 耗時 / 綜合 NPS / 加速比 / 殘局 NPS / 平均深度） | Fixed Depth `12`（總節點 / 耗時 / TTD 加速 / 綜合 NPS / NPS 加速） |
+| :---: | :--- | :--- |
+| **1T** | `1,735,523` / `3.924s` / `442,308` (`1.00x`) / `722,349` / `16.00d` | `362,530` / `0.928s` (`1.00x`) / `390,486` (`1.00x`) |
+| **2T** | `3,546,664` / `4.055s` / `874,588` (`1.98x`) / `1,493,770` / `17.00d` | `423,374` / `0.539s` (`1.72x`) / `785,710` (`2.01x`) |
+| **4T** | `7,782,523` / `3.760s` / `2,069,627` (`4.68x`) / `3,622,656` / `17.75d` | `843,591` / `0.526s` (`1.77x`) / `1,604,760` (`4.11x`) |
+| **8T** | `12,152,752` / `3.267s` / `3,719,375` (**`8.41x`**) / `5,905,002` / **`18.25d (+2.25)`** | `1,316,818` / `0.477s` (**`1.95x`**) / `2,760,066` (`7.07x`) |
+
+### 2. `Route C-2`：SF19 二輪審計與零重編 `ctx.tune` 初篩（保留原參數待單軸開波）
+在不觸動程式碼常數下於暖快取掃描 9 組 `SearchContext.tune` 候選（詳細 10 項結構清單見 [`CLASSICAL_ENGINE_AUDIT_20261122.md`](CLASSICAL_ENGINE_AUDIT_20261122.md) §七）：
+
+| 變體 | `warm_24x12@D11`（vs `ctrl-PV`） | `Tac@D11 (240)` | `Frt@D11 (154)` |
+| :--- | :---: | :---: | :---: |
+| `ctrl`（現行生產預設） | `8,001,135` (`+0.00%`, `gm_ply=1.0000`) | `156` (`13,916,431`) | `13` (`7,677,389`) |
+| **`T-A1_rfp150_b661`**（`RFP_MULT=150, BLEND_BETA=661`） | `8,390,466` (`+4.87%`, `gm_ply=1.0467`) | **`161`** (`13,148,623`) | **`14`** (`7,370,215`) |
+| `T-A2_rfp_b661` | `9,195,979` (`+14.93%`, `gm_ply=1.1209`) | `159` (`13,824,273`) | `9` (`7,701,515`) |
+| `T-B1_lmr_cut2600_mc45` | `9,228,589` (`+15.34%`, `gm_ply=1.1269`) | `156` (`15,292,660`) | `7` (`8,931,336`) |
+| `T-B2_lmr_hist280` | `9,095,917` (`+13.68%`, `gm_ply=1.0930`) | `153` (`14,163,195`) | `11` (`7,594,081`) |
+| `T-C1_malus1400_d921` | `8,639,925` (`+7.98%`, `gm_ply=1.0839`) | `149` (`14,015,633`) | `9` (`7,578,086`) |
+| `T-D1_probcut_style1` | `9,327,434` (`+16.58%`, `gm_ply=1.1195`) | `154` (`13,689,739`) | `12` (`7,643,501`) |
+| `T-E1_killer50k_cnt30k` | `8,939,100` (`+11.72%`, `gm_ply=1.0805`) | `153` (`12,886,205`) | `9` (`7,334,591`) |
+| `T-E2_killer0_cnt0` | `8,975,606` (`+12.18%`, `gm_ply=1.0997`) | `145` (`13,850,589`) | `12` (`7,343,102`) |
+| `T-F1_lmr_relief512` | `8,935,020` (`+11.67%`, `gm_ply=1.0511`) | `153` (`13,732,025`) | `12` (`8,041,707`) |
+
+* **結論**：僅 **`T-A1`** 在 `Tactical (+5)` 與 `Fortress (+1)` 同時增解並降低節點；`classical/` 目前維持純淨 **`SharedHistories`（`Route C-1`）** 單軸對戰候選版，待 4T+ Colab 實戰驗證後再依 §七順序推進 Wave C-1 ～ C-5。
+
+
 

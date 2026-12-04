@@ -192,7 +192,7 @@
 | **S-7** | **歷史回饋升級（已排除 P4 post-LMR）**：(a) 動態 `bonusScale` fail-low 安靜步 + 先前吃子 fail-low 獎勵；(b) 深度加權 Continuation History + `CMHCMultipliers` + `inCheck` 2-ply 上限；(c) TT 截斷時懲罰對手前手早期安靜步 | `search.cpp:886-888, 1579-1609, 2017-2041` | **+6–15 Elo** / 低 | 嚴格單軸 SPRT + warm-sequence 檢驗；新增 128B `captured_piece_stack`。 |
 | **S-8** | **LMR 負減步延伸（`d = search_depth + 1` + `PvNode` 寬免）與 SE 精化**（奇異 `depth++`、`cutoffCnt += (ext < 2) || PvNode`、Multi-Cut 校正歷史、`is_shuffling`、`MIN_SINGULAR_DEPTH + tt_pv`） | `search.cpp:153-160, 1246-1287, 1369-1373, 1529` | **+6–12 Elo** / 低–中 | 純整數邏輯；避開已否決的 E52 `double_ext_min_depth=7`。 |
 | **S-9** | **分色 `butterfly_history[2, 64, 64] int16`（❌ `S-9c` 實戰回退）**、隨深度縮放 `partial_insertion_sort(-K*depth)`（❌ `S-9d` 消融駁回）、及歷史老化策略（✅ `S-9a/S-9b` 已同步） | `history.h:128, 132`, `movepick.cpp:280, 324`, `search.cpp:326-330` | **+5–12 Elo** / 低–中 | `S-9c` Colab `300k nodes` 106 局（53 對）打出 `15W 60D 31L`（`42.5%`, `-52.8 ± 43.4 Elo`, `LLR = -0.59`）已回退（保留 Route A）；`S-9d` 12 組消融最高僅 `-1.38%` 且掉戰術已駁回。 |
-| **S-10** | **Lazy SMP `SharedHistories`（以 `np.frombuffer` 共享 `pawn_history` + 5 張 `correction_history`）+ SF19 `averageScore` 根層抱負視窗** | `search.cpp:88, 117, 171, 376, 2056` | **+5–15 Elo（4T+ SMP）** / 低 | 零 StructRef 欄位變動，並為每條 Helper 省下 ~13–19 MiB RAM。 |
+| **S-10** | **Lazy SMP `SharedHistories`（以 `np.frombuffer` 共享 `pawn_history`、`continuation_history` 與 4 張 hash `correction_history`，✅ 已實作待 4T+ SPRT）** + SF19 `averageScore` 根層抱負視窗（✅ 已同步） | `search.cpp:88, 117, 171, 376, 2056` | **+5–15 Elo（4T+ SMP）** / 低 | 零 StructRef 欄位變動，每條 Helper 省 **17.75 MiB**，並修正 `_prepare_search_context_jit` 雙重老化競爭（8T 定時達 **8.41x NPS** / `+2.25 ply`）。 |
 | **S-11** | **精簡 TT 條目打包（12B 含校驗 5-way 或 10B 3-way）+ `mul_hi64` 支援非 2 的冪次 Hash 大小** | `tt.cpp:37-95, 168-175, 294-296` | **+4–10 Elo（固定 Hash）** / 中 | 每 MB 多存 25–50% 條目；5 行 LLVM `@intrinsic` 實作 `mul_hi64`。 |
 | **S-12** | **NMP 後 `improving |= static >= beta`、RFP 納入 `opponentWorsening` 與 `abs(corr)` 裕度、50 步高半步時降級 TT 將死分** | `search.cpp:1002-1004, 1046, 1928-1949` | **+4–8 Elo** / 極低 | 各 1–10 行，防止 8-ply `RULE50_KEYS` 分桶引發將死幻覺。 |
 
@@ -281,13 +281,10 @@
 1. **Match-SPSA（[`tune_eval_match/`](../../tune_eval_match)）**：直接針對對戰分數優化 99 槽運行時 `eval_weights`（不觸發搜尋/評估重編），或局部調整片組（`king_safety` / `passed_pawns` / `mobility` / `threats`），最後於 Colab **`300k nodes` SPRT `[0, +5]`** 驗收。
 2. **Texel Tuner（[`tuner/`](../../tuner)）**：若重訓靜態監督權重，須嚴格遵守 [`.agents/rules/texel-tuner.md`](../../.agents/rules/texel-tuner.md)（混合／純 WDL `K*` 分離、無 `K=1.000`、`generate_tunable_eval` 與 `test_tunable_eval_parity.py` 校驗）後再上對戰驗證。
 
-### 路線 C（搜尋二輪審計與多核心 SMP）：對照 `stockfish_repo/` 重啟搜尋與多核審查
+### 路線 C（搜尋二輪審計與多核心 SMP — ✅ 審計完成並已實作 `SharedHistories`，2026-12-04）：對照 `stockfish_repo/` 重啟搜尋與多核審查
 
-1. **Lazy SMP 4T+ `SharedHistories`（原 `S-10` 後半）**：用 `np.frombuffer` 在主上下文與 Helper 間共享 `pawn_history` 與 5 張 `correction_history`（零 StructRef 欄位變動、每 Worker 省 ~13–19 MiB RAM），專攻 `--threads 4` / `8` 多核心實戰（參考 `stockfish_repo/src/search.cpp:88, 117, 171, 2056`）。
-2. **新一輪 SF19 剪枝／延伸／歷史差異審計**：在 `S-6a + E-2` 已穩固完整 `static_eval_stack` 的前提下，重新檢視 [`stockfish_repo/src/search.cpp`](../../stockfish_repo/src/search.cpp) 的：
-   * LMR 條件係數（`statScore` 除數、`ttCapture`、`cutNode`、`ttPv` 與 `improving` 權重）；
-   * RFP / NMP / ProbCut / Futility Pruning /Razoring 邊界係數與 `Correction History` 更新權重；
-   * Capture / Quiet History 獎懲尺度與 `low_ply_history` 在多深度實搜的表現。
+1. **Lazy SMP 4T+ `SharedHistories`（原 `S-10` 後半）— ✅ 已實作並完成本機 1T–8T 驗證**：用 `np.frombuffer(...).reshape(...)` 零拷貝共享 `pawn_history`（12.00 MiB）、`continuation_history`（5.625 MiB）與 4 張 hash `correction_history`（128 KiB），並鎖定 Thread 0 單次老化 `pawn_history`、對齊 SF19 保留 `continuation_correction_history` 執行緒私有（每條 Helper 省 **17.75 MiB**；**73/73** 測試全過、`8.221s` 暖重匯、`0` `.numba.unresolved$`；8T 定時達 **8.41x NPS / +2.25 ply**，待 4T Colab SPRT 驗收，詳見 §七與 [`CLASSICAL_OPTIMIZATION_EXP_LOG.md`](CLASSICAL_OPTIMIZATION_EXP_LOG.md) Wave 4-3）。
+2. **新一輪 SF19 剪枝／延伸／歷史差異審計（Post-`S-6a + E-2 + Route A`）— ✅ 完整清單與零重編初篩見下方 §七**：已定位 10 項高／中 ROI 結構候選與 `ctx.tune` 零重編消融結果（確認 `T-A1` RFP `150 / blend 661` 於 `@D11` Tactical `+5` 題 / Fortress `+1` 題），建議按 **Wave C-1 → C-5** 逐軸推動。
 
 ### 路線 D（特定條件低優先項與 `E-1` 重訪前提）
 
@@ -305,3 +302,41 @@
    * 參數微調先在既有暖快取下用 Python 覆寫常數做**零重編**消融掃描，定案常數後才修改檔案。
    * 變更 `constants.py` 若只影響 `search.py`，僅執行 `python -m tuner.sync_constants_snapshot`（自動只失效 `classical/search.*.nb*`）；切勿無差別清空整個 `chess_engine/classical/__pycache__/*.nb*`，且未更動 `classical_old/` 時避免不必要的 `classical_old` 重編。
    * 維持 `_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit` 嚴格 **`1` 過載**與 **`0` `.numba.unresolved$`**。
+
+---
+
+## 七、路線 C：搜尋二輪審計報告（Post-`S-6a + E-2 + Route A` vs SF19，2026-12-04）
+
+> 對照 [`stockfish_repo/src/`](../../stockfish_repo/src/)（`search.cpp`, `search.h`, `history.h`, `movepick.cpp`, `thread.cpp`）完成二輪搜尋與 SMP 差異審查（已主動排除 E52 / E73 / E80 / E82 / P4 / Bug #9–#11 / `S-1` / `S-4` / `S-7b–e` / `S-8` / `S-9c` / `S-9d` / `S-12b` / `TT_FLAG_EVAL_ONLY` / `E-1` 等既否決或暫緩項）。
+
+### 1. Track 1：Lazy SMP `SharedHistories`（✅ 已實作待 4T+ 實戰）
+* **SF19 對齊表結構（`history.h:250-252`, `search.h:352-356`）**：
+  * **跨執行緒共享（6 張 `int16` 表，每 Helper 省 `18,612,224 B = 17.75 MiB`）**：`pawn_history`（12.00 MiB）、`continuation_history`（5.625 MiB）、`pawn_correction_history`、`minor_correction_history`、`non_pawn_correction_history_white`、`non_pawn_correction_history_black`（4 × 32 KiB）。
+  * **保持執行緒私有**：`history_table`、`butterfly_history`、`capture_history`、`low_ply_history`、`counter_moves`、以及 SF19 同樣維持私有的 `continuation_correction_history`（`search.h:352`）。
+* **關鍵並發修復（消除 $2^N$ 過度衰減競爭）**：原 [`_prepare_search_context_jit`](search.py#L4352) 在每個 Helper 啟動時呼叫 `_age_history_tables_jit`，若共享 `pawn_history` 將導致主執行緒搜尋期間被 N-1 條 Helper 同時執行 N 次減半（`÷2^N`）。現新增 [`_age_helper_private_histories_jit`](search.py#L4314) 僅衰減 Helper 私有歷史，共享 `pawn_history` 嚴格由 Thread 0 單線程衰減一次，並於 [`reset_search_context`](engine_types.py#L986) 新增 `reset_shared=True` 旗標避免 Helper 重置互覆；注意共享表為定長 16K（非 SF19 的 `next_pow2(T)` 擴容），高核心下熱鍵可能略有快取爭用需以 4T/8T 實戰驗證。
+* **本機實測結果**：`73/73` 測試全過（`test_lazy_smp.py` 新增 4T 單次衰減與 `reset_shared=False` 驗證）；`warm_import_s = 8.221s`、`0` `.numba.unresolved$`；4 盤面 1500 ms 定時 `1T 442k NPS (16.00d) → 2T 875k (1.98x, 17.00d) → 4T 2.07M (4.68x, 17.75d) → 8T 3.72M (8.41x, 18.25d)`，Depth 12 Time-to-Depth 達 `1.95x`（`0.928s → 0.477s`）。
+
+### 2. Track 2A：零重編 `ctx.tune` 初篩結果（HCE Post-`S-6a + E-2`）
+以單進程暖快取在 `24×12 @ D11`、`240` Tactical EPD `@ D11` 與 `154` Fortress EPD `@ D11` 驗證無須重編即可調整的 `SearchContext.tune` 槽位：
+
+| 變體 | `ctx.tune` 調整 | `warm_24x12@D11`（vs `ctrl-PV`） | `Tac@D11 (240)` | `Frt@D11 (154)` | 結論 |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| `ctrl` | 現行預設值 | `8,001,135` (`+0.00%`, `gm=1.0000`) | `156` (`13.92M`) | `13` (`7.68M`) | 基準 |
+| **`T-A1`** | `RFP_MULT=150, RFP_BLEND_BETA=661` | `8,390,466` (`+4.87%`, `gm=1.0467`) | **`161 (+5)`** (`13.15M, -5.5%`) | **`14 (+1)`** (`7.37M, -4.0%`) | **雙向增解且省節點（Wave C-5 首選）** |
+| `T-A2` / `T-D1` / `T-B2` / `T-F1` | 單調 `BLEND=661` / `PROBCUT_STYLE=1` / `HIST_SCALE=280` / `LMR_RELIEF=512` | `+11.67% .. +16.58%` | `153..159` | `9..12` | ❌ 各自略傷戰術／要塞 |
+| `T-C1` / `T-E1` / `T-E2` / `T-B1` | 強 `malus 1400` / 降殺手反制分 / 強 `cutNode 2600` | `+7.98% .. +15.34%` | `145..156` | `7..12` | ❌ HCE 排序下殺手／溫和懲罰不可過度移除或暴力放大 |
+
+### 3. Track 2B：Top 10 結構性候選項目（建議後續 Wave C-1 ～ C-5 推進順序）
+
+| 順位 | Wave | 項目與關鍵程式碼位置 | SF19 差異核心 | 預估效益 / 風險 |
+| :-: | :---: | :--- | :--- | :---: |
+| **1** | **C-1** | **前置 `if depth <= 0: return quiescence_search(...)` + 清除死分支 `static_eval_is_full` + `_value_from_tt` 補齊**（`search.py`） | 消除 ~50% `_search` 呼叫重複執行 MDP/重複檢查/TT/將軍判定；縮減 LLVM IR；補全 4 處 50 步將死降級呼叫（`search.cpp:730, 1662`） | **+3–6% NPS（+3–8 Elo 定時）** / 低 |
+| **2** | **C-2** | **Correction History：`CORRECTION_HISTORY_UPDATE_DEPTH = 1` + 分色 `pawn`/`minor` 校正 + Fail-Low 1.5× 比例**（`search.py`, `constants.py`） | `S-6a` 已消除淺層 `lazy=True` 毒化；以 `(key & 16383) \| (side << 14)`（Size 32768）零 ABI 破壞分色並提升 pawn/minor 權重（`search.cpp:89-100, 1631-1638`） | **+4–10 Elo** / 低 |
+| **3** | **C-3** | **移除 `low_material_pruning_guard`（`total_piece_count <= 7` 全關殘局剪枝）+ Capture SEE 逼和防護**（`search.py`, `constants.py:955`） | `KRPPvKR`/`KBNvKR` 等殘局現行完全關閉 Razoring/RFP/LMP/FP/History/SEE；改用 `side_non_pawn_count > 0`＋最後單子 SEE 守衛（`search.cpp:991, 1193`） | **+5–15 Elo**（長殘局）/ 中（需測 Fortress） |
+| **4** | **C-4** | **`score_quiets` 加入 `threatByLesser` 威脅逃離／送吃排序 + 修復 Bug #23 & `priorCapture` Fail-Low 獎勵**（`search_heuristics.py`, `search.py`） | 提升受低階子／兵威脅之逃子排序並懲罰送吃（`movepick.cpp:201-210`）；解除 fail-low 推兵步非兵歷史禁令並補吃子獎勵（`search.cpp:1599-1609`） | **+4–10 Elo** / 低 |
+| **5** | **C-5** | **對齊對流 RFP（結合 `T-A1`：`RFP_MAX_DEPTH → 14..18`、翻轉 `RFP_NO_TT_PENALTY +30 → -20`、d=1 允許 `improving`）**（`search.py:1810-1852`） | `RFP_NO_TT_PENALTY` 現行與 SF19 反號；d=1 被 `max(1, d-imp)` 鎖死；配合 `T-A1` 凸函數邊界更貼近 `S-6a` 滿評誤差（`search.cpp:996-1008`） | **+4–10 Elo** / 中 |
+| **6** | C-5 | **Step 14/15 Quiet FP 改用 `lmrDepth < 12`、解除 `PRUNING_SHALLOW_DEPTH=12` 硬上限、LMP 後 `skip_quiets`**（`search.py:2402-2686`） | FP 現行鎖死 raw `depth <= 6`；LMP 後仍逐著算 `pre_move_gives_check` 未跳出迴圈（`search.cpp:1166-1231`） | **+3–8 Elo + NPS** / 中 |
+| **7** | C-5 | **ProbCut `depth >= 3`（`probCutDepth <= 0` 僅跑 QS）、`tt_value < probCutBeta` 簡化守衛、TT 吃子優先**（`search.py:2013-2180`） | 現行 `improving=True` 時於 `d=3..5` 完全跳過 ProbCut；並寫入 `raw_static_eval` 而非 `32767`（`search.cpp:1057-1105`） | **+3–7 Elo** / 低–中 |
+| **8** | C-5 | **LMR 二階項：`alpha - tt_refined_eval` 靜止項、`searched_legal_moves > 1`、`LMR_RESEARCH_SHALLOWER_MARGIN` 收緊、Non-PV Move-1 Step 19**（`search.py:2936-3155`） | 補強 `ttPv`/`cutoffCnt` 幅度、`delta/rootDelta` 基減深與 `alpha - eval` 調整（`search.cpp:1316-1404`） | **+2–6 Elo** / 低–中 |
+| **9** | C-4/5 | **TT fail-high quiet bonus 收斂（`min(112*d, 695)`）+ `low_ply_history` 縮容為 `(5, 4096)`（40 KiB）**（`search.py`, `search_heuristics.py`） | 現行 `(5, 65536)` 佔 640 KiB 且 93.75% 空置；縮容並將 TT hit 同步計入 `low_ply_history`（`search.cpp:884, 2051`） | **+1–4 Elo** / 低 |
+| **10** | C-5 | **IIR 限縮 `!allNode && depth >= 6`、PV `tt_move` `d=0` 保底延伸、`HINDSIGHT_EVAL_SUM_MARGIN` 收緊、QS `tt_depth == 0` 精化**（`search.py`） | 避免對 All-node 過度減深與補齊 PV 淺層 TT 保護（`search.cpp:843, 1051, 1417`） | **+2–6 Elo** / 低 |

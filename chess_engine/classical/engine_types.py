@@ -912,9 +912,12 @@ def SearchContext(
 def create_smp_helper_context(main_context):
     """
     Create a thread-private SearchContext for a Lazy SMP helper worker.
-    Wraps main_context.transposition_table and main_context.stop_flag via np.frombuffer
-    so the helper thread owns an independent Numba NRT_MemInfo header (preventing
-    atomic refcount contention across CPU cores) while sharing physical memory.
+    Wraps main_context.transposition_table, main_context.stop_flag, and SF19
+    SharedHistories (pawn_history, continuation_history, pawn_correction_history,
+    minor_correction_history, non_pawn_correction_history_white,
+    non_pawn_correction_history_black) via np.frombuffer so each helper thread
+    owns an independent Numba NRT_MemInfo header (preventing atomic refcount
+    contention across CPU cores) while sharing physical memory.
     """
     main_tt = main_context.transposition_table
     main_stop = main_context.stop_flag
@@ -925,14 +928,28 @@ def create_smp_helper_context(main_context):
     pv_table = np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16)
     history_table = np.zeros((12, 64), dtype=np.int32)
     butterfly_history = np.zeros((64, 64), dtype=np.int32)
-    continuation_history = np.zeros((5, 12, 64, 12, 64), dtype=np.int16)
     capture_history = np.zeros((12, 64, 6), dtype=np.int32)
-    pawn_history = np.full((8192, 12, 64), -1238, dtype=np.int16)
-    pawn_correction_history = np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16)
-    minor_correction_history = np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16)
-    non_pawn_correction_history_white = np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16)
-    non_pawn_correction_history_black = np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16)
     continuation_correction_history = np.zeros((12, 64, 12, 64), dtype=np.int16)
+
+    # SF19 SharedHistories: zero-copy physical memory sharing with distinct NRT_MemInfo headers.
+    shared_cont = np.frombuffer(
+        main_context.continuation_history.data, dtype=np.int16
+    ).reshape(main_context.continuation_history.shape)
+    shared_pawn_hist = np.frombuffer(
+        main_context.pawn_history.data, dtype=np.int16
+    ).reshape(main_context.pawn_history.shape)
+    shared_pawn_corr = np.frombuffer(
+        main_context.pawn_correction_history.data, dtype=np.int16
+    ).reshape(main_context.pawn_correction_history.shape)
+    shared_minor_corr = np.frombuffer(
+        main_context.minor_correction_history.data, dtype=np.int16
+    ).reshape(main_context.minor_correction_history.shape)
+    shared_np_corr_w = np.frombuffer(
+        main_context.non_pawn_correction_history_white.data, dtype=np.int16
+    ).reshape(main_context.non_pawn_correction_history_white.shape)
+    shared_np_corr_b = np.frombuffer(
+        main_context.non_pawn_correction_history_black.data, dtype=np.int16
+    ).reshape(main_context.non_pawn_correction_history_black.shape)
 
     helper_ctx = SearchContext(
         shared_tt,
@@ -940,13 +957,13 @@ def create_smp_helper_context(main_context):
         pv_table,
         history_table,
         butterfly_history,
-        continuation_history,
+        shared_cont,
         capture_history,
-        pawn_history,
-        pawn_correction_history,
-        minor_correction_history,
-        non_pawn_correction_history_white,
-        non_pawn_correction_history_black,
+        shared_pawn_hist,
+        shared_pawn_corr,
+        shared_minor_corr,
+        shared_np_corr_w,
+        shared_np_corr_b,
         continuation_correction_history,
         enable_diagnostics=False,
         stop_flag=shared_stop_flag,
@@ -966,23 +983,25 @@ def create_smp_helper_context(main_context):
     return helper_ctx
 
 
-def reset_search_context(ctx):
+def reset_search_context(ctx, reset_shared=True):
     """
-    Reset all thread-local history tables, stacks, pawn hash tables, and counters on ctx
+    Reset thread-local history tables, stacks, pawn/material hash tables, and counters on ctx
     (used on ucinewgame for both main and Lazy SMP helper contexts).
+    Pass reset_shared=False for helpers to avoid redundant resets of SharedHistories buffers.
     """
     ctx.killer_moves.fill(0)
     ctx.pv_table.fill(0)
     ctx.history_table.fill(0)
     ctx.butterfly_history.fill(0)
-    ctx.continuation_history.fill(0)
     ctx.capture_history.fill(0)
-    ctx.pawn_history.fill(-1238)
-    ctx.pawn_correction_history.fill(0)
-    ctx.minor_correction_history.fill(0)
-    ctx.non_pawn_correction_history_white.fill(0)
-    ctx.non_pawn_correction_history_black.fill(0)
     ctx.continuation_correction_history.fill(0)
+    if reset_shared:
+        ctx.continuation_history.fill(0)
+        ctx.pawn_history.fill(-1238)
+        ctx.pawn_correction_history.fill(0)
+        ctx.minor_correction_history.fill(0)
+        ctx.non_pawn_correction_history_white.fill(0)
+        ctx.non_pawn_correction_history_black.fill(0)
     ctx.counter_moves.fill(0)
     ctx.low_ply_history.fill(0)
     ctx.move_stack.fill(0)

@@ -4311,6 +4311,22 @@ def format_search_diagnostics(search_context, total_nodes=0, q_nodes=0) -> str:
 
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
+def _age_helper_private_histories_jit(search_context):
+    """Age helper-private histories only; shared pawn_history is aged once by Thread 0."""
+    ht = search_context.history_table
+    for i in range(ht.shape[0]):
+        for j in range(ht.shape[1]):
+            ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+
+    bh = search_context.butterfly_history
+    for i in range(bh.shape[0]):
+        for j in range(bh.shape[1]):
+            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+
+    search_context.low_ply_history.fill(LOW_PLY_HISTORY_AGE_RESET)
+
+
+@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _age_history_tables_jit(search_context):
     """Age main/butterfly histories (729/1024), halve pawn_history, reset lph=0, keep cont/cap."""
     ht = search_context.history_table
@@ -4335,7 +4351,7 @@ def _age_history_tables_jit(search_context):
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _prepare_search_context_jit(search_context, game_history_arr, game_history_count, tt_generation):
     """Prepare a thread-local SearchContext for a new root search completely inside nogil JIT."""
-    _age_history_tables_jit(search_context)
+    _age_helper_private_histories_jit(search_context)
 
     if search_context.diag_enabled:
         search_context.diag_stats.fill(0)
@@ -4664,7 +4680,22 @@ def _reset_cached_helper_contexts(search_context):
         return
     from chess_engine.classical.engine_types import reset_search_context
     for hc in pool:
-        reset_search_context(hc)
+        reset_search_context(hc, reset_shared=False)
+
+
+def _helper_shares_main_buffers(hc, search_context):
+    """Return True if `hc` points at all current SharedHistories, TT, and stop_flag buffers."""
+    return (
+        hc.transposition_table.ctypes.data == search_context.transposition_table.ctypes.data
+        and len(hc.transposition_table) == len(search_context.transposition_table)
+        and hc.stop_flag.ctypes.data == search_context.stop_flag.ctypes.data
+        and hc.pawn_history.ctypes.data == search_context.pawn_history.ctypes.data
+        and hc.continuation_history.ctypes.data == search_context.continuation_history.ctypes.data
+        and hc.pawn_correction_history.ctypes.data == search_context.pawn_correction_history.ctypes.data
+        and hc.minor_correction_history.ctypes.data == search_context.minor_correction_history.ctypes.data
+        and hc.non_pawn_correction_history_white.ctypes.data == search_context.non_pawn_correction_history_white.ctypes.data
+        and hc.non_pawn_correction_history_black.ctypes.data == search_context.non_pawn_correction_history_black.ctypes.data
+    )
 
 
 def _get_or_create_helper_contexts(search_context, needed_count, provided_helpers=None):
@@ -4697,11 +4728,7 @@ def _get_or_create_helper_contexts(search_context, needed_count, provided_helper
 
     for idx in range(min(len(pool), needed_count)):
         hc = pool[idx]
-        if (
-            hc.transposition_table.ctypes.data != main_tt_ptr
-            or len(hc.transposition_table) != main_tt_len
-            or hc.stop_flag.ctypes.data != main_stop_ptr
-        ):
+        if not _helper_shares_main_buffers(hc, search_context):
             pool[idx] = create_smp_helper_context(search_context)
 
     while len(pool) < needed_count:

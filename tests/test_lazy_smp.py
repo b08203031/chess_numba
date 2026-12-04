@@ -166,19 +166,43 @@ class TestLazySMP(unittest.TestCase):
         snap = probe_tt_snapshot(helper_ctx.transposition_table, zkey)
         self.assertEqual((int(snap[0]), int(snap[1]), int(snap[2]), int(snap[5])), (int(TT_FLAG_BETA), 6, 80, 555))
 
+        # SF19 SharedHistories: distinct wrappers (NRT_MemInfo), identical physical memory & C-contiguity
+        shared_history_fields = (
+            "pawn_history",
+            "continuation_history",
+            "pawn_correction_history",
+            "minor_correction_history",
+            "non_pawn_correction_history_white",
+            "non_pawn_correction_history_black",
+        )
+        for field_name in shared_history_fields:
+            main_arr = getattr(main_ctx, field_name)
+            helper_arr = getattr(helper_ctx, field_name)
+            self.assertIsNot(main_arr, helper_arr, f"{field_name} must wrap a distinct ndarray")
+            self.assertEqual(main_arr.ctypes.data, helper_arr.ctypes.data, f"{field_name} must share buffer")
+            self.assertTrue(helper_arr.flags.c_contiguous, f"{field_name} must stay C-contiguous")
+            self.assertTrue(helper_arr.flags.writeable, f"{field_name} must stay writeable")
+
+        main_ctx.pawn_history[5, 2, 19] = 4321
+        self.assertEqual(int(helper_ctx.pawn_history[5, 2, 19]), 4321)
+        helper_ctx.continuation_history[0, 1, 18, 7, 45] = -765
+        self.assertEqual(int(main_ctx.continuation_history[0, 1, 18, 7, 45]), -765)
+        helper_ctx.pawn_correction_history[3] = 321
+        self.assertEqual(int(main_ctx.pawn_correction_history[3]), 321)
+        helper_ctx.minor_correction_history[4] = -222
+        self.assertEqual(int(main_ctx.minor_correction_history[4]), -222)
+        helper_ctx.non_pawn_correction_history_white[5] = 111
+        self.assertEqual(int(main_ctx.non_pawn_correction_history_white[5]), 111)
+        helper_ctx.non_pawn_correction_history_black[6] = -111
+        self.assertEqual(int(main_ctx.non_pawn_correction_history_black[6]), -111)
+
         # Thread-private history & stack arrays must NOT share memory
         for field_name in (
             "killer_moves",
             "pv_table",
             "history_table",
             "butterfly_history",
-            "continuation_history",
             "capture_history",
-            "pawn_history",
-            "pawn_correction_history",
-            "minor_correction_history",
-            "non_pawn_correction_history_white",
-            "non_pawn_correction_history_black",
             "continuation_correction_history",
             "move_stack",
             "piece_stack",
@@ -311,6 +335,56 @@ class TestLazySMP(unittest.TestCase):
             timed_nodes[1],
             f"kiwipete timed scaling: expected 4-thread nodes ({timed_nodes[4]}) > 1-thread nodes ({timed_nodes[1]})",
         )
+
+    def test_shared_histories_no_helper_double_aging_and_reset_shared_flag(self):
+        from chess_engine.classical.search import (
+            _age_helper_private_histories_jit,
+            iterative_deepening_search,
+        )
+
+        main_ctx = _make_main_context(tt_mb=4)
+        helpers_3 = [create_smp_helper_context(main_ctx) for _ in range(3)]
+        hc = helpers_3[0]
+
+        # 1. reset_search_context(hc, reset_shared=False) clears helper-private state without touching shared tables
+        main_ctx.pawn_history[777, 11, 0] = 1000
+        main_ctx.continuation_history[0, 1, 18, 6, 45] = 888
+        main_ctx.pawn_correction_history[9] = 444
+        hc.history_table[0, 12] = 1024
+        hc.butterfly_history[12, 28] = -2048
+        hc.low_ply_history[0, 5] = 333
+        reset_search_context(hc, reset_shared=False)
+        self.assertEqual(int(hc.history_table[0, 12]), 0)
+        self.assertEqual(int(main_ctx.pawn_history[777, 11, 0]), 1000)
+        self.assertEqual(int(main_ctx.continuation_history[0, 1, 18, 6, 45]), 888)
+        self.assertEqual(int(main_ctx.pawn_correction_history[9]), 444)
+
+        # 2. _age_helper_private_histories_jit ages helper-private tables without aging shared pawn_history
+        hc.history_table[0, 12] = 1024
+        hc.butterfly_history[12, 28] = -1024
+        hc.low_ply_history[0, 5] = 333
+        _age_helper_private_histories_jit(hc)
+        self.assertEqual(int(hc.history_table[0, 12]), 729)
+        self.assertEqual(int(hc.butterfly_history[12, 28]), -729)
+        self.assertEqual(int(hc.low_ply_history[0, 5]), 0)
+        self.assertEqual(int(main_ctx.pawn_history[777, 11, 0]), 1000)
+
+        # 3. 4-thread search ages unvisited shared pawn_history slot ONCE (1000 -> 500, NOT 1000 >> 4 = 62)
+        p_bbs, o_bbs, g_state = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        iterative_deepening_search(
+            p_bbs,
+            o_bbs,
+            g_state,
+            3,
+            {"optimum_time": 0, "maximum_time": 0},
+            main_ctx,
+            game_history_list=[int(g_state[4])],
+            tt_generation=1,
+            verbose=False,
+            num_threads=4,
+            helper_contexts=helpers_3,
+        )
+        self.assertEqual(int(main_ctx.pawn_history[777, 11, 0]), 500)
 
     def test_sf19_get_best_thread_voting_and_consensus(self):
         from chess_engine.classical.search import RootThreadResult, select_best_thread
