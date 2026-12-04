@@ -3169,7 +3169,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                 _diag_add(search_context, DIAG_LMR_RESEARCH_KEEP)
                                 if is_quiet_move:
                                     _diag_add(search_context, DIAG_POST_LMR_BONUS_SAMPLE)
-                                    if search_context.butterfly_history[original_side, from_sq, to_sq] >= 0:
+                                    if search_context.butterfly_history[from_sq, to_sq] >= 0:
                                         _diag_add(
                                             search_context,
                                             DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG,
@@ -3184,7 +3184,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                 _diag_add(search_context, DIAG_LMR_RESEARCH_REJECT)
                                 if is_quiet_move:
                                     _diag_add(search_context, DIAG_POST_LMR_MALUS_SAMPLE)
-                                    if search_context.butterfly_history[original_side, from_sq, to_sq] >= 0:
+                                    if search_context.butterfly_history[from_sq, to_sq] >= 0:
                                         _diag_add(
                                             search_context,
                                             DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG,
@@ -3394,13 +3394,12 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         # --- Best Move Quiet History Bonus & Malus ---
         if not best_is_capture and get_special_move_flag(best_move) != SPECIAL_MOVE_FLAG_PROMOTION and best_moved_piece != -1:
             aggressor_type = best_moved_piece
-            best_side = 0 if aggressor_type < 6 else 1
             best_to_sq = get_to_square(best_move)
             best_from_sq = get_from_square(best_move)
 
             # Apply Gravity Bonus to the best quiet move
             update_history(search_context.history_table, aggressor_type, best_to_sq, bonus)
-            update_butterfly_history(search_context.butterfly_history, best_side, best_from_sq, best_to_sq, bonus)
+            update_butterfly_history(search_context.butterfly_history, best_from_sq, best_to_sq, bonus)
             update_pawn_history(search_context.pawn_history, pawn_key_idx, aggressor_type, best_to_sq, bonus)
             _diag_add(search_context, DIAG_HIST_QUIET_BONUS)
             _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
@@ -3437,9 +3436,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 bad_aggressor = quiet_pieces_tried[q_idx]
                 if bad_aggressor == -1:
                     continue
-                bad_side = 0 if bad_aggressor < 6 else 1
                 update_history(search_context.history_table, bad_aggressor, bad_to, -actual_malus)
-                update_butterfly_history(search_context.butterfly_history, bad_side, bad_from, bad_to, -actual_malus)
+                update_butterfly_history(search_context.butterfly_history, bad_from, bad_to, -actual_malus)
                 update_pawn_history(search_context.pawn_history, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
                 _diag_add(search_context, DIAG_HIST_QUIET_MALUS)
                 _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
@@ -3477,10 +3475,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 base_bonus = min(search_context.tune[TUNE_HIST_BONUS_SCALE] * depth, search_context.tune[TUNE_HIST_BONUS_CAP])
                 sub_bonus = base_bonus // 4
                 
-                prev_side = 0 if prev_piece < 6 else 1
                 update_pawn_history(search_context.pawn_history, pawn_key_idx, prev_piece, prev_to, sub_bonus)
                 update_history(search_context.history_table, prev_piece, prev_to, sub_bonus)
-                update_butterfly_history(search_context.butterfly_history, prev_side, prev_from, prev_to, sub_bonus)
+                update_butterfly_history(search_context.butterfly_history, prev_from, prev_to, sub_bonus)
                 _diag_add(search_context, DIAG_HIST_FAIL_LOW)
                 _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
                 _diag_add(search_context, DIAG_HIST_PAWN_UPD)
@@ -4322,10 +4319,9 @@ def _age_history_tables_jit(search_context):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     bh = search_context.butterfly_history
-    for s in range(bh.shape[0]):
-        for i in range(bh.shape[1]):
-            for j in range(bh.shape[2]):
-                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+    for i in range(bh.shape[0]):
+        for j in range(bh.shape[1]):
+            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     ph = search_context.pawn_history
     for i in range(ph.shape[0]):

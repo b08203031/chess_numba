@@ -909,8 +909,8 @@ class TestWave3S9bHistoryAging(unittest.TestCase):
         ctx.history_table[0, 12] = 1024
         ctx.history_table[1, 20] = -1024
         ctx.history_table[2, 28] = -5
-        ctx.butterfly_history[0, 12, 28] = 2048
-        ctx.butterfly_history[1, 52, 36] = -1000
+        ctx.butterfly_history[12, 28] = 2048
+        ctx.butterfly_history[52, 36] = -1000
         ctx.low_ply_history[0, 5] = 4000
         ctx.low_ply_history[3, 7] = -3000
         ctx.capture_history[0, 27, 0] = 512
@@ -924,8 +924,8 @@ class TestWave3S9bHistoryAging(unittest.TestCase):
         self.assertEqual(int(ctx.history_table[1, 20]), -729)
         # trunc_div(-5 * 729, 1024) == -3 (truncation toward zero, not floor -4)
         self.assertEqual(int(ctx.history_table[2, 28]), -3)
-        self.assertEqual(int(ctx.butterfly_history[0, 12, 28]), 1458)
-        self.assertEqual(int(ctx.butterfly_history[1, 52, 36]), -711)
+        self.assertEqual(int(ctx.butterfly_history[12, 28]), 1458)
+        self.assertEqual(int(ctx.butterfly_history[52, 36]), -711)
         self.assertEqual(int(ctx.low_ply_history[0, 5]), 0)
         self.assertEqual(int(ctx.low_ply_history[3, 7]), 0)
         self.assertEqual(int(ctx.low_ply_history[4, 999]), 0)
@@ -1100,107 +1100,6 @@ class TestWave3E2Rule50Damping(unittest.TestCase):
         self.assertNotIn("fifty_move_scale", src)
         self.assertNotIn("FIFTY_MOVE_SCALE_THRESHOLD", src)
         self.assertNotIn("FIFTY_MOVE_MAX_SCALE", src)
-
-
-class TestWave4S9cColorButterflyHistory(unittest.TestCase):
-    def test_shape_dtype_helper_and_legacy_coercion(self):
-        from chess_engine.classical.engine_types import create_smp_helper_context
-
-        _, ctx = _make_context(tt_mb=1)
-        self.assertEqual(ctx.butterfly_history.shape, (2, 64, 64))
-        self.assertEqual(ctx.butterfly_history.dtype, np.int16)
-        self.assertEqual(ctx.butterfly_history.nbytes, 16384)
-
-        helper = create_smp_helper_context(ctx)
-        self.assertEqual(helper.butterfly_history.shape, (2, 64, 64))
-        self.assertEqual(helper.butterfly_history.dtype, np.int16)
-        self.assertIsNot(helper.butterfly_history, ctx.butterfly_history)
-
-        # Legacy 2D int32 caller array must coerce cleanly to (2, 64, 64) int16
-        legacy_ctx = SearchContext(
-            create_transposition_table(1),
-            np.zeros(MAX_PLY * 2, dtype=np.uint16),
-            np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
-            np.zeros((12, 64), dtype=np.int32),
-            np.zeros((64, 64), dtype=np.int32),
-            np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
-            np.zeros((12, 64, 6), dtype=np.int32),
-            np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-        )
-        self.assertEqual(legacy_ctx.butterfly_history.shape, (2, 64, 64))
-        self.assertEqual(legacy_ctx.butterfly_history.dtype, np.int16)
-
-    def test_color_isolation_overflow_safety_tt_hit_and_aging(self):
-        from chess_engine.classical.constants import HISTORY_MAX_BUTTERFLY
-        from chess_engine.classical.search_heuristics import (
-            get_quiet_stat_score,
-            score_quiets,
-            update_butterfly_history,
-            update_quiet_stats_on_tt_hit,
-        )
-
-        _, ctx = _make_context(tt_mb=1)
-        # Near-ceiling gravity update must use int32 intermediates (no int16 overflow)
-        ctx.butterfly_history[0, 12, 28] = 11500
-        update_butterfly_history(ctx.butterfly_history, 0, 12, 28, 3000)
-        val_w = int(ctx.butterfly_history[0, 12, 28])
-        self.assertGreater(val_w, 11500)
-        self.assertLessEqual(val_w, HISTORY_MAX_BUTTERFLY)
-        self.assertEqual(int(ctx.butterfly_history[1, 12, 28]), 0)
-
-        # Black TT hit updates side 1 only without disturbing White side 0
-        mv = encode_move(12, 28, 0, SPECIAL_MOVE_FLAG_NORMAL)
-        update_quiet_stats_on_tt_hit(ctx, mv, 6, 28, 3, 900, 1)  # piece 6 = Black pawn
-        self.assertEqual(int(ctx.butterfly_history[0, 12, 28]), val_w)
-        self.assertGreater(int(ctx.butterfly_history[1, 12, 28]), 0)
-
-        # Quiet stat score and score_quiets respect color index
-        ctx.history_table.fill(0)
-        ctx.pawn_history.fill(0)
-        ctx.continuation_history.fill(0)
-        ctx.butterfly_history[0, 12, 28] = 500
-        ctx.butterfly_history[1, 12, 28] = -400
-        self.assertEqual(int(get_quiet_stat_score(ctx, 0, 12, 28, 0, 0)), 500)
-        self.assertEqual(int(get_quiet_stat_score(ctx, 0, 12, 28, 6, 0)), -400)
-
-        pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-        moves = np.array([encode_move(12, 28, 0, SPECIAL_MOVE_FLAG_NORMAL)], dtype=np.uint16)
-        scores = np.zeros(1, dtype=np.int32)
-        score_quiets(
-            pb, ob, gs, moves, scores, 0, 1, ctx, 0,
-            np.uint16(NO_MOVE), np.uint16(NO_MOVE), np.uint16(NO_MOVE), 0,
-            np.uint64(0), np.uint64(0),
-            np.uint64(0), np.uint64(0), np.uint64(0), np.uint64(0), np.uint64(0),
-        )
-        self.assertEqual(int(scores[0]), 500)
-
-        _age_history_tables_jit(ctx)
-        self.assertEqual(int(ctx.butterfly_history[0, 12, 28]), (500 * HISTORY_AGE_MAIN_NUM) // HISTORY_AGE_MAIN_DEN)
-        self.assertEqual(int(ctx.butterfly_history[1, 12, 28]), -((400 * HISTORY_AGE_MAIN_NUM) // HISTORY_AGE_MAIN_DEN))
-
-    def test_s9c_search_smoke_1t_and_2t(self):
-        _, ctx = _make_context(tt_mb=4)
-        pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-        mv1, _s1, n1, _q1, _th1, d1 = iterative_deepening_search(
-            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
-            ctx, verbose=False, num_threads=1,
-        )
-        self.assertEqual(int(d1), 5)
-        self.assertGreater(int(n1), 0)
-        self.assertIn(int(mv1), [int(m) for m in generate_legal_moves(pb, ob, gs)])
-
-        make_move(pb, ob, gs, mv1)
-        mv2, _s2, n2, _q2, _th2, d2 = iterative_deepening_search(
-            pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
-            ctx, verbose=False, num_threads=2,
-        )
-        self.assertEqual(int(d2), 5)
-        self.assertGreater(int(n2), 0)
-        self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb, ob, gs)])
 
 
 if __name__ == "__main__":

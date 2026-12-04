@@ -63,7 +63,7 @@ def uci_loop():
     # Phase 1a history tables (restored from classical_old shapes)
     killer_moves = np.zeros(MAX_PLY * 2, dtype=np.uint16)
     history_table = np.zeros((12, 64), dtype=np.int32)
-    butterfly_history = np.zeros((2, 64, 64), dtype=np.int16)
+    butterfly_history = np.zeros((64, 64), dtype=np.int32)
     continuation_history = np.zeros((5, 12, 64, 12, 64), dtype=np.int16)
     capture_history = np.zeros((12, 64, 6), dtype=np.int32)
     pawn_history = np.full((8192, 12, 64), -1238, dtype=np.int16)

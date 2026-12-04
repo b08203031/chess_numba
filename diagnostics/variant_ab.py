@@ -57,10 +57,9 @@ def _age_old_full(ctx):
             ht[i, j] = np.int32(trunc_div(ht[i, j], 2))
 
     bh = ctx.butterfly_history
-    for s in range(bh.shape[0]):
-        for i in range(bh.shape[1]):
-            for j in range(bh.shape[2]):
-                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]), 2))
+    for i in range(bh.shape[0]):
+        for j in range(bh.shape[1]):
+            bh[i, j] = np.int32(trunc_div(bh[i, j], 2))
 
     ch = ctx.capture_history
     for i in range(ch.shape[0]):
@@ -99,10 +98,9 @@ def _age_s9a_exact(ctx):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     bh = ctx.butterfly_history
-    for s in range(bh.shape[0]):
-        for i in range(bh.shape[1]):
-            for j in range(bh.shape[2]):
-                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+    for i in range(bh.shape[0]):
+        for j in range(bh.shape[1]):
+            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     ctx.low_ply_history.fill(102)
 
@@ -116,10 +114,9 @@ def _age_s9a_pawn_half(ctx):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     bh = ctx.butterfly_history
-    for s in range(bh.shape[0]):
-        for i in range(bh.shape[1]):
-            for j in range(bh.shape[2]):
-                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+    for i in range(bh.shape[0]):
+        for j in range(bh.shape[1]):
+            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     ph = ctx.pawn_history
     for i in range(ph.shape[0]):
@@ -139,10 +136,9 @@ def _age_s9a_lph0(ctx):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     bh = ctx.butterfly_history
-    for s in range(bh.shape[0]):
-        for i in range(bh.shape[1]):
-            for j in range(bh.shape[2]):
-                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+    for i in range(bh.shape[0]):
+        for j in range(bh.shape[1]):
+            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     ctx.low_ply_history.fill(0)
 
@@ -156,10 +152,9 @@ def _age_s9a_pawn_half_lph0(ctx):
             ht[i, j] = np.int32(trunc_div(ht[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     bh = ctx.butterfly_history
-    for s in range(bh.shape[0]):
-        for i in range(bh.shape[1]):
-            for j in range(bh.shape[2]):
-                bh[s, i, j] = np.int16(trunc_div(np.int32(bh[s, i, j]) * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
+    for i in range(bh.shape[0]):
+        for j in range(bh.shape[1]):
+            bh[i, j] = np.int32(trunc_div(bh[i, j] * HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN))
 
     ph = ctx.pawn_history
     for i in range(ph.shape[0]):

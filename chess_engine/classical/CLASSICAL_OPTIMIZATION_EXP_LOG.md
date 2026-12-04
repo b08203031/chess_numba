@@ -1162,7 +1162,7 @@
 
 ---
 
-## Wave 4-2：`S-9c` 分色 `butterfly_history` + `S-9d` 單編譯消融決策（2026-12-04）
+## Wave 4-2：`S-9c` 分色 `butterfly_history` + `S-9d` 單編譯消融決策（2026-12-04，已回退 `REVERTED`）
 
 > **基準**：已同步 Route A（`T-1 + T-2 + T-3`）[`classical_old/`](../classical_old/)。
 
@@ -1195,8 +1195,11 @@
 
 * **決議**：全面移除 `S-9d` 臨時掃描鉤子，僅保留純淨 **`S-9c`**。
 
-### 3. 純淨 `S-9c` 最終整合驗證
-* **單元測試**：14 個相關套件聯合批次 **`Ran 218 tests in 26.608s OK`**（含 [`tests/test_history.py`](../../tests/test_history.py) 與 `TestWave4S9cColorButterflyHistory`）。
-* **JIT 快取與潔淨度**：`warm_import_s = 5.494s`、`warmup_s = 0.173s`（共 **`5.667s`**）；`_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit` 與 `_age_history_tables_jit` 皆為 **`1` 過載**、`__pycache__/*.nbc` 為 **`0` `.numba.unresolved$`**；確認無任何臨時掃描鉤子殘留，待 Colab `300k nodes` SPRT `[0, +5]` 實戰驗收。
+### 3. 純淨 `S-9c` 實戰對抗驗證與回退決策（❌ 已回退 `REVERTED`）
+* **單元測試（合入時）**：14 個相關套件聯合批次 **`Ran 218 tests in 26.608s OK`**（含 [`tests/test_history.py`](../../tests/test_history.py) 與 `TestWave4S9cColorButterflyHistory`）。
+* **JIT 快取與潔淨度**：`warm_import_s = 5.494s`、`warmup_s = 0.173s`（共 **`5.667s`**）；`_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit` 與 `_age_history_tables_jit` 皆為 **`1` 過載**、`__pycache__/*.nbc` 為 **`0` `.numba.unresolved$`**；確認無任何臨時掃描鉤子殘留。
+* **Colab `300k nodes` 實戰對抗（[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)，1T / 64 MB TT / 8 concurrency，`SPRT[0, +5]` vs Route A [`classical_old/`](../classical_old/) `b464e47`）**：
+  * 跑至 **106 局（53 對換先）**：**`New 45.0`（`15W 60D 31L`, 得分率 `42.5%`, `Elo = -52.8 ± 43.4`, `SPRT LLR = -0.59`）**，實戰早期表現大幅落後（`31L` vs `15W`；亦與預診斷 `16×24 @ 300k` 暖深度 `Δd = -0.122 ± 0.101`、`Tactical@D12` `163→159`、`Fortress@300k` `10→9` 趨勢吻合）。
+* **回退處置**：依使用者指令完整回退 `S-9c`，恢復 `butterfly_history (64, 64) int32` 與原有呼叫介面（[`engine_types.py`](engine_types.py)、[`search.py`](search.py)、[`search_heuristics.py`](search_heuristics.py)、[`main.py`](../../main.py)、[`tools/hist_diag_bench.py`](../../tools/hist_diag_bench.py)、[`tune_eval_match/inprocess_match.py`](../../tune_eval_match/inprocess_match.py)、[`diagnostics/long_warm_bench.py`](../../diagnostics/long_warm_bench.py)、[`diagnostics/variant_ab.py`](../../diagnostics/variant_ab.py)、[`tests/test_history.py`](../../tests/test_history.py)、[`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)）；**保留 Route A（`T-1 + T-2 + T-3`）**，使 [`classical/`](.) 與 [`classical_old/`](../classical_old/) 維持 100% 一致基準。
 
 

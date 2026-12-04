@@ -36,7 +36,7 @@ def make_context():
         np.zeros(MAX_PLY * 2, dtype=np.uint16),
         np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
         np.zeros((12, 64), dtype=np.int32),
-        np.zeros((2, 64, 64), dtype=np.int16),
+        np.zeros((64, 64), dtype=np.int32),
         np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
         np.zeros((12, 64, 6), dtype=np.int32),
         np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
@@ -51,9 +51,7 @@ class TestHistoryTables(unittest.TestCase):
     def test_shapes_match_phase_1a(self):
         ctx = make_context()
         self.assertEqual(ctx.history_table.shape, (12, 64))
-        self.assertEqual(ctx.butterfly_history.shape, (2, 64, 64))
-        self.assertEqual(ctx.butterfly_history.dtype, np.int16)
-        self.assertEqual(ctx.butterfly_history.nbytes, 16384)
+        self.assertEqual(ctx.butterfly_history.shape, (64, 64))
         self.assertEqual(ctx.capture_history.shape, (12, 64, 6))
         self.assertEqual(ctx.continuation_history.shape, (5, 12, 64, 12, 64))
         self.assertEqual(ctx.pawn_history.shape, (PAWN_HISTORY_SIZE, 12, 64))
@@ -102,8 +100,7 @@ class TestHistoryTables(unittest.TestCase):
         ctx.move_stack[1] = newer
         ctx.piece_stack[1] = 0
         ctx.history_table[1, 18] = 100
-        ctx.butterfly_history[0, 1, 18] = -50
-        ctx.butterfly_history[1, 1, 18] = 999  # Black side must not bleed into White stat score
+        ctx.butterfly_history[1, 18] = -50
         ctx.pawn_history[7, 1, 18] = 30
         ctx.continuation_history[0, 0, 16, 1, 18] = 40
         ctx.continuation_history[1, 6, 40, 1, 18] = -20
@@ -147,10 +144,9 @@ class TestHistoryTables(unittest.TestCase):
         update_history(ctx.history_table, 1, 19, -10)
         self.assertEqual(int(ctx.history_table[1, 19]), 90)
 
-        ctx.butterfly_history[0, 1, 18] = -100
-        update_butterfly_history(ctx.butterfly_history, 0, 1, 18, 10)
-        self.assertEqual(int(ctx.butterfly_history[0, 1, 18]), -90)
-        self.assertEqual(int(ctx.butterfly_history[1, 1, 18]), 0)
+        ctx.butterfly_history[1, 18] = -100
+        update_butterfly_history(ctx.butterfly_history, 1, 18, 10)
+        self.assertEqual(int(ctx.butterfly_history[1, 18]), -90)
 
         ctx.capture_history[1, 18, 0] = -100
         update_capture_history(ctx.capture_history, 1, 18, 0, 10)

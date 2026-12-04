@@ -138,7 +138,7 @@ search_context_spec = [
     ('non_pawn_correction_history_white', numba.int16[::1]),
     ('non_pawn_correction_history_black', numba.int16[::1]),
     ('continuation_correction_history', numba.int16[:, :, :, ::1]),
-    ('butterfly_history', numba.int16[:, :, ::1]),
+    ('butterfly_history', numba.int32[:, ::1]),
     ('capture_history', numba.int32[:, :, ::1]),
     ('capture_moves_tried', numba.uint16[:, ::1]),
     ('capture_aggressor_tried', numba.int8[:, ::1]),
@@ -431,11 +431,8 @@ def _sc_get_i16_2d(self):
 
 
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i16_3d(self, idx):
-    if idx == 0:
-        return self.pawn_history
-    else:
-        return self.butterfly_history
+def _sc_get_i16_3d(self):
+    return self.pawn_history
 
 
 @numba.njit(cache=True, nogil=True)
@@ -480,8 +477,10 @@ def _sc_get_i32_1d(self, idx):
 def _sc_get_i32_2d(self, idx):
     if idx == 0:
         return self.history_table
-    else:
+    elif idx == 1:
         return self.move_scores
+    else:
+        return self.butterfly_history
 
 
 @numba.njit(cache=True, nogil=True)
@@ -582,7 +581,7 @@ _ARRAY_ACCESSOR_GROUPS = (
         ),
     ),
     (_sc_get_i16_2d, ("low_ply_history",)),
-    (_sc_get_i16_3d, ("pawn_history", "butterfly_history")),
+    (_sc_get_i16_3d, ("pawn_history",)),
     (_sc_get_i16_4d, ("continuation_correction_history",)),
     (_sc_get_i16_5d, ("continuation_history",)),
     (
@@ -594,7 +593,7 @@ _ARRAY_ACCESSOR_GROUPS = (
             "tune", "eval_weights",
         ),
     ),
-    (_sc_get_i32_2d, ("history_table", "move_scores")),
+    (_sc_get_i32_2d, ("history_table", "move_scores", "butterfly_history")),
     (_sc_get_i32_3d, ("capture_history",)),
     (
         _sc_get_u64_1d,
@@ -698,10 +697,7 @@ def SearchContext(
     killer_moves = np.ascontiguousarray(killer_moves)
     pv_table = np.ascontiguousarray(pv_table)
     history_table = np.ascontiguousarray(history_table)
-    if butterfly_history.ndim != 3 or butterfly_history.shape != (2, 64, 64) or butterfly_history.dtype != np.int16:
-        butterfly_history = np.zeros((2, 64, 64), dtype=np.int16)
-    else:
-        butterfly_history = np.ascontiguousarray(butterfly_history)
+    butterfly_history = np.ascontiguousarray(butterfly_history)
     continuation_history = np.ascontiguousarray(continuation_history)
     capture_history = np.ascontiguousarray(capture_history)
     pawn_history = np.ascontiguousarray(pawn_history)
@@ -928,7 +924,7 @@ def create_smp_helper_context(main_context):
     killer_moves = np.zeros(MAX_PLY * 2, dtype=np.uint16)
     pv_table = np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16)
     history_table = np.zeros((12, 64), dtype=np.int32)
-    butterfly_history = np.zeros((2, 64, 64), dtype=np.int16)
+    butterfly_history = np.zeros((64, 64), dtype=np.int32)
     continuation_history = np.zeros((5, 12, 64, 12, 64), dtype=np.int16)
     capture_history = np.zeros((12, 64, 6), dtype=np.int32)
     pawn_history = np.full((8192, 12, 64), -1238, dtype=np.int16)

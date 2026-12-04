@@ -58,16 +58,16 @@ def update_history(history_table, piece_type, to_square, bonus):
     history_table[piece_type, to_square] = new_value
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
-def update_butterfly_history(butterfly_table, side, from_sq, to_sq, bonus):
+def update_butterfly_history(butterfly_table, from_sq, to_sq, bonus):
     """
-    Updates the color-separated butterfly history table using the gravity formula.
+    Updates the butterfly history table using the gravity formula.
     """
-    current_value = np.int32(butterfly_table[side, from_sq, to_sq])
+    current_value = butterfly_table[from_sq, to_sq]
     clamped_bonus = min(max(bonus, -HISTORY_MAX_BUTTERFLY), HISTORY_MAX_BUTTERFLY)
     
-    # Gravity formula (int32 intermediate avoids int16 overflow)
+    # Gravity formula
     new_value = current_value + clamped_bonus - trunc_div(current_value * abs(clamped_bonus), HISTORY_MAX_BUTTERFLY)
-    butterfly_table[side, from_sq, to_sq] = np.int16(new_value)
+    butterfly_table[from_sq, to_sq] = new_value
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def update_capture_history(capture_history, piece_type, to_square, victim_type, bonus):
@@ -167,9 +167,8 @@ def update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, p
     Called only when tt_aggressor != -1.
     """
     tt_from = get_from_square(tt_move)
-    tt_side = 0 if tt_aggressor < 6 else 1
     update_history(search_context.history_table, tt_aggressor, tt_to, tt_bonus)
-    update_butterfly_history(search_context.butterfly_history, tt_side, tt_from, tt_to, tt_bonus)
+    update_butterfly_history(search_context.butterfly_history, tt_from, tt_to, tt_bonus)
     update_pawn_history(search_context.pawn_history, pawn_key_idx, tt_aggressor, tt_to, tt_bonus)
 
     # Continuation History
@@ -180,10 +179,9 @@ def get_quiet_stat_score(
     search_context, ply, from_sq, to_sq, aggressor_type, pawn_key_idx,
     cont1_floor=-1000000000,
 ):
-    side = 0 if aggressor_type < 6 else 1
     score = search_context.history_table[aggressor_type, to_sq] * HISTORY_WEIGHT_MAIN
     score += search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq] * 2
-    score += search_context.butterfly_history[side, from_sq, to_sq]
+    score += search_context.butterfly_history[from_sq, to_sq]
 
     if ply > 0:
         prev_move = search_context.move_stack[ply - 1]
@@ -232,10 +230,9 @@ def get_quiet_ordering_score(
     Decoupled MovePicker quiet move scoring.
     Uses ORDERING_WEIGHT_* so move ordering can be tuned independently of history pruning.
     """
-    side = 0 if aggressor_type < 6 else 1
     score = search_context.history_table[aggressor_type, to_sq] * ORDERING_WEIGHT_MAIN
     score += search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq] * ORDERING_WEIGHT_PAWN
-    score += search_context.butterfly_history[side, from_sq, to_sq] * ORDERING_WEIGHT_BUTTERFLY
+    score += search_context.butterfly_history[from_sq, to_sq] * ORDERING_WEIGHT_BUTTERFLY
 
     if ply > 0:
         prev_move = search_context.move_stack[ply - 1]
@@ -295,9 +292,8 @@ def get_continuation_pruning_score(search_context, ply, see_piece, to_sq, pawn_k
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def get_quiet_stat_components(search_context, ply, from_sq, to_sq, aggressor_type, pawn_key_idx):
     """Return the exact eight additive quiet-history terms for diagnostics."""
-    side = 0 if aggressor_type < 6 else 1
     main = np.int64(search_context.history_table[aggressor_type, to_sq]) * HISTORY_WEIGHT_MAIN
-    butterfly = np.int64(search_context.butterfly_history[side, from_sq, to_sq])
+    butterfly = np.int64(search_context.butterfly_history[from_sq, to_sq])
     pawn = np.int64(search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq]) * 2
     cont1 = np.int64(0)
     cont2 = np.int64(0)
@@ -527,7 +523,7 @@ def score_quiets(
         score = (
             search_context.history_table[aggressor_type, to_square] * ORDERING_WEIGHT_MAIN
             + search_context.pawn_history[pawn_key_idx, aggressor_type, to_square] * ORDERING_WEIGHT_PAWN
-            + search_context.butterfly_history[side_to_move, from_sq, to_square] * ORDERING_WEIGHT_BUTTERFLY
+            + search_context.butterfly_history[from_sq, to_square] * ORDERING_WEIGHT_BUTTERFLY
         )
         if has_c1:
             score += search_context.continuation_history[0, p1, to1, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_1
