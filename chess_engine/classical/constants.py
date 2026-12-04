@@ -717,11 +717,6 @@ FIFTY_MOVE_SCALE_THRESHOLD = 80
 FIFTY_MOVE_MAX_SCALE = 256
 EVAL_RULE50_DAMPING_DIV = 199  # Wave 3-11 (E-2): SF19 evaluate.cpp:63 linear shuffle damping
 
-# Wave 3-12 (E-1): Dynamic Optimism / Contempt (SF11 search.cpp:441-444 scaled by ~1/2.15 + SF19 averageScore)
-OPTIMISM_SCALE_K = 36       # Max MG optimism (cp); EG uses trunc_div(dct, 2) (~18 cp)
-OPTIMISM_OFFSET_C = 75      # Hyperbolic saturation scale (at avg=+100cp -> +20cp MG / +10cp EG)
-OPTIMISM_MIN_DEPTH = 4      # SF11 search.cpp:433: activate once depths 1-3 stabilize averageScore
-
 # Quiet ordering weights (MovePicker) - Decoupled from history pruning
 ORDERING_WEIGHT_MAIN = 3
 ORDERING_WEIGHT_PAWN = 2

@@ -253,5 +253,53 @@
    * **Wave 3-9（`S-12a + S-12c` Post-NMP `improving` 與高 50 步 TT 將死降級）— ✅ 通過 SPRT H1 驗收並同步 `classical_old/`**：經 12 組單編譯消融淘汰掉題／膨脹之 `S-12b` 後僅合入 `S-12a`（NMP 後 `improving |= static >= beta`）與 `S-12c`（`_value_from_tt` 將不可達將死分降級至 `±VALUE_KNOWN_WIN` 及 QS `is_win/is_loss` 守衛）；**170 / 170** 測試全過（`23.037s`）、240 題戰術 `164 → 168/240`（`-1.65%` 節點）、D6 遺忘解法 `101 → 95`；Colab `300k nodes`（[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)）至 **1,714 局（857 對）**打出 **`New 875.0 - 839.0 Old`（`324W 1102D 288L`, `51.05%`, `penta=[22, 176, 431, 200, 28]`, `Elo = +7.30 ± 9.53`, 95% CI `[-2.23, +16.83]`, Runner `SPRT LLR = +3.09` H1 Accepted；Penta `[-5,0]=+2.08`, `[-3,+3]=+1.85`, `[0,+5]=+1.02`, `[0,+10]=+0.97`, `mean_d 17.45 vs 17.44`, NPS `+0.2%`）**；經使用者授權正式接納並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/) 作為 Wave 3-10 衛冕基準，見 [`CLASSICAL_OPTIMIZATION_EXP_LOG.md`](CLASSICAL_OPTIMIZATION_EXP_LOG.md) Wave 3-9。
    * **Wave 3-10（`S-6a` 搜尋節點前置完整靜態評估）— ✅ 已通過 `SPRT[0, +5] H1` 驗收並同步 `classical_old/`**：經中立 Stockfish D8 固定重播之 5 路 `S-6` 拆解實驗淘汰未帶來額外增益之 `TT_FLAG_EVAL_ONLY` 寫入路徑，僅保留在 [`search.py`](search.py#L1664-L1674) `!tt_hit` 非將軍節點改直接呼叫 `_evaluate_position_jit(..., False, search_context)` 並快取 `pinned_white/black`（保留 [`evaluation.py`](evaluation.py) 內部 `LAZY_EVAL_THRESHOLD` 早退）；**224 / 224** 單元測試全過（`26.852s`，含 [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py) 新增 3 項 `TestWave3S6aUpfrontFullEval`）、`warm_import = 5.98s`、6 核心函式均為 `1` 過載；相對 `S-12` 中立 `48×24 @ D13` 節點 **`-11.09%`**、`16×24 @ 300k` 暖深度 **`+0.375 ± 0.138 ply`**、`Fortress 154 @ 300k` `6/154 → 10/154`；Colab `300k nodes`（[`tournament_colab_runner_se_multicut copy 6.ipynb`](../../tournament_colab_runner_se_multicut%20copy%206.ipynb)）至 **844 局（422 對換先）**即快速打出 **`New 460.0 - 384.0 Old`（`195W 530D 119L`, 得分率 `54.5%`, 淨勝 `+76` 局, `Elo = +31.4 ± 14.3`, `SPRT[0,+5] LLR = +2.95` H1 Accepted）**；經使用者授權正式接納並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/) 作為 Wave 3-11 衛冕基準，見 [`CLASSICAL_OPTIMIZATION_EXP_LOG.md`](CLASSICAL_OPTIMIZATION_EXP_LOG.md) Wave 3-10。
    * **Wave 3-11（`E-2` 統一評估層線性 50 步衰減並移除搜尋端 `fifty_move_scale` 雙通道）— ✅ 非退化接納並同步 `classical_old/`**：針對 [`SEARCH_EVAL_INTERFACE.md`](SEARCH_EVAL_INTERFACE.md) P7 雙重扣減問題，在 [`constants.py`](constants.py#L718) 新增 `EVAL_RULE50_DAMPING_DIV = 199`、於 [`evaluation.py`](evaluation.py#L1573-L1580) 新增對稱截斷線性衰減 `_apply_rule50_damping`（對齊 SF19 `evaluate.cpp:63`，僅套用於一般／早退／多兵 K+P 評估路徑並保留 `endgame.py` SF11 `sf` 衰減與特殊殘局估值），並移除 [`search.py`](search.py) M3 `fifty_move_scale`（`hmc >= 80`）雙通道及完成 `tuner/` 同步；**260 / 260** 單元測試全過（`357.309s`）、`warm_import_s = 6.660s`、`warmup_s = 0.382s`、3 核心遞迴/SMP 函式均 `1` 過載 / `0` `.numba.unresolved$`；Colab `300k nodes`（[`tournament_colab_runner_se_multicut copy 6.ipynb`](../../tournament_colab_runner_se_multicut%20copy%206.ipynb)）至 **5,680 局（2,840 對換先）**打出 **`New 2849.0 - 2831.0 Old`（`1041W 3616D 1023L`, 得分率 `50.16%`, 和棋率 `63.66%`, Runner `Elo = +1.1 ± 5.4`, `SPRT[0,+5] = -0.98`；精確五項式 `Pentanomial = [70, 646, 1405, 634, 85]`, `Penta Elo = +1.10 ± 5.23`, `95% CI [-4.12, +6.33]`, `Penta LLR[-5, 0] = +2.53`, `[-3, +1] = +1.18`, `[-3, +3] = +0.93`）**；經使用者授權接納並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/) 作為 Wave 3-12 衛冕基準，見 [`CLASSICAL_OPTIMIZATION_EXP_LOG.md`](CLASSICAL_OPTIMIZATION_EXP_LOG.md) Wave 3-11。
-   * **Wave 3-12（`E-1` 動態 Optimism / Contempt）— 🚧 挑戰者已備妥（待 Colab SPRT 對戰驗證）**：鎖定 63.66% 高和棋率，在 [`constants.py`](constants.py#L720-L723) 新增 `OPTIMISM_SCALE_K = 36`、`OPTIMISM_OFFSET_C = 75`、`OPTIMISM_MIN_DEPTH = 4`（經零重編消融選定，避免 depth 2 過早放大造成 `np_black` 偏斜），於 [`engine_types.py`](engine_types.py) 新增 `optimism_mg` / `optimism_eg`（重用 `_sc_get_i32` / `_sc_set_i32`），[`evaluation.py`](evaluation.py) 於主評估與多兵 K+P 注入白方視角靜態偏好（豁免特殊殘局與 Draw Scale），[`search.py`](search.py) 於主搜尋與 Helper 執行緒深度 `>= 4` 依根部 `center_score` 動態更新並於收尾歸零；**263 / 263** 單元測試全過（`50.888s`，含新增 `TestWave3E1DynamicOptimism` 3 項）、`warm_import_s = 6.901s`、`warmup_s = 0.347s`、3 核心遞迴/SMP 函式皆 `1` 過載 / `0` `.numba.unresolved$`；相對 `E-2` 中立 `48×24 @ D13` `-1.62%`、`16×24 @ 300k` `+0.117 ± 0.126 ply`、`Tactical@300k` `166 → 173/240`、`Fortress@300k` `8 → 13/154`、`D6 bm` `150 → 163`，詳見 [`CLASSICAL_OPTIMIZATION_EXP_LOG.md`](CLASSICAL_OPTIMIZATION_EXP_LOG.md) Wave 3-12。
-   * 後續待測項目：`E-3`（敵方閃將 `blockers_for_king`）、`E-4`（通路兵感知 OCB）、`S-11`（`E-1` 已進入 Wave 3-12 對戰；`S-8`、`S-12b`、`S-9c`／`S-4 +60`、`TT_FLAG_EVAL_ONLY` 已實證淘汰或暫緩）。
+   * **Wave 3-12（`E-1` 動態 Optimism / Contempt）— ❌ 於 4,338 局（2,169 對）未達增益且顯著掉 NPS，已回退（REVERTED）至 `Wave 3-11 (E-2)`（`045865a`）**：曾加入 `OPTIMISM_SCALE_K = 36`、`OPTIMISM_OFFSET_C = 75`、`OPTIMISM_MIN_DEPTH = 4`、`SearchContext` `optimism_mg/eg` 與 HCE/搜尋更新；雖預診斷 `48×24 D13` `-1.62%`、`D6 bm` `150→163`、`Tactical@300k` `166→173`，但 Colab `300k nodes`（[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)）實戰跑至 **4,338 局（2,169 對換先）**打出 **`New 2175.5 - 2162.5 Old`（`768W 2815D 755L`, 得分率 `50.15%`, 和棋率 `64.89%`, 淨勝 `+13` 局；持白 `53.57%` / 持黑 `46.73%`；前後半 `50.2% → 50.1%`）**、**`Pentanomial = [68, 462, 1088, 491, 60]`**（`WW:60 | WD:290 | WL:111 | DW:201 | DD:931 | DL:270 | LW:46 | LD:192 | LL:68`）、**`Penta Elo = +1.04 ± 6.01`**（`95% CI [-4.97, +7.05]`, `nElo = +1.79 ± 10.34`）、多模型 LLR `[0,+10] = -4.21 H0 ❌`（@459對）、`[0,+5] = -0.78`（`P(H1)=8.5%`）、`[-3,+3] = +0.66`、`[-5,0] = +1.88`，且並未降低和棋率（`64.89%` vs `E-2` `63.66%`）、出現 `LL (68) > WW (60)` 並使實戰 NPS 顯著下降 **`-0.6%`（`272,609 vs 274,244, p = 4.41e-6`）**。依投機型修改驗收紀律將 `constants.py`、`engine_types.py`、`evaluation.py`、`search.py`、`tuner/{constants_snapshot,tunable_eval}.py` 與 [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py) 完整還原至 [`045865a`](CLASSICAL_OPTIMIZATION_EXP_LOG.md) `Wave 3-11 (E-2)` 衛冕基準（與 [`classical_old/`](../classical_old/) 邏輯完全一致），見 [`CLASSICAL_OPTIMIZATION_EXP_LOG.md`](CLASSICAL_OPTIMIZATION_EXP_LOG.md) Wave 3-12。
+   * 原清單高 ROI 固定節點搜尋項已收割完畢；後續升級方向詳見下方 **§六、Wave 3 收斂後的後續升級路線圖**（`T-1/T-2/T-3` 限時 NPS 升級、以 `S-6a + E-2` 重調 HCE 權重、SF19 搜尋二輪審計＋4T+ `SharedHistories`、`S-11`/`E-3`/`E-4` 條件項；`S-8`、`S-12b`、`S-9c`/`S-4 +60`、`TT_FLAG_EVAL_ONLY`、`E-1` 初版均已實證淘汰或暫緩）。
+
+---
+
+## 六、Wave 3 收斂後的後續升級路線圖（交接基準：`Wave 3-11 E-2`，`045865a`）
+
+> 截至 `Wave 3-11 (E-2)` 同期，`classical/` 與 [`classical_old/`](../classical_old/) 已達完全一致且乾淨的衛冕基準；從 `Wave 3-2` 至 `3-11`（`S-10`、`S-5`、`S-2`、`S-7`、`S-9a`、`S-9b`、`S-12`、`S-6a`、`E-2`）累計吃下原清單絕大多數高 ROI 固定節點搜尋紅利。接下來要再顯著突破棋力，**推薦按以下四條主線推進**（跨機 `git pull origin main` 後即可直接接續）：
+
+### 路線 A（最高確定性限時紅利 — 推薦首選）：限時 NPS 架構升級（`T-1`、`T-2`、`T-3`）
+
+固定 `300k nodes` 已接近現行單步效率平台；**改在限時賽（例如 `--time-ms 500` 或 `250`, `--sprt-elo0 0 --sprt-elo1 5`）直接把 eval 與 movegen 省下的時間換成更深搜尋**，確定性最高：
+
+| 代號 | 升級內容 | SF 參考 | 預期效益 | 驗證關卡 |
+| :---: | :--- | :--- | :---: | :--- |
+| **`T-1`** | **增量 PST + 每執行緒 8,192 格 Material Hash Table**（~192 KiB 放於 `SearchContext` StructRef，僅於 `eval_weights` 變動時清空；嚴守 ≤ 1 MB cache 規範） | `stockfish_11/src/material.cpp:118-217` | 評估提速 **`+12–20%`／限時 `+8–15 Elo`** | 1. 固定深度（如 30 盤面 D12）節點／著法／評分 **100% 恆等**（zero tree diff）<br>2. 單軸 Colab 限時賽 SPRT `[0, +5]` |
+| **`T-2`** | **專屬 `generate_evasions_buffer`**（被將軍時直接在生成端排除 84.27% 非法候選，取代生成後過濾；避開已淘汰之 P3 後壓縮） | `stockfish_repo/src/movegen.cpp:207-240` | **`+4–8% NPS`／限時 `+5–10 Elo`** | 1. Perft d1–5（Startpos + **Kiwipete depth 5**）<br>2. 節點與選步恆等 + 限時賽 `[0, +5]` |
+| **`T-3`** | **延遲易位路徑受攻檢查至 pre-make 合法性驗證**（減少非易位分支在 MoveGen 階段的 `is_square_attacked` 呼叫） | `stockfish_repo/src/movegen.cpp:234-237` | 開中局 **`+1–2% NPS`** | Perft d1–5（含 Kiwipete d5）+ 節點恆等 + 限時賽 `[-5, 0]`／`[0, +5]` |
+
+### 路線 B（評估品質躍升）：基於 `S-6a + E-2` 新搜尋基線重調 HCE 權重
+
+`Wave 3-10 (S-6a)` 將每個非將軍內部節點改為前置完整靜態評估，使 HCE 直接決定 `improving`、`hindsight`、`Correction History` 與各種剪枝邊界；現行 `constants.py` 評估權重與 `eval_weights` 是在舊搜尋基線下調校的：
+
+1. **Match-SPSA（[`tune_eval_match/`](../../tune_eval_match)）**：直接針對對戰分數優化 99 槽運行時 `eval_weights`（不觸發搜尋/評估重編），或局部調整片組（`king_safety` / `passed_pawns` / `mobility` / `threats`），最後於 Colab **`300k nodes` SPRT `[0, +5]`** 驗收。
+2. **Texel Tuner（[`tuner/`](../../tuner)）**：若重訓靜態監督權重，須嚴格遵守 [`.agents/rules/texel-tuner.md`](../../.agents/rules/texel-tuner.md)（混合／純 WDL `K*` 分離、無 `K=1.000`、`generate_tunable_eval` 與 `test_tunable_eval_parity.py` 校驗）後再上對戰驗證。
+
+### 路線 C（搜尋二輪審計與多核心 SMP）：對照 `stockfish_repo/` 重啟搜尋與多核審查
+
+1. **Lazy SMP 4T+ `SharedHistories`（原 `S-10` 後半）**：用 `np.frombuffer` 在主上下文與 Helper 間共享 `pawn_history` 與 5 張 `correction_history`（零 StructRef 欄位變動、每 Worker 省 ~13–19 MiB RAM），專攻 `--threads 4` / `8` 多核心實戰（參考 `stockfish_repo/src/search.cpp:88, 117, 171, 2056`）。
+2. **新一輪 SF19 剪枝／延伸／歷史差異審計**：在 `S-6a + E-2` 已穩固完整 `static_eval_stack` 的前提下，重新檢視 [`stockfish_repo/src/search.cpp`](../../stockfish_repo/src/search.cpp) 的：
+   * LMR 條件係數（`statScore` 除數、`ttCapture`、`cutNode`、`ttPv` 與 `improving` 權重）；
+   * RFP / NMP / ProbCut / Futility Pruning /Razoring 邊界係數與 `Correction History` 更新權重；
+   * Capture / Quiet History 獎懲尺度與 `low_ply_history` 在多深度實搜的表現。
+
+### 路線 D（特定條件低優先項與 `E-1` 重訪前提）
+
+* **`S-11`（12B/10B 精簡 TT + `mul_hi64`）**：`64 MB TT`（4M 條目）在 `300k nodes` 下幾乎無 Hash 覆寫壓力，僅在低 Hash（`<= 16 MB`）或更深長局（`>= 1M nodes`）才有預期 `+4–10 Elo` 紅利。
+* **`E-3`（敵方閃將 `blockers_for_king`）與 `E-4`（通路兵感知 OCB 縮放）**：涵蓋率極窄（`E-3` 僅 2.9% 盤面變動；`E-4` 僅純異色格象殘局），實作前建議先在預診斷驗證無退步並於賽前鎖定 `[-5, 0]` 非退步檢定。
+* **`E-1`（Dynamic Optimism）重訪條件**：若未來再測 Optimism，**不得使用純常數 MG/EG 平移**（已證實造成 `LL > WW` 與 `-0.6%` NPS 損耗），必須搭配類似 SF19 `nnueComplexity` 的局面複雜度／不平衡度門控，僅於高複雜非均勢線條放大偏好。
+
+### 跨機接續（公司電腦）標準操作與編譯紀律
+
+1. **接續起手式**：`git pull origin main` 後即處於乾淨衛冕基準（`classical/` == `classical_old/` == `Wave 3-11 E-2`）。
+2. **開賽前預先鎖定 SPRT 假設**：
+   * **投機／新增機制／架構複雜度增加** → 開賽前固定 `--sprt-elo0 0 --sprt-elo1 5`（觸及 `H1` 才接納）。
+   * **修補已知 Bug／移除重複通道／簡化重構** → 開賽前固定 `--sprt-elo0 -5 --sprt-elo1 0`（證明無退步即可接納）。
+3. **JIT 測試與調參紀律（避免重複冷編譯）**：
+   * 參數微調先在既有暖快取下用 Python 覆寫常數做**零重編**消融掃描，定案常數後才修改檔案。
+   * 變更 `constants.py` 若只影響 `search.py`，僅執行 `python -m tuner.sync_constants_snapshot`（自動只失效 `classical/search.*.nb*`）；切勿無差別清空整個 `chess_engine/classical/__pycache__/*.nb*`，且未更動 `classical_old/` 時避免不必要的 `classical_old` 重編。
+   * 維持 `_search`、`quiescence_search`、`_lazy_smp_helper_loop_jit` 嚴格 **`1` 過載**與 **`0` `.numba.unresolved$`**。

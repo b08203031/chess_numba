@@ -160,7 +160,7 @@
 | :--- | :--- | :--- |
 | fifty-move：eval scale + TT 縮放雙通道 | 長戰「想和」 | ✅ 已由 `E-2` 處置並同步 |
 | 低子力 guard 微調 | RFP/razor 邊界 | 可選（P5） |
-| Contempt / Lazy 門檻 | 風格 / 效能 | P8 由 `E-1` 處置（待對戰）；P9 維持 |
+| Contempt / Lazy 門檻 | 風格 / 效能 | 低（P8 `E-1` 已回退，P8–P9 維持預設） |
 
 ---
 
@@ -276,7 +276,7 @@ Eval scale 與 TT 分數縮放可能疊加。
 ### P8 — Contempt
 
 SF 併入 eval 偏好；本引擎幾乎未用。屬風格，非正確性。預設維持。  
-**狀態（Wave 3-12 `E-1` 待對戰）：** 已於 [`engine_types.py`](engine_types.py) 新增 `optimism_mg`/`optimism_eg`（[`evaluation.py`](evaluation.py) 注入主評估與多兵 K+P、[`search.py`](search.py) 於深度 `>= 4` 動態更新並於收尾歸零）；待 Colab `E-1` vs `E-2` 對戰驗證。
+**狀態（Wave 3-12 `E-1` ❌ 已回退）：** 動態 Optimism 實測至 4,338 局僅 `+1.04 ± 6.01 Elo`（`[0,+5] LLR=-0.78`, `NPS -0.6% p=4.41e-6`, 和棋率 `64.89%` 未降）已回退至 `045865a` 預設；未來重訪須結合複雜度加權。
 
 ---
 
@@ -440,7 +440,7 @@ python tournament_analysis/parse_search_stats.py
 | 6 | P5 | 低子力 guard 微調 | 可選 | — |
 | 7 | P6 | improving（維持） | — | — |
 | 8 | P7 | Fifty-move 雙通道 | 可選 | ✅ 已由 `E-2` 處置並同步 |
-| 9 | P8–P9 | Contempt / Lazy 門檻 | 低 | 🚧 P8 `E-1` 待對戰；P9 維持 |
+| 9 | P8–P9 | Contempt / Lazy 門檻 | 低 | 維持預設（P8 `E-1` 已回退） |
 
 ---
 

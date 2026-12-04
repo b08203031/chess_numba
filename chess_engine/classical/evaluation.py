@@ -1601,13 +1601,9 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
     if search_context is not None:
         ew = search_context.eval_weights
         use_ew = True
-        opt_mg = search_context.optimism_mg
-        opt_eg = search_context.optimism_eg
     else:
         ew = _DUMMY_EW
         use_ew = False
-        opt_mg = np.int32(0)
-        opt_eg = np.int32(0)
 
     # --- Specialized endgames (SF11): KBNK (enhanced), KPK, KRKP, KQKP, KXK,
     #     KNNK, KRKB, KRKN, KQKR, KNNKP ---
@@ -1646,7 +1642,6 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
         if sf == SCALE_FACTOR_DRAW:
             return np.int32(0), PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
 
-        score = np.int32(score + opt_eg)
         if sf != SCALE_FACTOR_NORMAL:
             score = _trunc_div(score * sf, SCALE_FACTOR_NORMAL)
         tempo = _ew_get(ew, use_ew, _EW_TEMPO, TEMPO_BONUS)
@@ -1706,8 +1701,6 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
         cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, use_ew)
     mg_score += mg_imb
     eg_score += eg_imb
-    mg_score = np.int32(mg_score + opt_mg)
-    eg_score = np.int32(eg_score + opt_eg)
 
     # --- Lazy Evaluation Checkpoint ---
     if lazy:
