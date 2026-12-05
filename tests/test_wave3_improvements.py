@@ -1292,5 +1292,92 @@ class TestWave4C2CorrectionHistory(unittest.TestCase):
         self.assertIn(int(mv2), [int(m) for m in generate_legal_moves(pb2, ob2, gs2)])
 
 
+class TestWave4C3EndgamePruningAndStalemateSee(unittest.TestCase):
+    def test_c3_source_contracts_and_helper_semantics(self):
+        from chess_engine.classical.search import _is_stalemate_last_piece_sac
+
+        search_src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
+        const_src = (ROOT / "chess_engine" / "classical" / "constants.py").read_text(encoding="utf-8")
+
+        self.assertNotIn("low_material_pruning_guard", search_src)
+        self.assertNotIn("LOW_MATERIAL_PRUNING_PIECE_COUNT", search_src)
+        self.assertNotIn("LOW_MATERIAL_PRUNING_PIECE_COUNT", const_src)
+        self.assertIn("and side_non_pawn_count > 0 and not is_loss(max_eval)", search_src)
+        self.assertGreaterEqual(search_src.count("_is_stalemate_last_piece_sac("), 3)
+
+        # Losing (alpha < 0) with exactly 1 non-pawn piece protects White (1..4) and Black (7..10)
+        for pt in (1, 2, 3, 4, 7, 8, 9, 10):
+            self.assertTrue(bool(_is_stalemate_last_piece_sac(_i32(-1), _i32(1), _i32(pt))))
+        # Must NOT protect when alpha >= 0, side_non_pawn_count != 1, or moving Pawn(0/6) / King(5/11)
+        self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(0), _i32(1), _i32(ROOK))))
+        self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(50), _i32(1), _i32(ROOK))))
+        self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(-100), _i32(2), _i32(ROOK))))
+        self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(-100), _i32(0), _i32(ROOK))))
+        self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(-100), _i32(1), _i32(PAWN))))
+        self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(-100), _i32(1), _i32(6 + PAWN))))
+        self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(-100), _i32(1), _i32(5))))
+        self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(-100), _i32(1), _i32(11))))
+
+    def test_c3_last_piece_stalemate_sac_and_low_material_endgame_pruning(self):
+        from chess_engine.classical.constants import DIAG_RFP_CUT
+        from chess_engine.classical.move import move_to_uci
+
+        # 1. Stalemate last-piece capture sacrifice (SEE = -200, Re2xc2+ -> d3xc2 / Kxc2 stalemate)
+        stalemate_sac_fen = "8/8/8/8/1q1p4/p1kp4/P1b1R3/K7 w - - 0 1"
+        pb_s, ob_s, gs_s = parse_fen(stalemate_sac_fen)
+        tt, ctx = _make_context(tt_mb=2)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        mv_s, score_s, _n_s, _q_s, _th_s, _d_s = iterative_deepening_search(
+            pb_s, ob_s, gs_s, 4, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=1,
+        )
+        self.assertEqual(move_to_uci(mv_s), "e2c2")
+        self.assertEqual(int(score_s), 0)
+
+        # 2. 6-piece KRPPvKR endgame (previously locked out by total_piece_count <= 7) now allows RFP
+        krpp_kr_fen = "8/8/4k3/8/8/3PK3/3PR3/5r2 w - - 0 1"
+        pb_e, ob_e, gs_e = parse_fen(krpp_kr_fen)
+        ctx_diag = SearchContext(
+            tt,
+            np.zeros(MAX_PLY * 2, dtype=np.uint16),
+            np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
+            np.zeros((12, 64), dtype=np.int32),
+            np.zeros((64, 64), dtype=np.int32),
+            np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
+            np.zeros((12, 64, 6), dtype=np.int32),
+            np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+            np.zeros((12, 64, 12, 64), dtype=np.int16),
+            enable_diagnostics=True,
+        )
+        clear_transposition_table(tt)
+        reset_search_context(ctx_diag)
+        mv_e, _sc_e, n_e, _q_e, _th_e, d_e = iterative_deepening_search(
+            pb_e, ob_e, gs_e, 6, {"optimum_time": 0, "maximum_time": 0},
+            ctx_diag, verbose=False, num_threads=1,
+        )
+        self.assertEqual(int(d_e), 6)
+        self.assertGreater(int(n_e), 0)
+        self.assertGreater(int(ctx_diag.diag_stats[DIAG_RFP_CUT]), 0)
+        self.assertIn(int(mv_e), [int(m) for m in generate_legal_moves(pb_e, ob_e, gs_e)])
+
+        # 3. Pure pawn endgame (side_non_pawn_count == 0) + 2T SMP smoke
+        pawn_end_fen = "8/8/1p6/1P6/8/1K6/8/2k5 w - - 0 1"
+        pb_p, ob_p, gs_p = parse_fen(pawn_end_fen)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        mv_p, _sc_p, n_p, _q_p, _th_p, d_p = iterative_deepening_search(
+            pb_p, ob_p, gs_p, 6, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=2,
+        )
+        self.assertEqual(int(d_p), 6)
+        self.assertGreater(int(n_p), 0)
+        self.assertIn(int(mv_p), [int(m) for m in generate_legal_moves(pb_p, ob_p, gs_p)])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -959,7 +959,6 @@ RFP_SCORE_BETA_WEIGHT = 412  # E76 peak baseline: (412 * beta + 612 * eval) / 10
 
 NMP_MIN_SIDE_NON_PAWNS = 1   # SF19: pos.non_pawn_material(us) != 0 (was 2 before Phase 8b)
 NMP_VERIFICATION_DEPTH = 16  # SF19: verify only when depth >= 16 (was 8 before Phase 8b)
-LOW_MATERIAL_PRUNING_PIECE_COUNT = 7
 PROBCUT_STYLE_MODE = 0       # 0=flat, 1=SF-style, 2=off
 
 # Late Move Reductions (LMR)

@@ -49,7 +49,7 @@ from chess_engine.classical.constants import (
     STAGE_GEN_QUIETS, STAGE_GOOD_QUIETS, STAGE_BAD_CAPTURES,
     STAGE_BAD_QUIETS, STAGE_DONE,
     ENABLE_SINGULAR_EXTENSIONS, MIN_SINGULAR_DEPTH, SINGULAR_DOUBLE_EXT_MULTIPLIER,
-    NMP_MIN_SIDE_NON_PAWNS, LOW_MATERIAL_PRUNING_PIECE_COUNT,
+    NMP_MIN_SIDE_NON_PAWNS,
     ENABLE_HISTORY_PRUNING, PRUNING_SHALLOW_DEPTH, PRUNING_HISTORY_THRESHOLD,
     ENABLE_CONTINUATION_HISTORY_PRUNING, PRUNING_CONTINUATION_THRESHOLD,
     WHITE, BLACK, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, PAWN_KEY_INDEX, MINOR_KEY_INDEX, NON_PAWN_KEY_WHITE_INDEX, NON_PAWN_KEY_BLACK_INDEX, CORRECTION_HISTORY_SIZE, CORRECTION_HISTORY_MASK, CORRECTION_COLOR_SIZE, CORRECTION_COLOR_MASK, CORRECTION_COLOR_SHIFT, CORRECTION_HISTORY_LIMIT, CORRECTION_HISTORY_DIVISOR,
@@ -224,6 +224,15 @@ def is_loss(v):
 def is_decisive(v):
     """True mate-distance scores (search-proven line), not merely known-win eval."""
     return abs(v) >= MATE_IN_MAX_PLY
+
+
+@numba.njit(numba.boolean(numba.int32, numba.int32, numba.int32), cache=True, inline='always')
+def _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, piece_type):
+    """Protect sacrifices of our last non-pawn piece for stalemate when losing (SF19 search.cpp:1193)."""
+    if alpha >= 0 or side_non_pawn_count != 1 or piece_type < 0:
+        return False
+    pt = piece_type % 6
+    return pt >= KNIGHT and pt <= QUEEN
 
 
 @numba.njit(cache=True, inline='always')
@@ -1750,11 +1759,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             if abs(tt_score_d) < MATE_IN_MAX_PLY and abs(static_score) < MATE_IN_MAX_PLY:
                 dissonance = abs(tt_score_d - static_score)
 
-    total_piece_count = np.int32(0)
     side_non_pawn_count = np.int32(0)
     if not is_currently_in_check:
-        total_piece_count = count_bits(occupancy_bbs[WHITE] | occupancy_bbs[BLACK])
-
         stm_piece_offset = 0 if game_state[0] == WHITE else 6
         side_non_pawn_count = count_bits(
             piece_bbs[stm_piece_offset + KNIGHT] |
@@ -1763,14 +1769,12 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             piece_bbs[stm_piece_offset + QUEEN]
         )
 
-    low_material_pruning_guard = total_piece_count <= LOW_MATERIAL_PRUNING_PIECE_COUNT
-
     # =====================================================================
     # --- Node-Level Pruning (H3: ALL guarded by not is_currently_in_check) ---
     # =====================================================================
     if not is_currently_in_check and not is_pv and not is_exclusion_search:
         # --- Step 8: Razoring (SF19 Step 8: eval < alpha - 482 * depth * depth) ---
-        if (search_context.enable_razoring and depth <= RAZORING_MAX_DEPTH and not low_material_pruning_guard
+        if (search_context.enable_razoring and depth <= RAZORING_MAX_DEPTH
                 and not is_win(tt_refined_eval) and not is_loss(alpha)
                 and abs(alpha) < VALUE_KNOWN_WIN):
             razor_margin = search_context.tune[TUNE_RAZOR_COEFF] * depth * depth
@@ -1785,7 +1789,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
         # --- Step 9: Reverse Futility Pruning (SF19 Step 9: !tt_pv, !tt_move or tt_capture) ---
         # P2: never return known-win / loss-band static as a proven cutoff (SF11/18/19).
-        if (search_context.enable_rfp and depth <= RFP_MAX_DEPTH and not low_material_pruning_guard
+        if (search_context.enable_rfp and depth <= RFP_MAX_DEPTH
                 and not tt_pv and (tt_move == NO_MOVE or tt_capture)
                 and not is_win(tt_refined_eval) and not is_loss(beta)):
             # SF11: futility_margin = 217 * (depth - improving)
@@ -2321,7 +2325,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         if (ply > 0 and move != tt_move and search_context.enable_see_pruning and not is_loss(max_eval)
                 and depth <= PRUNING_SHALLOW_DEPTH and not is_currently_in_check
                 and not is_pv and is_pseudo_quiet
-                and not low_material_pruning_guard and not follow_pv):
+                and side_non_pawn_count > 0 and not follow_pv):
             if search_context.diag_enabled:
                 _diag_add(search_context, DIAG_MAIN_QUIET_SEE_PRECHECK)
                 if from_sq != our_king_sq_s and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
@@ -2335,8 +2339,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             opponent_side_s):
                         _diag_add(search_context, DIAG_MAIN_QUIET_PRE_KING_ILLEGAL)
 
-        # --- NEW: Shallow Depth Pruning (Stockfish Step 14) ---
-        if (ply > 0 and move != tt_move and not is_loss(max_eval)
+        # --- NEW: Shallow Depth Pruning (Stockfish Step 14/15: guard with side_non_pawn_count > 0) ---
+        if (ply > 0 and move != tt_move and side_non_pawn_count > 0 and not is_loss(max_eval)
                 and depth <= PRUNING_SHALLOW_DEPTH and not is_currently_in_check and not is_pv):
             side_to_move = original_side
 
@@ -2382,7 +2386,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     cap_hist = int(search_context.capture_history[cap_piece, to_sq, cap_victim])
 
                 # --- Stockfish 18 Step 14: Capture Futility Pruning (Pre-make) ---
-                if ENABLE_CAPTURE_FUTILITY and tt_refined_eval != -INFINITY and cap_piece >= 0 and cap_victim >= 0 and not low_material_pruning_guard:
+                if ENABLE_CAPTURE_FUTILITY and tt_refined_eval != -INFINITY and cap_piece >= 0 and cap_victim >= 0:
                     pre_move_gives_check = flag == SPECIAL_MOVE_FLAG_CASTLING or flag == SPECIAL_MOVE_FLAG_EN_PASSANT or is_promotion
                     if not pre_move_gives_check:
                         pre_move_gives_check = _qsearch_ordinary_move_gives_check(
@@ -2418,7 +2422,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                 continue
 
                 # --- Capture SEE Pruning ---
-                if search_context.enable_see_pruning:
+                # SF19: avoid pruning sacrifices of our last non-pawn piece for stalemate (alpha < 0)
+                if (search_context.enable_see_pruning
+                        and not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, cap_piece)):
                     threshold = search_context.tune[TUNE_SEE_CAP_MARGIN] * depth
                     if ENABLE_CAPTURE_FUTILITY and cap_piece >= 0 and cap_victim >= 0:
                         threshold = threshold - cap_hist * search_context.tune[TUNE_CAP_SEE_HIST_NUM] // CAP_SEE_CAPTHIST_DEN
@@ -2433,7 +2439,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         _diag_add(search_context, DIAG_SEE_CAP_SKIP)
                         continue
             # Quiet SEE skip: also respect followPV (do not prune last-iter PV path)
-            elif is_pseudo_quiet and not low_material_pruning_guard and not follow_pv:
+            elif is_pseudo_quiet and not follow_pv:
                 see_piece = int(find_piece_type_on_square_side(
                     piece_bbs, from_sq, side_to_move,
                 ))
@@ -2455,7 +2461,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
                 can_prune_quiet = not pre_move_gives_check
                 if pre_move_gives_check:
-                    if search_context.enable_see_pruning:
+                    if (search_context.enable_see_pruning
+                            and not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, see_piece)):
                         threshold = search_context.tune[TUNE_SEE_CAP_MARGIN] * depth
                         _diag_add(search_context, DIAG_MAIN_CHECK_SEE_ROUTE)
                         if flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_jit(

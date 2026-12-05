@@ -290,7 +290,7 @@ P3 的診斷分成三條 opt-in funnel：
     *   **守護條件**：
         *   `ply > 0`（對齊 SF18 `!rootNode`，根節點永遠不執行淺層啟發式剪枝）。
         *   `move != tt_move`（**核心保護**：置換表最佳走步永遠穿透 Step 14，直達 Step 15 奇異擴展與 Multi-Cut 檢驗，根絕 TT Move Drop 引發的搜尋不穩定性）。
-        *   `depth <= PRUNING_SHALLOW_DEPTH` (12)、`!is_pv`、`!follow_pv`、`!is_exclusion_search`、`!is_currently_in_check`、`!low_material_pruning_guard`。
+        *   `depth <= PRUNING_SHALLOW_DEPTH` (12)、`side_non_pawn_count > 0`（對齊 SF19 `pos.non_pawn_material(us)` 僅保留純兵殘局保護，取代原 `<= 7` 子全面禁剪並搭配 `_is_stalemate_last_piece_sac` 保護 `alpha < 0` 最後非兵單子逼和犧牲）、`!is_pv`、`!follow_pv`、`!is_exclusion_search`、`!is_currently_in_check`。
         *   利用 `_qsearch_ordinary_move_gives_check` 前置探測將軍，將軍著走 Checking SEE 專屬通道，絕不被安靜剪枝過濾。
         *   使用 `quiet_counted` 旗標精確追蹤計數，確保跳過 Step 14 的深層節點、PV 節點與 `tt_move` 在 `make_move` 後仍準確累計 `quiet_move_counter` 供後續 LMR 減深使用。
     *   **實戰成果（E33, 2026-09-21）**：

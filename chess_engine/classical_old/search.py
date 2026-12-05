@@ -52,7 +52,7 @@ from chess_engine.classical_old.constants import (
     NMP_MIN_SIDE_NON_PAWNS, LOW_MATERIAL_PRUNING_PIECE_COUNT,
     ENABLE_HISTORY_PRUNING, PRUNING_SHALLOW_DEPTH, PRUNING_HISTORY_THRESHOLD,
     ENABLE_CONTINUATION_HISTORY_PRUNING, PRUNING_CONTINUATION_THRESHOLD,
-    WHITE, BLACK, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, PAWN_KEY_INDEX, MINOR_KEY_INDEX, NON_PAWN_KEY_WHITE_INDEX, NON_PAWN_KEY_BLACK_INDEX, CORRECTION_HISTORY_MASK, CORRECTION_HISTORY_LIMIT, CORRECTION_HISTORY_DIVISOR,
+    WHITE, BLACK, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, PAWN_KEY_INDEX, MINOR_KEY_INDEX, NON_PAWN_KEY_WHITE_INDEX, NON_PAWN_KEY_BLACK_INDEX, CORRECTION_HISTORY_SIZE, CORRECTION_HISTORY_MASK, CORRECTION_COLOR_SIZE, CORRECTION_COLOR_MASK, CORRECTION_COLOR_SHIFT, CORRECTION_HISTORY_LIMIT, CORRECTION_HISTORY_DIVISOR,
     CORRECTION_HISTORY_PAWN_WEIGHT, CORRECTION_HISTORY_MINOR_WEIGHT, CORRECTION_HISTORY_NON_PAWN_WEIGHT, CORRECTION_HISTORY_UPDATE_DEPTH, SCORE_MIN, SCORE_MAX,
     CORRECTION_HISTORY_CNTCV_FALLBACK, CORRECTION_HISTORY_OUTER_SCALE,
     HISTORY_MAX_CONTINUATION, HISTORY_MAX_PAWN, PAWN_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
@@ -270,20 +270,20 @@ def apply_correction_history_score(game_state, search_context, raw_static_eval, 
     np_white_key = game_state[NON_PAWN_KEY_WHITE_INDEX]
     np_black_key = game_state[NON_PAWN_KEY_BLACK_INDEX]
 
-    global_pawn = search_context.pawn_correction_history[pawn_key & CORRECTION_HISTORY_MASK]
-    global_minor = search_context.minor_correction_history[minor_key & CORRECTION_HISTORY_MASK]
     side = game_state[0]
-
-    # Pawn and Minor are stored in white-absolute perspective.
-    # Non-Pawn is stored in side-exclusive tables (white table for WHITE, black table for BLACK) with side-relative values.
+    color_offset = np.uint64(side) << np.uint64(CORRECTION_COLOR_SHIFT)
+    pawn_corr = search_context.pawn_correction_history[(pawn_key & np.uint64(CORRECTION_COLOR_MASK)) | color_offset]
+    minor_corr = search_context.minor_correction_history[(minor_key & np.uint64(CORRECTION_COLOR_MASK)) | color_offset]
+    # Pawn, Minor, and Non-Pawn correction entries are all stored side-relative.
     if side == WHITE:
-        correction_sum = (global_pawn * CORRECTION_HISTORY_PAWN_WEIGHT +
-                         global_minor * CORRECTION_HISTORY_MINOR_WEIGHT +
-                         search_context.non_pawn_correction_history_white[np_white_key & CORRECTION_HISTORY_MASK] * CORRECTION_HISTORY_NON_PAWN_WEIGHT)
+        np_corr = search_context.non_pawn_correction_history_white[np_white_key & CORRECTION_HISTORY_MASK]
     else:
-        correction_sum = (-global_pawn * CORRECTION_HISTORY_PAWN_WEIGHT -
-                         global_minor * CORRECTION_HISTORY_MINOR_WEIGHT +
-                         search_context.non_pawn_correction_history_black[np_black_key & CORRECTION_HISTORY_MASK] * CORRECTION_HISTORY_NON_PAWN_WEIGHT)
+        np_corr = search_context.non_pawn_correction_history_black[np_black_key & CORRECTION_HISTORY_MASK]
+    correction_sum = (
+        pawn_corr * CORRECTION_HISTORY_PAWN_WEIGHT
+        + minor_corr * CORRECTION_HISTORY_MINOR_WEIGHT
+        + np_corr * CORRECTION_HISTORY_NON_PAWN_WEIGHT
+    )
 
     # Continuation Correction Heuristic (cntcv)
     # Fallback to 0 if previous move is invalid (matching old baseline)
@@ -3445,21 +3445,25 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     # Apply outer scaling (SF18: 1114 * bonus / 1024; we use OUTER_SCALE)
                     bonus = trunc_div(bonus * CORRECTION_HISTORY_OUTER_SCALE, 1024)
 
-                    # Absolute White perspective for Pawn and Minor
-                    white_bonus = bonus if side == WHITE else -bonus
+                    # Color-separated side-relative perspective for Pawn and Minor
+                    color_offset = np.uint64(side) << np.uint64(CORRECTION_COLOR_SHIFT)
 
-                    # Update Pawn Correction (white-absolute)
-                    idx_pawn = pawn_key & CORRECTION_HISTORY_MASK
-                    curr_pawn = search_context.pawn_correction_history[idx_pawn]
-                    search_context.pawn_correction_history[idx_pawn] = curr_pawn + white_bonus - trunc_div(curr_pawn * abs(white_bonus), CORRECTION_HISTORY_LIMIT)
-
-                    # Update Minor Correction (white-absolute)
-                    idx_minor = minor_key & CORRECTION_HISTORY_MASK
-                    curr_minor = search_context.minor_correction_history[idx_minor]
-                    scaled_minor_bonus = trunc_div(
-                        white_bonus * CORRECTION_MINOR_SCALE_NUM, CORRECTION_MINOR_SCALE_DEN
+                    # Update Pawn Correction (color-separated, side-relative)
+                    idx_pawn = (pawn_key & np.uint64(CORRECTION_COLOR_MASK)) | color_offset
+                    curr_pawn = np.int32(search_context.pawn_correction_history[idx_pawn])
+                    search_context.pawn_correction_history[idx_pawn] = np.int16(
+                        curr_pawn + bonus - trunc_div(curr_pawn * abs(bonus), CORRECTION_HISTORY_LIMIT)
                     )
-                    search_context.minor_correction_history[idx_minor] = curr_minor + scaled_minor_bonus - trunc_div(curr_minor * abs(scaled_minor_bonus), CORRECTION_HISTORY_LIMIT)
+
+                    # Update Minor Correction (color-separated, side-relative)
+                    idx_minor = (minor_key & np.uint64(CORRECTION_COLOR_MASK)) | color_offset
+                    curr_minor = np.int32(search_context.minor_correction_history[idx_minor])
+                    scaled_minor_bonus = trunc_div(
+                        bonus * CORRECTION_MINOR_SCALE_NUM, CORRECTION_MINOR_SCALE_DEN
+                    )
+                    search_context.minor_correction_history[idx_minor] = np.int16(
+                        curr_minor + scaled_minor_bonus - trunc_div(curr_minor * abs(scaled_minor_bonus), CORRECTION_HISTORY_LIMIT)
+                    )
 
                     # Update Non-Pawn Correction (side-exclusive, relative to Side to Move)
                     scaled_np_bonus = trunc_div(
@@ -4688,10 +4692,10 @@ def warmup_search_jit(search_context=None):
             np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
             np.zeros((12, 64, 6), dtype=np.int32),
             np.full((8192, 12, 64), -1238, dtype=np.int16),
-            np.zeros(16384, dtype=np.int16),
-            np.zeros(16384, dtype=np.int16),
-            np.zeros(16384, dtype=np.int16),
-            np.zeros(16384, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
             np.zeros((12, 64, 12, 64), dtype=np.int16),
         )
     _lazy_smp_helper_loop_jit(

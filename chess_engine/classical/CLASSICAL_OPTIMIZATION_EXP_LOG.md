@@ -1286,9 +1286,9 @@
 
 ---
 
-## Wave 4-5：`Wave C-2` Correction History（分色 `pawn`/`minor` ＋ `NO_MOVE_DIV=7`）（2026-12-04 ～ 12-05）
+## Wave 4-5：`Wave C-2` Correction History（分色 `pawn`/`minor` ＋ `NO_MOVE_DIV=7`）（2026-12-04 ～ 12-05，✅ 已接納並同步）
 
-> **對照基準**：Commit `04ea893`（已同步 Wave C-1 與 `SharedHistories` 之 [`classical_old/`](../classical_old/)）；`classical_old/` **尚未同步** Wave C-2，待 Colab STC 實戰驗收。
+> **對照基準**：Commit `04ea893`（已同步 Wave C-1 與 `SharedHistories` 之 [`classical_old/`](../classical_old/)）；Colab 修訂版實戰 594 局（`92W 411D 91L = 50.1%`, `+0.6 ± 15.5 Elo`, `SPRT[0,+5] = -0.18` 持平並續跑中）加上本地長序列全指標轉強，經使用者授權接納並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/) 作為 **Wave C-3** 對照基準。
 
 ### 1. 初版 C-2（Commit `75d686e`：`UPDATE_DEPTH=1` ＋ 共享 `16,384` 半桶分色 `8,192`/色）
 * **初版改動**：`CORRECTION_HISTORY_UPDATE_DEPTH = 1`、`CORRECTION_COLOR_MASK = 8191` / `SHIFT = 13`（每色 `8,192` 桶）、`CORRECTION_BONUS_NO_MOVE_DIV = 7`；單元測試 `127/127 OK`。
@@ -1312,7 +1312,34 @@
    * **完整 EPD 解題**：
      * **`@ D12`**：Tactical **`160/240 → 161/240`（+1）**、Fortress **`9/154 → 12/154`（+3）**。
      * **`@ 300k n`**：Tactical **`169/240 → 176/240`（+7）**、Fortress **`8/154 → 13/154`（+5）**（雙項合計 `177 → 189`, **`+12` 題**）。
-   * **處置**：改採 STC（建議 `--nodes 60000` 或 `100000`, `1T × conc=8`）重測以在單次 Colab session 取得收斂判決，再決定是否同步 `classical_old/`。
+   * **處置**：Colab 初期 594 局（297 對）打出 `92W 411D 91L`（`50.1%`, `+0.6 ± 15.5 Elo`, `SPRT[0,+5] = -0.18`）持平互有勝負並持續對戰驗證；結合理論去對稱偏差與預診斷全面顯著轉強，經使用者核准已接納並同步 [`classical_old/`](../classical_old/) 作為 **Wave C-3** 基線。
+
+---
+
+## Wave 4-6：`Wave C-3` 移除 `low_material_pruning_guard` ＋ `side_non_pawn_count > 0` 門控 ＋ 最後單子逼和犧牲 SEE 防護（2026-12-05）
+
+> **對照基準**：Commit `2b32f32`（已同步 Wave C-2 之 [`classical_old/`](../classical_old/)）；`classical_old/` **尚未同步** Wave C-3。
+
+### 1. 修改內容
+1. **移除 `total_piece_count` 與 `low_material_pruning_guard`（`total_piece_count <= 7` 全關殘局剪枝）**：
+   * 刪除 [`constants.py`](constants.py) 中未再使用的 `LOW_MATERIAL_PRUNING_PIECE_COUNT = 7`（並同步 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)）。
+   * 於 [`search.py`](search.py) 移除 Step 8（Razoring）、Step 9（RFP）、Step 14 Capture Futility、P1 Quiet SEE 預檢與 Step 14 Quiet 剪枝（LMP / History / FP / Quiet SEE）之 `not low_material_pruning_guard` 閘門，讓 `KRPPvKR`、`KBNvKR` 等 `<= 7` 子含非兵棋殘局恢復正常淺層與節點剪枝（對齊 SF19 `search.cpp:991, 996`）。
+2. **Step 14/15 外層 `side_non_pawn_count > 0` 守衛（[`search.py`](search.py)）**：
+   * 對齊 SF19 `search.cpp:1166`（`!rootNode && pos.non_pawn_material(us) && !is_loss(bestValue)`），在 Step 14 淺層移動迴圈外層加上 `side_non_pawn_count > 0`，保護己方無非兵棋之純兵殘局（`K+P`）免於 Capture Futility / Capture SEE / LMP / History / FP / Quiet SEE 誤剪迫移陷阱。
+3. **最後非兵單子逼和犧牲 SEE 防護（[`search.py`](search.py) `_is_stalemate_last_piece_sac`）**：
+   * 新增 `@numba.njit(..., inline='always')` [`_is_stalemate_last_piece_sac`](search.py)（對應 SF19 `search.cpp:1193` `alpha >= VALUE_DRAW || pos.non_pawn_material(us) != PieceValue[movedPiece]`）：當 `alpha < 0`、`side_non_pawn_count == 1` 且著法棋子（`piece_type % 6`）為唯一剩餘非兵棋（`KNIGHT..QUEEN`）時，保護 Capture SEE 與 Quiet-Check SEE 不剪除逼和棄子著法。
+4. **單元測試（[`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)）**：新增 `TestWave4C3EndgamePruningAndStalemateSee`（驗證源碼契約、`_is_stalemate_last_piece_sac` 雙色真值表、`8/8/8/8/1q1p4/p1kp4/P1b1R3/K7 w - - 0 1` `Re2xc2+` SEE `-200` 棄車強制逼和 `score == 0`、6 子 `KRPPvKR` 啟用 RFP，以及純兵殘局 `2T` SMP 煙霧）。
+
+### 2. 驗證與診斷數據
+* **單元測試（11 套件聯合批次）**：**`Ran 162 tests in 16.557s OK`**（含冷啟動重編總耗時 `5m43s`）。
+* **JIT 快取與潔淨度**：`warm_import_s = 7.181s`；`_search`、`quiescence_search` 與 `_lazy_smp_helper_loop_jit` 各 **`1` 過載**；`292` 個 `.nbc` 檔掃描 **`0` `.numba.unresolved$`**。
+* **長序列預診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`，vs 已同步 Wave C-2 `classical_old/`）**：
+  * **`48×24 @ D13`（保留 TT）**：`70,797,779 nodes (18.7s)` → **`Total = -2.24%`（`17.1s`, `-8.6%` 時間）**、`gm = 0.9774`、`gm_ply = 0.9665`（`Early = -1.63%`, `Mid = -1.33%`, **`Late = -3.87%`** 殘局收斂顯著加速）。
+  * **`16×24 @ 300k n`（固定重播，`n = 384` plies）**：`Old mean_d = 17.09 (NPS 386,183)` → **`New mean_d = 17.13 (NPS 397,817, +3.0%)`**（`paired Δd = +0.044 ± 0.088`）。
+  * **完整 EPD 解題**：
+    * **`@ D12`**：Tactical `161/240 (17.62M) → 160/240 (17.32M, -1.69%)`；Fortress `12/154 (9.56M) → 9/154 (9.40M, -1.75%)`。
+    * **`@ 300k n`**：Tactical **`176/240 → 176/240`（`mean_d 16.17 → 16.25`, `NPS +2.5%`）**；Fortress `13/154 → 9/154`（`mean_d 17.78 → 17.94`, `NPS +5.1%`；逐題成對 `Both=6, Gained=3, Lost=7`，僅 1 題 `idx 2` 屬 7 子 `Bg4` 非將軍安靜棄子，其餘 6 題 `Lost` 與全部 3 題 `Gained` 均為 `10..21` 子樹內雜訊波動，McNemar `p = 0.34`）。
+  * **處置**：預診斷節點縮減（尤以 `Late -3.87%`）與深度／NPS 全面偏正，待後續並入實戰 SPRT 驗證。
 
 
 

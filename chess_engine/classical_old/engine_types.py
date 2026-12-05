@@ -6,7 +6,7 @@ from numba import types
 from numba.experimental import structref
 from chess_engine.classical_old.transposition_table import tt_entry_dtype, numba_tt_entry_type
 from chess_engine.classical_old.constants import (
-    MAX_PLY, CORRECTION_HISTORY_SIZE, DIAG_SIZE, TUNE_SIZE, MATERIAL_TABLE_SIZE,
+    MAX_PLY, CORRECTION_HISTORY_SIZE, CORRECTION_COLOR_SIZE, DIAG_SIZE, TUNE_SIZE, MATERIAL_TABLE_SIZE,
     ENABLE_NMP, ENABLE_RFP, ENABLE_RAZORING,
     ENABLE_LMR, ENABLE_SHALLOW_SEE_PRUNING, ENABLE_LMP, ENABLE_FP,
     ENABLE_PROBCUT, ENABLE_MULTICUT,
@@ -688,6 +688,16 @@ def SearchContext(
         new_continuation_history = np.zeros(new_shape, dtype=np.int16)
         new_continuation_history[0:continuation_history.shape[0]] = continuation_history
         continuation_history = new_continuation_history
+
+    if pawn_correction_history.shape[0] < CORRECTION_COLOR_SIZE:
+        new_pawn_correction = np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16)
+        new_pawn_correction[0:pawn_correction_history.shape[0]] = pawn_correction_history
+        pawn_correction_history = new_pawn_correction
+
+    if minor_correction_history.shape[0] < CORRECTION_COLOR_SIZE:
+        new_minor_correction = np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16)
+        new_minor_correction[0:minor_correction_history.shape[0]] = minor_correction_history
+        minor_correction_history = new_minor_correction
 
     if continuation_correction_history is None:
         continuation_correction_history = np.zeros((12, 64, 12, 64), dtype=np.int16)
