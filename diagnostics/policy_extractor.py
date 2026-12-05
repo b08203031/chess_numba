@@ -12,6 +12,7 @@ import numpy as np
 
 from chess_engine.classical.board_operations import make_move, unmake_move
 from chess_engine.classical.constants import (
+    CORRECTION_COLOR_SIZE,
     CORRECTION_HISTORY_SIZE,
     INFINITY,
     MATE_IN_MAX_PLY,
@@ -108,8 +109,8 @@ def make_diag_context(engine: str = "classical", tt_mb: int = 8):
             np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
             np.zeros((12, 64, 6), dtype=np.int32),
             np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
             np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
             np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
             np.zeros((12, 64, 12, 64), dtype=np.int16),
@@ -130,8 +131,8 @@ def make_diag_context(engine: str = "classical", tt_mb: int = 8):
             np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
             np.zeros((12, 64, 6), dtype=np.int32),
             np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
             np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
             np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
             np.zeros((12, 64, 12, 64), dtype=np.int16),

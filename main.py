@@ -7,6 +7,7 @@ import threading
 import time
 
 from chess_engine.classical.board_operations import make_move
+from chess_engine.classical.constants import CORRECTION_COLOR_SIZE, CORRECTION_HISTORY_SIZE
 from chess_engine.classical.core import generate_legal_moves
 from chess_engine.classical.debug_utils import log_info
 from chess_engine.classical.fen_parser import parse_fen
@@ -67,10 +68,10 @@ def uci_loop():
     continuation_history = np.zeros((5, 12, 64, 12, 64), dtype=np.int16)
     capture_history = np.zeros((12, 64, 6), dtype=np.int32)
     pawn_history = np.full((8192, 12, 64), -1238, dtype=np.int16)
-    pawn_correction_history = np.zeros(16384, dtype=np.int16)
-    minor_correction_history = np.zeros(16384, dtype=np.int16)
-    non_pawn_correction_history_white = np.zeros(16384, dtype=np.int16)
-    non_pawn_correction_history_black = np.zeros(16384, dtype=np.int16)
+    pawn_correction_history = np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16)
+    minor_correction_history = np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16)
+    non_pawn_correction_history_white = np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16)
+    non_pawn_correction_history_black = np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16)
     continuation_correction_history = np.zeros((12, 64, 12, 64), dtype=np.int16)
     pv_table = np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16)
 

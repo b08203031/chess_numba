@@ -884,6 +884,8 @@ class InProcessEngineFactory:
 
     def _make_contexts(self) -> tuple[object, list[object]]:
         max_ply = self.max_ply
+        corr_size = int(getattr(self.constants, "CORRECTION_HISTORY_SIZE", 16384))
+        corr_color_size = int(getattr(self.constants, "CORRECTION_COLOR_SIZE", corr_size))
         args = (
             self.create_tt(self.tt_mb),
             np.zeros(max_ply * 2, dtype=np.uint16),
@@ -893,10 +895,10 @@ class InProcessEngineFactory:
             np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
             np.zeros((12, 64, 6), dtype=np.int32),
             np.full((8192, 12, 64), -1238, dtype=np.int16),
-            np.zeros(16384, dtype=np.int16),
-            np.zeros(16384, dtype=np.int16),
-            np.zeros(16384, dtype=np.int16),
-            np.zeros(16384, dtype=np.int16),
+            np.zeros(corr_color_size, dtype=np.int16),
+            np.zeros(corr_color_size, dtype=np.int16),
+            np.zeros(corr_size, dtype=np.int16),
+            np.zeros(corr_size, dtype=np.int16),
             np.zeros((12, 64, 12, 64), dtype=np.int16),
         )
         if not self.env_extra:

@@ -24,6 +24,7 @@ from chess_engine.classical import search as _search_mod
 from chess_engine.classical.board_operations import make_move
 from chess_engine.classical.core import generate_legal_moves
 from chess_engine.classical.constants import (
+    CORRECTION_COLOR_SIZE,
     CORRECTION_HISTORY_SIZE,
     HISTORY_MAX_CAPTURE,
     HISTORY_MAX_CONTINUATION,
@@ -68,8 +69,8 @@ def _make_new_ctx(tt_mb: int = 32):
         np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
         np.zeros((12, 64, 6), dtype=np.int32),
         np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
-        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros((12, 64, 12, 64), dtype=np.int16),
@@ -88,8 +89,8 @@ def _make_old_ctx(tt_mb: int = 32):
         np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
         np.zeros((12, 64, 6), dtype=np.int32),
         np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
-        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros((12, 64, 12, 64), dtype=np.int16),

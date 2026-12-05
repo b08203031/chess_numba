@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 
 from chess_engine.classical.constants import (
+    CORRECTION_COLOR_SIZE,
     CORRECTION_HISTORY_SIZE,
     HISTORY_MAX_CAPTURE,
     HISTORY_MAX_CONTINUATION,
@@ -40,8 +41,8 @@ def make_context():
         np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
         np.zeros((12, 64, 6), dtype=np.int32),
         np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
-        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
     )

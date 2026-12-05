@@ -23,6 +23,7 @@ from chess_engine.classical.board_operations import make_move, unmake_move
 from chess_engine.classical.constants import (
     BB_SQUARES,
     BLACK,
+    CORRECTION_COLOR_SIZE,
     CORRECTION_HISTORY_SIZE,
     DIAG_FP_SKIP,
     DIAG_HP_MARGIN_SUM,
@@ -81,8 +82,8 @@ def _make_context(tt_mb: int = 2, enable_diagnostics: bool = False):
         np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
         np.zeros((12, 64, 6), dtype=np.int32),
         np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
-        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros((12, 64, 12, 64), dtype=np.int16),
