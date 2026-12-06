@@ -7,6 +7,7 @@ from numba.experimental import structref
 from chess_engine.classical_old.transposition_table import tt_entry_dtype, numba_tt_entry_type
 from chess_engine.classical_old.constants import (
     MAX_PLY, CORRECTION_HISTORY_SIZE, CORRECTION_COLOR_SIZE, DIAG_SIZE, TUNE_SIZE, MATERIAL_TABLE_SIZE,
+    LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS,
     ENABLE_NMP, ENABLE_RFP, ENABLE_RAZORING,
     ENABLE_LMR, ENABLE_SHALLOW_SEE_PRUNING, ENABLE_LMP, ENABLE_FP,
     ENABLE_PROBCUT, ENABLE_MULTICUT,
@@ -158,6 +159,7 @@ search_context_spec = [
     ('move_count_stack', numba.int32[::1]),
     ('tt_hit_stack', numba.boolean[::1]),
     ('move_is_capture_stack', numba.boolean[::1]),
+    ('captured_piece_stack', numba.int8[::1]),
     ('reduction_stack', numba.int32[::1]),
     ('tt_pv_stack', numba.boolean[::1]),
     # SF followPV: previous iterative-deepening PV path for IIR / quiet-prune exemption
@@ -219,7 +221,7 @@ def _construct_search_context_proxy(
     capture_tosq_tried, enable_nmp, nmp_min_ply, enable_rfp, enable_razoring,
     enable_lmr, enable_see_pruning, enable_lmp, enable_fp, enable_probcut,
     enable_multicut, cutoff_cnt, move_count_stack, tt_hit_stack,
-    move_is_capture_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
+    move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
     last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
     diag_stats, tune, eval_weights, diag_enabled,
 ):
@@ -239,7 +241,7 @@ def _construct_search_context_proxy(
         capture_tosq_tried, enable_nmp, nmp_min_ply, enable_rfp, enable_razoring,
         enable_lmr, enable_see_pruning, enable_lmp, enable_fp, enable_probcut,
         enable_multicut, cutoff_cnt, move_count_stack, tt_hit_stack,
-        move_is_capture_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
+        move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
         last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
         diag_stats, tune, eval_weights, diag_enabled,
     )
@@ -371,8 +373,11 @@ def _sc_get_material_table(self):
 
 
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i8_1d(self):
-    return self.piece_stack
+def _sc_get_i8_1d(self, idx):
+    if idx == 0:
+        return self.piece_stack
+    else:
+        return self.captured_piece_stack
 
 
 @numba.njit(cache=True, nogil=True)
@@ -557,7 +562,7 @@ _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_tt, ("transposition_table",)),
     (_sc_get_pawn_table, ("pawn_table",)),
     (_sc_get_material_table, ("material_table",)),
-    (_sc_get_i8_1d, ("piece_stack",)),
+    (_sc_get_i8_1d, ("piece_stack", "captured_piece_stack")),
     (
         _sc_get_i8_2d,
         (
@@ -717,7 +722,7 @@ def SearchContext(
     non_pawn_correction_history_black = np.ascontiguousarray(non_pawn_correction_history_black)
     continuation_correction_history = np.ascontiguousarray(continuation_correction_history)
 
-    low_ply_history = np.zeros((5, 65536), dtype=np.int16)
+    low_ply_history = np.zeros((LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS), dtype=np.int16)
     nodes_searched = np.uint64(0)
     # [0] publishes current iteration progress to Python; [1] is the optional
     # in-JIT node budget for this iteration (0 disables fixed-node stopping).
@@ -759,6 +764,7 @@ def SearchContext(
     move_count_stack = np.zeros(MAX_PLY, dtype=np.int32)
     tt_hit_stack = np.zeros(MAX_PLY, dtype=np.bool_)
     move_is_capture_stack = np.zeros(MAX_PLY, dtype=np.bool_)
+    captured_piece_stack = np.full(MAX_PLY, -1, dtype=np.int8)
     reduction_stack = np.zeros(MAX_PLY, dtype=np.int32)
     tt_pv_stack = np.zeros(MAX_PLY, dtype=np.bool_)
     follow_pv_stack = np.zeros(MAX_PLY, dtype=np.bool_)
@@ -904,6 +910,7 @@ def SearchContext(
         move_count_stack,
         tt_hit_stack,
         move_is_capture_stack,
+        captured_piece_stack,
         reduction_stack,
         tt_pv_stack,
         follow_pv_stack,
@@ -1034,6 +1041,7 @@ def reset_search_context(ctx, reset_shared=True):
     ctx.move_count_stack.fill(0)
     ctx.tt_hit_stack.fill(False)
     ctx.move_is_capture_stack.fill(False)
+    ctx.captured_piece_stack.fill(-1)
     ctx.pawn_table_keys.fill(np.uint64(0xFFFFFFFFFFFFFFFF))
     ctx.pawn_table_w_king_sq.fill(-1)
     ctx.pawn_table_b_king_sq.fill(-1)

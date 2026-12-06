@@ -1950,10 +1950,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         improving = True
 
     # =========================================================================
-    # Step 11. Internal Iterative Reduction (IIR) (SF19 Step 11: !followPV && !allNode)
+    # Step 11. Internal Iterative Reduction (IIR) (SF19 Step 11; All-node retained)
     # =========================================================================
-    if (tt_move == NO_MOVE and ENABLE_IIR and (is_pv or cut_node)
-            and not is_exclusion_search
+    if (tt_move == NO_MOVE and ENABLE_IIR and not is_exclusion_search
             and not is_currently_in_check and not follow_pv):
         if depth >= IIR_MIN_DEPTH:
             depth -= 1

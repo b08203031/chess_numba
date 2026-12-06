@@ -1499,7 +1499,8 @@ class TestWave4C5ProbCutIirAndLmr(unittest.TestCase):
         self.assertEqual(LMR_EVAL_DIFF_MAX, 75)
 
         search_src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
-        self.assertIn("ENABLE_IIR and (is_pv or cut_node)", search_src)
+        self.assertIn("ENABLE_IIR and not is_exclusion_search", search_src)
+        self.assertNotIn("ENABLE_IIR and (is_pv or cut_node)", search_src)
         self.assertIn("depth >= PROBCUT_MIN_DEPTH", search_src)
         self.assertIn("if probcut_sub_depth > 0:", search_src)
         self.assertIn("pc_tt_static_eval = np.int16(raw_static_eval)", search_src)

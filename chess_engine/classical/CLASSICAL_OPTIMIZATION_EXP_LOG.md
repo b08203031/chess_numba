@@ -1383,7 +1383,10 @@
     * **`@ D12`**：Tactical **`160/240 (17.32M) → 163/240 (17.01M, -1.78%)`**（**`+3` 題且節點少 `1.78%`**）；Fortress **`9/154 → 9/154`**（0 題損失）。
     * **`@ 300k n`**：Tactical **`176/240 → 181/240`（`+5` 題新高！`NPS +2.8%`）**；Fortress **`9/154 → 9/154`**（0 題損失，`NPS +1.9%`）。
   * **處置**：Tactical 解題在 D12（`+3`）與 300k（`+5`）雙創近期最佳、Fortress 零失題且 NPS 在 `16×24` 實測提升 **`+8.0%`**，待 Colab 實戰（建議 1T/2T 等時對戰以兼吃 `+8.0% NPS` 紅利）SPRT 驗收。
-* **Colab 實戰進行中快照（`tournament_colab_runner_se_multicut.ipynb`，`e94283d` vs `classical_old`）**：`772` 對（`1,544` 局）`New 778.5 (304W 949D 291L, 50.4%)`、`+2.9 ± 10.8 Elo`、`SPRT LLR = 0.07`（Continue，尚未同步 `classical_old/`）。
+* **Colab 實戰驗收（[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)，`e94283d` vs C-3 `classical_old`，`2T vs 2T, 500 ms`）**：
+  * **`4,304` 局（`2,152` 對）**：`876W - 2627D - 801L`（得分率 **`50.87%`**、和棋率 `61.04%`），Pentanomial `[69, 480, 996, 521, 86]`，**`Elo = +6.05 ± 6.37`（`95% CI [-0.31, +12.42]`）**、**`nElo = +9.87 ± 10.38`**。
+  * **SPRT 判定**：**`[-3, 3] = +3.44 H1 ✅`**（第 `3,634` 局首觸）、**`[-5, 0] = +4.06 H1 ✅`**（第 `3,510` 局首觸）、`[0, 5] = +1.69 Cont`、`[-2, 2] = +2.30 Cont`（PGN 檢索 `4,268` 局確認 `depth 16.48 vs 16.51 [-0.03]`、`NPS -1.1%`）。
+  * **處置**：✅ **正式接納並將 [`classical_old/`](../classical_old/) 同步至 Wave C-4（`e94283d`）**（更新 4 支 `.py` 並清理 543 個舊版快取）作為後續基準。
 
 ---
 
@@ -1425,4 +1428,14 @@
   * **搜尋樹完全等價**：`15` 個 `data/openings.epd` 局面 `@ d=11`（`771,996` nodes）與改動前 **`15/15` 逐位元完全一致**；`40` 局開局 `@ 150k n` 中 `pc_see` 降幅達 **`-59.8% ~ -61.1%`**（`T=1: 692,467 → 269,660`；`T=2: 375,405 → 150,850`），`pc` 剪枝次數完全不變（`77,906` / `44,340`），`T=2` 本機實測相對 `Old (C-3)` 達 **`+2.05%` (`150k n`) / `+2.06%` (`400ms`)** NPS（`4 workers × 2T @ 800ms` 為 `+0.23%`）。
   * **單元測試**：11 套件聯合批次 **`Ran 167 tests in 19.383s OK`**（含 [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py) 新增之合約與快速路徑測試）。
   * **JIT 快取潔淨度**：`warm_import = 6.60s`，`_search` / `quiescence_search` / `_lazy_smp_helper_loop_jit` 各 **`1` 過載**，**`0` `.numba.unresolved$`**。
+
+### 4. Wave C-5 方案 2A：還原 All-node IIR（對照同步後 Wave C-4 基準，2026-12-06）
+* **動機**：`tournament_colab_runner_se_multicut copy.ipynb`（`a13113d` 加速前 C-5 vs C-3，`1000ms`）至 `1,186` 局回落至 `+2.93 ± 10.55 Elo`（`50.42%`, `NPS -5.0%`, `Depth -0.15`）；而同期 `C-4` 單獨對 C-3 已達 `+6.05 Elo` 且 `48×24 @ D13` 僅 `+0.19%`，加入 C-5（`!allNode` IIR）後卻膨脹至 `+3.49%`（`Mid +4.75%`）。依方案 2A 暫時**還原全節點 IIR**（移除 `search.py` `ENABLE_IIR` 上的 `(is_pv or cut_node)` 限制），保留 ProbCut `d>=3` + fast-path、`LMR eval_diff` 與 `pv_tt_extend`，以獨立對戰新版 `Wave C-4 classical_old/` 檢驗淨貢獻。
+* **驗證數據（vs 新基準 Wave C-4 `e94283d`）**：
+  * **單元測試與 JIT**：11 套件聯合批次 **`Ran 167 tests in 18.921s OK`**；`warm_import = 6.57s`，`1` 過載，**`0` `.numba.unresolved$`**。
+  * **`long_warm_bench`（`48×24 @ D13` + `16×24 @ 300k n` + 完整 EPD）**：
+    * **`48×24 @ D13`**：Old (`C-4`) `69,339,894 nodes (19.2s)` → **`Total = -2.54% (16.3s)`**、`gm = 1.0157`、`W/L = 536/553`（`Early = -2.85%`, **`Mid = -3.99%`**, `Late = -0.70%`）— 由原本 `+3.49%` 樹膨脹反轉為較 C-4 精簡 **`-2.54%`**。
+    * **`16×24 @ 300k n`（`n = 384` plies）**：Old (`C-4`) `mean_d = 16.99 (NPS 408,650)` → **`New mean_d = 17.05 (NPS 423,202, +3.6%)`**（`paired Δd = +0.057 ± 0.134`，深度與速度雙贏 C-4）。
+    * **EPD 解題**：`@ D12` Tactical `163/240 → 162/240 (+1.35% nodes)`、Fortress `9/154 → 8/154 (-5.00%)`；`@ 300k n` Tactical `181/240 → 178/240 (Δd=+0.01, NPS +2.0%)`、Fortress `9/154 → 8/154 (NPS +1.9%)`。
+  * **處置**：推送至 `main` 後由 Colab 新開對戰直接對決 **Wave C-4 (`classical_old`)** 驗收淨 Elo。
 

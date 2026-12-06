@@ -14,13 +14,15 @@ from chess_engine.classical_old.constants import (
     ORDERING_WEIGHT_MAIN, ORDERING_WEIGHT_PAWN, ORDERING_WEIGHT_BUTTERFLY,
     ORDERING_WEIGHT_CONT_1, ORDERING_WEIGHT_CONT_2, ORDERING_WEIGHT_CONT_3,
     ORDERING_WEIGHT_CONT_4, ORDERING_WEIGHT_CONT_5,
-    REDUCTIONS, CHECK_BONUS,
+    REDUCTIONS, CHECK_BONUS, WHITE, NOT_A_FILE, NOT_H_FILE,
     KNIGHT, BISHOP, ROOK, QUEEN, PAWN, MG_MATERIAL_VALUES,
     HISTORY_PAWN_BONUS_NUM, HISTORY_PAWN_MALUS_NUM, HISTORY_PAWN_SCALE_DEN,
     HISTORY_PAWN_MALUS_THRESHOLD, ENABLE_CHECK_SEE_GATE,
-    LPH_ORDER_SCALE,
+    LPH_ORDER_SCALE, QUIET_THREAT_BY_LESSER_MULT,
     TUNE_ORDER_KILLER_1, TUNE_ORDER_COUNTER, TUNE_CHECK_SEE_THR,
-    LOW_PLY_HISTORY_SIZE, LMR_REDUCTION_BASE_ADD, LMR_NOT_IMP_DEN, LMR_NOT_IMP_NUM,
+    LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
+    HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN,
+    LMR_REDUCTION_BASE_ADD, LMR_NOT_IMP_DEN, LMR_NOT_IMP_NUM,
     LMR_TABLE_SCALE_PERCENT, PAWN_KEY_INDEX, PAWN_HISTORY_MASK,
     QS_EVASION_CAPTURE_BUCKET, QS_EVASION_QUIET_CLAMP,
     DIAG_MAIN_SCORE_GEOMETRY_REBUILD,
@@ -160,6 +162,17 @@ def update_continuation_histories_all(search_context, target_ply, move, piece_ty
             update_continuation_history(search_context, 4, pm, pp, move, piece_type, bonus)
 
 
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def update_low_ply_history(low_ply_history, ply, move, raw_bonus):
+    """Apply gravity bonus/malus to 12-bit (from|to<<6) indexed low_ply_history."""
+    if ply < LOW_PLY_HISTORY_SIZE:
+        lph_idx = move & LOW_PLY_HISTORY_MASK
+        scaled = trunc_div(raw_bonus * HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN)
+        clamped = min(max(scaled, -LOW_PLY_HISTORY_MAX), LOW_PLY_HISTORY_MAX)
+        curr = np.int32(low_ply_history[ply, lph_idx])
+        low_ply_history[ply, lph_idx] = curr + clamped - trunc_div(curr * abs(clamped), LOW_PLY_HISTORY_MAX)
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply):
     """
@@ -170,6 +183,7 @@ def update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, p
     update_history(search_context.history_table, tt_aggressor, tt_to, tt_bonus)
     update_butterfly_history(search_context.butterfly_history, tt_from, tt_to, tt_bonus)
     update_pawn_history(search_context.pawn_history, pawn_key_idx, tt_aggressor, tt_to, tt_bonus)
+    update_low_ply_history(search_context.low_ply_history, ply, tt_move, tt_bonus)
 
     # Continuation History
     update_continuation_histories_all(search_context, ply, tt_move, tt_aggressor, tt_bonus)
@@ -434,6 +448,48 @@ def score_captures_with_tt_lazy(piece_bbs, occupancy_bbs, game_state, moves, sco
                  
         scores[i] = score
 
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _compute_threat_by_lesser_masks(piece_bbs, side_to_move, all_occ):
+    """Return (threat_pawn, threat_rook_lvl, threat_queen_lvl) bitboards of opponent lesser attackers."""
+    stm_off = 0 if side_to_move == WHITE else 6
+    enemy_side = 1 - side_to_move
+    enemy_off = 6 - stm_off
+    has_minor_or_major = (
+        piece_bbs[stm_off + KNIGHT] | piece_bbs[stm_off + BISHOP]
+        | piece_bbs[stm_off + ROOK] | piece_bbs[stm_off + QUEEN]
+    ) != 0
+    threat_pawn = np.uint64(0)
+    threat_rook_lvl = np.uint64(0)
+    threat_queen_lvl = np.uint64(0)
+    if has_minor_or_major:
+        enemy_pawns = piece_bbs[enemy_off + PAWN]
+        if enemy_pawns != 0:
+            if enemy_side == WHITE:
+                threat_pawn = ((enemy_pawns & NOT_A_FILE) << np.uint64(7)) | ((enemy_pawns & NOT_H_FILE) << np.uint64(9))
+            else:
+                threat_pawn = ((enemy_pawns & NOT_H_FILE) >> np.uint64(7)) | ((enemy_pawns & NOT_A_FILE) >> np.uint64(9))
+        threat_rook_lvl = threat_pawn
+        if (piece_bbs[stm_off + ROOK] | piece_bbs[stm_off + QUEEN]) != 0:
+            bb = piece_bbs[enemy_off + KNIGHT]
+            while bb:
+                sq = get_lsb_index(bb)
+                threat_rook_lvl |= KNIGHT_ATTACKS[sq]
+                bb &= bb - np.uint64(1)
+            bb = piece_bbs[enemy_off + BISHOP]
+            while bb:
+                sq = get_lsb_index(bb)
+                threat_rook_lvl |= get_bishop_attacks(sq, all_occ)
+                bb &= bb - np.uint64(1)
+            threat_queen_lvl = threat_rook_lvl
+            if piece_bbs[stm_off + QUEEN] != 0:
+                bb = piece_bbs[enemy_off + ROOK]
+                while bb:
+                    sq = get_lsb_index(bb)
+                    threat_queen_lvl |= get_rook_attacks(sq, all_occ)
+                    bb &= bb - np.uint64(1)
+    return threat_pawn, threat_rook_lvl, threat_queen_lvl
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def score_quiets(
     piece_bbs, occupancy_bbs, game_state, moves, scores, start_idx, end_idx,
@@ -513,6 +569,10 @@ def score_quiets(
             p6 = pp6
             to6 = get_to_square(pm6)
 
+    threat_pawn, threat_rook_lvl, threat_queen_lvl = _compute_threat_by_lesser_masks(
+        piece_bbs, side_to_move, all_occ
+    )
+
     for i in range(start_idx, end_idx):
         move = moves[i]
         to_square = get_to_square(move)
@@ -537,7 +597,7 @@ def score_quiets(
             score += search_context.continuation_history[4, p6, to6, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_5
 
         if ply < LOW_PLY_HISTORY_SIZE:
-            lph_score = search_context.low_ply_history[ply, move]
+            lph_score = search_context.low_ply_history[ply, move & LOW_PLY_HISTORY_MASK]
             score += LPH_ORDER_SCALE * lph_score // (1 + ply)
 
         if move == killer_1:
@@ -585,6 +645,22 @@ def score_quiets(
                         int(search_context.tune[TUNE_CHECK_SEE_THR]), pinned_white, pinned_black,
                         int(aggressor_type), -2, int(QUEEN)):
                     score += CHECK_BONUS
+
+        # SF19 movepick.cpp:244: reward escaping / penalize walking into lesser-piece attacks
+        rel_pt = aggressor_type % 6
+        if rel_pt == KNIGHT or rel_pt == BISHOP:
+            threat_bb = threat_pawn
+        elif rel_pt == ROOK:
+            threat_bb = threat_rook_lvl
+        elif rel_pt == QUEEN:
+            threat_bb = threat_queen_lvl
+        else:
+            threat_bb = np.uint64(0)
+        if threat_bb != 0:
+            from_threat = 1 if (threat_bb & BB_SQUARES[from_sq]) != 0 else 0
+            to_threat = 1 if (threat_bb & BB_SQUARES[to_square]) != 0 else 0
+            if from_threat != to_threat:
+                score += int(MG_MATERIAL_VALUES[rel_pt]) * QUIET_THREAT_BY_LESSER_MULT * (from_threat - to_threat)
 
         scores[i] = score
 
