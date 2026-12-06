@@ -1415,6 +1415,14 @@
   * **Forgotten Solutions**：**`87` vs Base `92`（`-5` 改善）**；`Solved at D_max = 164` vs Base `158`（**`+6`**）；`Never solved = 137` vs Base `138`（`388` 題受檢）。
   * **處置**：Tactical@D12 再推高至 `167/240` 且 Forgotten Solutions 減少 `5` 題（`D6` 多解 `6` 題），交由 Colab 實戰 SPRT 檢驗 `+3.24%` 節點展開是否能穩定兌現為正 Elo。
 
-
-
+### 3. 後續純加速補丁：ProbCut 零節點開銷快速拒斥（Wave C-5 Pure Speedup，2026-12-06）
+* **現象診斷**：Colab `1000ms` 對戰（`tournament_colab_runner_se_multicut copy.ipynb`，`1,004` 局）顯示 C-5 相對 C-3 `NPS -5.0%`（`328.6k` vs `345.9k`）、`depth -0.15`，但得分仍維持 `50.75%`（`+5.19 ± 11.52 Elo`, `nElo +9.68`）。本機消融確認 C-5 將 ProbCut 門檻降至 `d>=3` 後，`pc_see` 檢查暴增 `3.3x ~ 3.5x`（非節點計數的吃子生成、`get_pinned_pieces` ×2、`score_captures_lazy` 與未過 SEE 門檻檢查拉低 NPS）。
+* **純加速修改（100% 搜尋樹等價，[`search.py`](search.py)）**：
+  1. **TT flag / depth 前置守衛**：`TT-based ProbCut Shortcut` 與 `ProbCut TT Defense` 皆先檢查 `tt_hit` 與 flag/depth 再呼叫 `_value_from_tt(...)`。
+  2. **目標子力位元遮罩前置拒斥**：依 `see_threshold_pc = probcut_beta - static_score` 建構 `pc_valid_targets`（僅含價值 `>= see_threshold_pc` 之敵方棋子）並檢查升變兵 `pc_promo_pawns`；若皆空且門檻無法觸及，直接跳過 `generate_pseudo_legal_captures_buffer`、針腳計算與吃子排序迴圈。
+  3. **候選過濾與延遲計算**：若生成著法數 `pc_move_count > 0`，先以 `pc_valid_targets` / `excluded_move` / `see_threshold_pc > PAWN` 原地過濾出 `pc_kept`；僅於 `pc_kept > 0` 時才計算 `get_pinned_pieces` ×2，且僅於 `pc_kept > 1` 時才呼叫 `score_captures_lazy`。
+* **驗證結果**：
+  * **搜尋樹完全等價**：`15` 個 `data/openings.epd` 局面 `@ d=11`（`771,996` nodes）與改動前 **`15/15` 逐位元完全一致**；`40` 局開局 `@ 150k n` 中 `pc_see` 降幅達 **`-59.8% ~ -61.1%`**（`T=1: 692,467 → 269,660`；`T=2: 375,405 → 150,850`），`pc` 剪枝次數完全不變（`77,906` / `44,340`），`T=2` 本機實測相對 `Old (C-3)` 達 **`+2.05%` (`150k n`) / `+2.06%` (`400ms`)** NPS（`4 workers × 2T @ 800ms` 為 `+0.23%`）。
+  * **單元測試**：11 套件聯合批次 **`Ran 167 tests in 19.383s OK`**（含 [`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py) 新增之合約與快速路徑測試）。
+  * **JIT 快取潔淨度**：`warm_import = 6.60s`，`_search` / `quiescence_search` / `_lazy_smp_helper_loop_jit` 各 **`1` 過載**，**`0` `.numba.unresolved$`**。
 

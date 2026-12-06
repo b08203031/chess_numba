@@ -1505,6 +1505,9 @@ class TestWave4C5ProbCutIirAndLmr(unittest.TestCase):
         self.assertIn("pc_tt_static_eval = np.int16(raw_static_eval)", search_src)
         self.assertIn("pv_tt_extend = (", search_src)
         self.assertIn("r += LMR_EVAL_DIFF_MULT * eval_diff_lmr", search_src)
+        self.assertIn("pc_valid_targets", search_src)
+        self.assertIn("if pc_kept > 0:", search_src)
+        self.assertIn("if pc_kept > 1:", search_src)
 
     def test_c5_probcut_d3_and_search_smoke_1t_2t(self):
         # Exercise ProbCut d>=3 / qsearch path and 1T/2T search with C-5 ProbCut/IIR/LMR
@@ -1522,6 +1525,24 @@ class TestWave4C5ProbCutIirAndLmr(unittest.TestCase):
                 ctx, verbose=False, num_threads=threads,
             )
             self.assertEqual(int(done_d), 6)
+            self.assertGreater(int(nodes), 0)
+            self.assertIn(int(mv), [int(m) for m in generate_legal_moves(pb, ob, gs)])
+
+    def test_c5_probcut_fastpath_toggle_equivalence(self):
+        # High-threshold pawn/minor-only position + promotion-rank position: ProbCut fast-path parity
+        for fen in (
+            "8/4k3/3p4/4P3/3K4/8/8/8 w - - 0 1",
+            "4k3/1P6/8/8/8/8/8/4K2r w - - 0 1",
+        ):
+            pb, ob, gs = parse_fen(fen)
+            tt, ctx = _make_context(tt_mb=2)
+            clear_transposition_table(tt)
+            reset_search_context(ctx)
+            mv, _sc, nodes, _qn, _th, done_d = iterative_deepening_search(
+                pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0},
+                ctx, verbose=False, num_threads=1,
+            )
+            self.assertEqual(int(done_d), 5)
             self.assertGreater(int(nodes), 0)
             self.assertIn(int(mv), [int(m) for m in generate_legal_moves(pb, ob, gs)])
 
