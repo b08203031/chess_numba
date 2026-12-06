@@ -55,7 +55,8 @@ from chess_engine.classical.constants import (
     WHITE, BLACK, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, PAWN_KEY_INDEX, MINOR_KEY_INDEX, NON_PAWN_KEY_WHITE_INDEX, NON_PAWN_KEY_BLACK_INDEX, CORRECTION_HISTORY_SIZE, CORRECTION_HISTORY_MASK, CORRECTION_COLOR_SIZE, CORRECTION_COLOR_MASK, CORRECTION_COLOR_SHIFT, CORRECTION_HISTORY_LIMIT, CORRECTION_HISTORY_DIVISOR,
     CORRECTION_HISTORY_PAWN_WEIGHT, CORRECTION_HISTORY_MINOR_WEIGHT, CORRECTION_HISTORY_NON_PAWN_WEIGHT, CORRECTION_HISTORY_UPDATE_DEPTH, SCORE_MIN, SCORE_MAX,
     CORRECTION_HISTORY_CNTCV_FALLBACK, CORRECTION_HISTORY_OUTER_SCALE,
-    HISTORY_MAX_CONTINUATION, HISTORY_MAX_PAWN, PAWN_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
+    HISTORY_MAX_CONTINUATION, HISTORY_MAX_PAWN, PAWN_HISTORY_MASK, LOW_PLY_HISTORY_SIZE,
+    LOW_PLY_HISTORY_MAX, PRIOR_CAPTURE_FAIL_LOW_BONUS,
     GOOD_QUIET_THRESHOLD, CAPTURE_GOOD_SEE_DIV,
     FIFTY_MOVE_RULE_LIMIT,
     HISTORY_QUIET_MALUS_SCALE_NUM, HISTORY_QUIET_MALUS_SCALE_DEN,
@@ -192,7 +193,7 @@ from chess_engine.classical.search_heuristics import (
     update_history, update_butterfly_history, update_capture_history,
     update_continuation_history, update_continuation_histories_all, update_pawn_history,
     score_captures_lazy, score_captures_with_tt_lazy,
-    score_quiets, update_quiet_stats_on_tt_hit, partial_insertion_sort_moves,
+    score_quiets, update_quiet_stats_on_tt_hit, update_low_ply_history, partial_insertion_sort_moves,
     get_quiet_stat_score, get_quiet_stat_components,
     get_continuation_pruning_score,
     compute_lmr_reduction_1024, get_lmr_stat_score,
@@ -1643,6 +1644,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                         _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
                                         _diag_add(search_context, DIAG_HIST_PAWN_UPD)
                                         _diag_add(search_context, DIAG_HIST_CONT_UPD)
+                                        if ply < LOW_PLY_HISTORY_SIZE:
+                                            _diag_add(search_context, DIAG_HIST_LPH_UPD)
 
                                 # Wave 3-6 (S-7a): SF19 search.cpp:886-888 extra continuation penalty for early prior quiet move
                                 if ply > 0:
@@ -1848,6 +1851,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
                 search_context.move_stack[ply] = NO_MOVE
                 search_context.piece_stack[ply] = -1
+                search_context.captured_piece_stack[ply] = -1
 
                 make_null_move(game_state)
                 _diag_add(search_context, DIAG_NMP_NULL_TRY)
@@ -2798,6 +2802,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
         search_context.move_stack[ply] = move # Record move in stack
         search_context.piece_stack[ply] = moved_piece_type # Record piece in stack
+        cap_victim_stack = unmake_info[1]
+        search_context.captured_piece_stack[ply] = (cap_victim_stack % 6) if (is_capture and cap_victim_stack >= 0) else -1
         
         # Final determination of quiet move
         is_quiet_move = is_pseudo_quiet
@@ -3328,11 +3334,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 search_context, ply, best_move, aggressor_type, bonus
             )
 
-            if ply < 5:
-                lph_bonus = trunc_div(bonus * HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN)
-                curr = np.int32(search_context.low_ply_history[ply, best_move])
-                clamped = min(max(lph_bonus, -LOW_PLY_HISTORY_MAX), LOW_PLY_HISTORY_MAX)
-                search_context.low_ply_history[ply, best_move] = curr + clamped - trunc_div(curr * abs(clamped), LOW_PLY_HISTORY_MAX)
+            if ply < LOW_PLY_HISTORY_SIZE:
+                update_low_ply_history(search_context.low_ply_history, ply, best_move, bonus)
                 _diag_add(search_context, DIAG_HIST_LPH_UPD)
 
             # Update Counter Move (Phase 1a: prev_piece x prev_to)
@@ -3366,11 +3369,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     search_context, ply, bad_move, bad_aggressor, -actual_malus
                 )
 
-                if ply < 5:
-                    lph_malus = trunc_div(actual_malus * HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN)
-                    curr = np.int32(search_context.low_ply_history[ply, bad_move])
-                    clamped = min(max(-lph_malus, -LOW_PLY_HISTORY_MAX), LOW_PLY_HISTORY_MAX)
-                    search_context.low_ply_history[ply, bad_move] = curr + clamped - trunc_div(curr * abs(clamped), LOW_PLY_HISTORY_MAX)
+                update_low_ply_history(search_context.low_ply_history, ply, bad_move, -actual_malus)
 
                 actual_malus = actual_malus * search_context.tune[TUNE_HIST_MALUS_DECAY] // HISTORY_QUIET_MALUS_DECAY_DEN
 
@@ -3379,27 +3378,33 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
           and ply > 0 and legal_moves_tried > FAIL_LOW_MIN_LEGAL_MOVES):
         prev_move = search_context.move_stack[ply - 1]
         prev_piece = search_context.piece_stack[ply - 1]
-        
-        # Reward the opponent's previous quiet move if it successfully caused us to fail low
-        if (prev_move != NO_MOVE and prev_piece != -1
-                and not search_context.move_is_capture_stack[ply - 1]
-                and get_special_move_flag(prev_move) != SPECIAL_MOVE_FLAG_PROMOTION):
-            if (prev_piece % 6) != 0:
-                prev_to = get_to_square(prev_move)
+
+        if prev_move != NO_MOVE and prev_piece != -1:
+            prev_to = get_to_square(prev_move)
+            if (not search_context.move_is_capture_stack[ply - 1]
+                    and get_special_move_flag(prev_move) != SPECIAL_MOVE_FLAG_PROMOTION):
+                # Bug #23 fix + SF19 search.cpp:1594-1600: allow quiet pawn moves to receive
+                # main/butterfly/continuation bonuses; only pawn_history stays gated on non-pawns.
                 prev_from = get_from_square(prev_move)
-                pawn_key_idx = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
-                
                 base_bonus = min(search_context.tune[TUNE_HIST_BONUS_SCALE] * depth, search_context.tune[TUNE_HIST_BONUS_CAP])
                 sub_bonus = base_bonus // 4
-                
-                update_pawn_history(search_context.pawn_history, pawn_key_idx, prev_piece, prev_to, sub_bonus)
+
+                if (prev_piece % 6) != PAWN:
+                    pawn_key_idx = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
+                    update_pawn_history(search_context.pawn_history, pawn_key_idx, prev_piece, prev_to, sub_bonus)
+                    _diag_add(search_context, DIAG_HIST_PAWN_UPD)
                 update_history(search_context.history_table, prev_piece, prev_to, sub_bonus)
                 update_butterfly_history(search_context.butterfly_history, prev_from, prev_to, sub_bonus)
                 _diag_add(search_context, DIAG_HIST_FAIL_LOW)
                 _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
-                _diag_add(search_context, DIAG_HIST_PAWN_UPD)
                 _diag_add(search_context, DIAG_HIST_CONT_UPD)
                 update_continuation_histories_all(search_context, ply - 1, prev_move, prev_piece, sub_bonus)
+            elif search_context.move_is_capture_stack[ply - 1]:
+                # SF19 search.cpp:1604-1609: bonus for prior capture countermove that caused fail-low
+                prev_victim = search_context.captured_piece_stack[ply - 1]
+                if prev_victim >= 0:
+                    update_capture_history(search_context.capture_history, prev_piece, prev_to, prev_victim, PRIOR_CAPTURE_FAIL_LOW_BONUS)
+                    _diag_add(search_context, DIAG_HIST_CAP_BONUS)
 
     # --- Update Correction History ---
     if (not is_exclusion_search and depth >= CORRECTION_HISTORY_UPDATE_DEPTH

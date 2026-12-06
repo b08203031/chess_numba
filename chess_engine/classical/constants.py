@@ -753,6 +753,8 @@ HISTORY_WEIGHT_CONT_5 = 1
 HISTORY_PRUNE_CONT1_FLOOR = -4096
 
 LOW_PLY_HISTORY_SIZE = 5
+LOW_PLY_HISTORY_MOVE_SLOTS = 4096   # Wave C-4: (from_sq | to_sq<<6) lower 12 bits -> 40 KiB/thread (was 640 KiB)
+LOW_PLY_HISTORY_MASK = 4095
 LOW_PLY_HISTORY_MAX = 7183
 
 # --- Quiet malus scales & geometric decay ---
@@ -1070,6 +1072,8 @@ TT_CUT_PRIOR_QUIET_MAX_MC = 5    # apply when parent move_count < 5 (early quiet
 QUIET_ORDER_KILLER_1 = 400000
 QUIET_ORDER_COUNTER = 300000
 LPH_ORDER_SCALE = 8              # score += scale * lph // (1+ply)
+QUIET_THREAT_BY_LESSER_MULT = 45 # SF19 movepick.cpp:244 (20*SF_pv -> ~45*MG_MATERIAL_VALUES)
+PRIOR_CAPTURE_FAIL_LOW_BONUS = 560  # SF19 search.cpp:1608 (892 * 10240/16384 -> capHist scale)
 
 # --- NMP formula coeffs (Phase 8: SF19 aligned, continuous HCE scale) ---
 NMP_MIN_DEPTH = 1            # SF19 has no NMP depth floor (was 3 before Phase 8b)

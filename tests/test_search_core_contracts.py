@@ -441,7 +441,8 @@ class TestSearchCoreContracts(unittest.TestCase):
         corr_end = search.index('tt_score = max_eval', corr_idx)
         self.assertIn('move_flag == SPECIAL_MOVE_FLAG_PROMOTION', search[corr_idx:corr_end])
         self.assertIn('if not is_capture_or_promo and (max_eval > static_score) == has_best_move:', search[corr_idx:corr_end])
-        self.assertEqual(search.count('trunc_div(curr * abs(clamped), LOW_PLY_HISTORY_MAX)'), 2)
+        self.assertIn('trunc_div(curr * abs(clamped), LOW_PLY_HISTORY_MAX)', heuristics[:score_quiets_idx])
+        self.assertEqual(search.count('update_low_ply_history('), 2)
 
     def test_repetition_stockfish_alignment_contracts(self):
         import numpy as np

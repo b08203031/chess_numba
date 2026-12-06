@@ -11,6 +11,8 @@ from chess_engine.classical.constants import (
     HISTORY_MAX_MAIN,
     HISTORY_MAX_PAWN,
     HISTORY_PRUNE_CONT1_FLOOR,
+    LOW_PLY_HISTORY_MOVE_SLOTS,
+    LOW_PLY_HISTORY_SIZE,
     MAX_PLY,
     PAWN_HISTORY_SIZE,
 )
@@ -57,7 +59,7 @@ class TestHistoryTables(unittest.TestCase):
         self.assertEqual(ctx.continuation_history.shape, (5, 12, 64, 12, 64))
         self.assertEqual(ctx.pawn_history.shape, (PAWN_HISTORY_SIZE, 12, 64))
         self.assertEqual(ctx.counter_moves.shape, (12, 64))
-        self.assertEqual(ctx.low_ply_history.shape, (5, 65536))
+        self.assertEqual(ctx.low_ply_history.shape, (LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS))
 
     def test_gravity_updates_stay_bounded(self):
         ctx = make_context()

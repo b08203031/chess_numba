@@ -1355,6 +1355,35 @@
       * 實戰 NPS：**`352,269 vs 345,356`（`+2.0%`**, `p = 3.43e-111`）；同深度節點比在 `d=10..18` 全面低於 `1.0`（`0.717..0.996`），省下的節點有效轉化為更深搜尋。
   * **處置**：通過 `[-5, 0] H1`（`+3.66`）、淨勝 `+53` 局並於實戰兌現 `+0.44 ply` 與長殘局 `53.4%–53.6%` 勝率，已接納並同步至 [`classical_old/`](../classical_old/) 作為 **Wave C-4** 基線。
 
+---
+
+## Wave 4-7：`Wave C-4` `score_quiets` `threatByLesser` 排序 ＋ Bug #23 / `priorCapture` Fail-Low 獎勵 ＋ `low_ply_history` 縮容與 TT 更新（2026-12-06）
+
+> **對照基準**：Commit `1e1b215`（已同步 Wave C-3 之 [`classical_old/`](../classical_old/)）；`classical_old/` **尚未同步** Wave C-4，待 Colab 實戰 SPRT 驗收。
+
+### 1. 修改內容
+1. **`score_quiets` 加入 `threatByLesser` 威脅逃離／送吃排序（[`search_heuristics.py`](search_heuristics.py)、[`constants.py`](constants.py)）**：
+   * 新增 `_compute_threat_by_lesser_masks(piece_bbs, side_to_move, all_occ)`（按我方是否存在 `N/B/R/Q` 惰性展開敵兵、馬象、車攻防位元板，零不必要 Magic 查表）。
+   * 於 `score_quiets` 尾端對齊 SF19 `movepick.cpp:244`（`QUIET_THREAT_BY_LESSER_MULT = 45`，將 SF19 `20 × SF_PieceValue` 等比換算至 `MG_MATERIAL_VALUES` 與 `CHECK_BONUS = 20000` 尺度），加分獎勵脫離低階棋子威脅、減分將走入低階威脅的盲動推至 `STAGE_BAD_QUIETS`。
+2. **修復 Bug #23 與補齊 `priorCapture` Fail-Low 獎勵（[`engine_types.py`](engine_types.py)、[`search.py`](search.py)、[`main.py`](main.py)、[`tools/match_core.py`](../../tools/match_core.py)）**：
+   * 於 `SearchContext` 新增 `captured_piece_stack`（128 B `int8[MAX_PLY]`，於 Null Move 重置為 `-1`、一般著法寫入 `unmake_info[1] % 6`，不更動任何外部建構子簽名與呼叫端）。
+   * 解除 `_search` Fail-Low 對手著法獎勵中 `history_table`、`butterfly_history` 與 5 層 `continuation_history` 對推進步的非兵棋限制（Bug #23，僅 `pawn_history` 保留非兵棋限定，對齊 SF19 `search.cpp:1599-1600`）；若前步為敵方吃子步且造成本層 Fail-Low，對其 `capture_history` 施以 `PRIOR_CAPTURE_FAIL_LOW_BONUS = 560` 獎勵（對應 SF19 `892` 縮放至 `HISTORY_MAX_CAPTURE = 10240`）。
+3. **`low_ply_history` 縮容為 `(5, 4096)` ＋ `update_low_ply_history` 共用與 TT Fail-High 同步寫入（[`constants.py`](constants.py)、[`engine_types.py`](engine_types.py)、[`search_heuristics.py`](search_heuristics.py)、[`search.py`](search.py)）**：
+   * 以 `LOW_PLY_HISTORY_MOVE_SLOTS = 4096`、`LOW_PLY_HISTORY_MASK = 4095`（僅取 `(from_sq | to_sq << 6)` 低 12 位元）取代 `(5, 65536)`，單執行緒記憶體由 **640 KiB → 40 KiB**（16× 縮容進 L1/L2 快取，正常步與王車易位零碰撞）。
+   * 抽離共用 `update_low_ply_history` 供 `search.py` best-move / malus 與 `update_quiet_stats_on_tt_hit` 統一呼叫。
+4. **單元測試（[`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)、[`tests/test_history.py`](../../tests/test_history.py)、[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)）**：新增 `TestWave4C4QuietThreatFailLowAndLph`（驗證 `threatByLesser` 脫離／送吃差值精確等於 `MG_MATERIAL_VALUES[ROOK] * 45`、`(5, 4096)` 王車易位高位遮罩與 TT 更新、Bug #23 兵步歷史寫入及 `captured_piece_stack` 重置），同步 `low_ply_history.shape` 與 `update_low_ply_history` 契約。
+
+### 2. 驗證與診斷數據
+* **單元測試（11 套件聯合批次）**：**`Ran 164 tests in 11.575s OK`**。
+* **JIT 快取與潔淨度**：`warm_import_s = 6.841s`；`_search`、`quiescence_search` 與 `_lazy_smp_helper_loop_jit` 各 **`1` 過載**；`300` 個 `.nbc` 檔掃描 **`0` `.numba.unresolved$`**。
+* **長序列預診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`，vs 已同步 Wave C-3 `classical_old/`）**：
+  * **`48×24 @ D13`（保留 TT）**：`69,209,023 nodes (17.9s)` → `Total = +0.19%`、`gm = 0.9955`、**`gm_ply = 0.9831`**、`W/L = 544/539`（`Early = +1.74%`, **`Mid = -2.59% (gm=0.975)`**, `Late = +1.45%`）。
+  * **`16×24 @ 300k n`（固定重播，`n = 384` plies）**：`Old mean_d = 17.13 (NPS 365,544)` → **`New mean_d = 16.99 (med 17, NPS 394,678, +8.0%)`**（`paired Δd = -0.138 ± 0.133`；L1/L2 縮容使實測吞吐大幅提升 `+8.0%`）。
+  * **完整 EPD 解題**：
+    * **`@ D12`**：Tactical **`160/240 (17.32M) → 163/240 (17.01M, -1.78%)`**（**`+3` 題且節點少 `1.78%`**）；Fortress **`9/154 → 9/154`**（0 題損失）。
+    * **`@ 300k n`**：Tactical **`176/240 → 181/240`（`+5` 題新高！`NPS +2.8%`）**；Fortress **`9/154 → 9/154`**（0 題損失，`NPS +1.9%`）。
+  * **處置**：Tactical 解題在 D12（`+3`）與 300k（`+5`）雙創近期最佳、Fortress 零失題且 NPS 在 `16×24` 實測提升 **`+8.0%`**，待 Colab 實戰（建議 1T/2T 等時對戰以兼吃 `+8.0% NPS` 紅利）SPRT 驗收。
+
 
 
 

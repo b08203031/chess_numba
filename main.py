@@ -198,6 +198,7 @@ def uci_loop():
                 global_search_context.low_ply_history.fill(0)
                 global_search_context.move_stack.fill(0)
                 global_search_context.piece_stack.fill(-1)
+                global_search_context.captured_piece_stack.fill(-1)
                 global_search_context.static_eval_stack.fill(0)
                 global_search_context.reduction_stack.fill(0)
                 global_search_context.tt_pv_stack.fill(False)

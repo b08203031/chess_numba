@@ -1379,5 +1379,106 @@ class TestWave4C3EndgamePruningAndStalemateSee(unittest.TestCase):
         self.assertIn(int(mv_p), [int(m) for m in generate_legal_moves(pb_p, ob_p, gs_p)])
 
 
+class TestWave4C4QuietThreatFailLowAndLph(unittest.TestCase):
+    def test_c4_threat_by_lesser_escape_and_blunder_ordering(self):
+        from chess_engine.classical.constants import (
+            MG_MATERIAL_VALUES,
+            NO_MOVE,
+            PAWN_KEY_INDEX,
+            PAWN_HISTORY_MASK,
+            QUIET_THREAT_BY_LESSER_MULT,
+            ROOK,
+        )
+        from chess_engine.classical.move import encode_move, SPECIAL_MOVE_FLAG_NORMAL
+        from chess_engine.classical.search_heuristics import score_quiets
+
+        # White Rook at d4 is attacked by Black pawn at e5 (e5 -> d4, f4); d4->d2 escapes, d4->f4 stays/moves into pawn attack.
+        # Put a Black pawn at c5 (attacks b4, d4) and Black pawn at e5 (attacks d4, f4). White Ra1, Rh1? Use single White Ra4? Wait: Rd4 attacked by e5; e4 is NOT attacked by e5/c5, while f4 IS attacked by e5!
+        fen = "6k1/8/8/2p1p3/3R4/8/8/6K1 w - - 0 1"
+        pb, ob, gs = parse_fen(fen)
+        tt, ctx = _make_context(tt_mb=1)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+
+        m_escape = encode_move(27, 28, 0, int(SPECIAL_MOVE_FLAG_NORMAL))  # d4 -> e4 (from=threat, to=safe)
+        m_into = encode_move(27, 29, 0, int(SPECIAL_MOVE_FLAG_NORMAL))    # d4 -> f4 (from=threat, to=threat)
+        # Also test a safe piece moving INTO pawn threat: King move? No, Rook at a4 -> b4 (b4 attacked by c5) vs a4 -> a5.
+        fen2 = "6k1/8/8/2p5/R7/8/8/6K1 w - - 0 1"
+        pb2, ob2, gs2 = parse_fen(fen2)
+        m_safe = encode_move(24, 16, 0, int(SPECIAL_MOVE_FLAG_NORMAL))     # a4 -> a3 (safe -> safe)
+        m_hang = encode_move(24, 25, 0, int(SPECIAL_MOVE_FLAG_NORMAL))     # a4 -> b4 (safe -> pawn threat)
+
+        moves = np.array([m_escape, m_into], dtype=np.uint16)
+        scores = np.zeros(2, dtype=np.int32)
+        score_quiets(
+            pb, ob, gs, moves, scores, 0, 2, ctx, 0,
+            np.uint16(NO_MOVE), np.uint16(NO_MOVE), np.uint16(NO_MOVE),
+            int(gs[PAWN_KEY_INDEX]) & PAWN_HISTORY_MASK,
+            np.uint64(0), np.uint64(0),
+        )
+        expected_delta = int(MG_MATERIAL_VALUES[ROOK]) * QUIET_THREAT_BY_LESSER_MULT
+        self.assertEqual(int(scores[0]) - int(scores[1]), expected_delta)
+
+        moves2 = np.array([m_safe, m_hang], dtype=np.uint16)
+        scores2 = np.zeros(2, dtype=np.int32)
+        score_quiets(
+            pb2, ob2, gs2, moves2, scores2, 0, 2, ctx, 0,
+            np.uint16(NO_MOVE), np.uint16(NO_MOVE), np.uint16(NO_MOVE),
+            int(gs2[PAWN_KEY_INDEX]) & PAWN_HISTORY_MASK,
+            np.uint64(0), np.uint64(0),
+        )
+        self.assertEqual(int(scores2[0]) - int(scores2[1]), expected_delta)
+
+    def test_c4_bug23_prior_capture_fail_low_and_lph_4096(self):
+        from chess_engine.classical.constants import (
+            LOW_PLY_HISTORY_MASK,
+            LOW_PLY_HISTORY_MOVE_SLOTS,
+            LOW_PLY_HISTORY_SIZE,
+            PAWN,
+        )
+        from chess_engine.classical.move import encode_move, SPECIAL_MOVE_FLAG_CASTLING
+        from chess_engine.classical.search_heuristics import update_low_ply_history, update_quiet_stats_on_tt_hit
+
+        tt, ctx = _make_context(tt_mb=2)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+
+        self.assertEqual(ctx.low_ply_history.shape, (LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS))
+        self.assertEqual(ctx.low_ply_history.shape, (5, 4096))
+        self.assertEqual(ctx.captured_piece_stack.shape, (MAX_PLY,))
+        self.assertTrue(bool(np.all(ctx.captured_piece_stack == -1)))
+
+        # Castling move has high flag bits (3 << 14), must map cleanly via & LOW_PLY_HISTORY_MASK (4095)
+        castle_mv = encode_move(4, 6, 0, int(SPECIAL_MOVE_FLAG_CASTLING))
+        idx = int(castle_mv) & LOW_PLY_HISTORY_MASK
+        self.assertLess(idx, 4096)
+        update_low_ply_history(ctx.low_ply_history, 1, castle_mv, 1000)
+        self.assertGreater(int(ctx.low_ply_history[1, idx]), 0)
+
+        # TT fail-high quiet update must also update low_ply_history at ply < 5
+        update_quiet_stats_on_tt_hit(ctx, castle_mv, 5, 6, 0, 800, 2)
+        self.assertGreater(int(ctx.low_ply_history[2, idx]), 0)
+
+        # Bug #23 & priorCapture fail-low bonus + captured_piece_stack cleanup via search smoke
+        # Middlegame with tactical captures & quiet pawn pushes
+        fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        pb, ob, gs = parse_fen(fen)
+        clear_transposition_table(tt)
+        reset_search_context(ctx)
+        mv, _sc, n1, _q1, _th, d1 = iterative_deepening_search(
+            pb, ob, gs, 6, {"optimum_time": 0, "maximum_time": 0},
+            ctx, verbose=False, num_threads=1,
+        )
+        self.assertEqual(int(d1), 6)
+        self.assertGreater(int(n1), 0)
+        # Bug #23: pawn push history entries (index PAWN=0 for White, 6=Black) must receive fail-low/cutoff updates
+        self.assertGreater(int(np.count_nonzero(ctx.history_table[PAWN])), 0)
+        self.assertGreater(int(np.count_nonzero(ctx.low_ply_history)), 0)
+
+        # reset_search_context restores captured_piece_stack to -1
+        reset_search_context(ctx)
+        self.assertTrue(bool(np.all(ctx.captured_piece_stack == -1)))
+
+
 if __name__ == "__main__":
     unittest.main()

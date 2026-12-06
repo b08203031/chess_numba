@@ -60,10 +60,10 @@
 5.  **歷史啟發 (History Heuristic) 與進階安靜步排序**（現用 **Phase 1a**）：
     *   **Piece-to**：`history_table[piece][to]`；與 `butterfly[from][to]`、pawn history 共同排序 quiet。
     *   **延續歷史**：`[ply_idx][prev_piece][prev_to][curr_piece][curr_to]`，offsets 1/2/3/4/6。
-    *   **低層歷史**：`low_ply_history[5][65536]`。
-    *   **將軍獎勵**：`CHECK_BONUS=20000`（透過 `ENABLE_CHECK_SEE_GATE` 過濾虧損將軍；舊威脅重排死碼已清除）。
+    *   **低層歷史**：`low_ply_history[5][4096]`（以 12-bit `move & 0x0FFF` 即 `(from_sq | to_sq<<6)` 索引，40 KiB/thread；Wave C-4 同步至 TT fail-high 更新）。
+    *   **將軍與威脅獎勵**：`CHECK_BONUS=20000`（`ENABLE_CHECK_SEE_GATE` 過濾虧損將軍）；Wave C-4 加入 SF19 `threatByLesser`（`QUIET_THREAT_BY_LESSER_MULT=45`）獎勵脫離低階威脅、懲罰送吃。
     *   **反制步 / 吃子歷史**：`[prev_piece][prev_to]`、`capture[agg][to][victim0..5]`。
-    *   **寫入**：線性 depth bonus/malus + gravity；reverse quiet 關閉。
+    *   **寫入**：線性 depth bonus/malus + gravity；Fail-Low 含非兵／推進步（Bug #23 修復）及 `priorCapture` 吃子獎勵。
     *   **衰減**：每次 root search 對各 history 表以向零截斷方式除以 2；full-history/soft-age 已回退。
     *   **診斷**：`DIAG_HIST_*`、`format_history_table_stats`。細節見 [`HISTORY_HEURISTICS_CN.md`](HISTORY_HEURISTICS_CN.md)。
 
