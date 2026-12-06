@@ -35,7 +35,7 @@ from chess_engine.classical.constants import (
     ENABLE_SEE_IN_QUIESCENCE, MATE_SCORE, MATE_IN_MAX_PLY, VALUE_KNOWN_WIN, NO_MOVE,
     RFP_MAX_DEPTH, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT,
     ENABLE_DELTA_PRUNING, QS_MOVE_COUNT_LIMIT, LMP_MOVE_COUNT,
-    PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING,
+    PROBCUT_MIN_DEPTH, PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING,
     PROBCUT_SF_BASE, PROBCUT_SF_IMPROVING,
     ENABLE_PROBCUT_TT_SHORTCUT, PROBCUT_TT_SHORTCUT_MARGIN,
     ENABLE_IIR,
@@ -88,6 +88,7 @@ from chess_engine.classical.constants import (
     LMR_TTMOVE_CUTNODE_EXTRA,
     LMR_R_FLOOR, LMR_D_MAX_EXTRA, LMR_CAPTURE_VICTIM_SCALE, LMR_CAPTURE_VICTIM_DIV,
     LMR_STAT_SCORE_DIV, LMR_DIVISOR_MIN_DEPTH, LMR_DIVISOR_DEPTH_STEP,
+    LMR_EVAL_DIFF_MULT, LMR_EVAL_DIFF_MIN, LMR_EVAL_DIFF_MAX,
     LMR_RESEARCH_DEEPER_MARGIN, LMR_RESEARCH_SHALLOWER_MARGIN,
     QS_STANDPAT_SMOOTH_A, QS_STANDPAT_SMOOTH_B, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B, QS_SMOOTH_DIV,
     CORRECTION_CNTCV_WEIGHT, CORRECTION_BONUS_HAS_MOVE_DIV, CORRECTION_BONUS_NO_MOVE_DIV,
@@ -1947,9 +1948,10 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         improving = True
 
     # =========================================================================
-    # Step 11. Internal Iterative Reduction (IIR) (SF19 Step 11)
+    # Step 11. Internal Iterative Reduction (IIR) (SF19 Step 11: !followPV && !allNode)
     # =========================================================================
-    if (tt_move == NO_MOVE and ENABLE_IIR and not is_exclusion_search
+    if (tt_move == NO_MOVE and ENABLE_IIR and (is_pv or cut_node)
+            and not is_exclusion_search
             and not is_currently_in_check and not follow_pv):
         if depth >= IIR_MIN_DEPTH:
             depth -= 1
@@ -1961,9 +1963,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # TUNE_PROBCUT_STYLE: 0=flat margin, 1=SF11-ish, 2=force off
     _pc_style = search_context.tune[TUNE_PROBCUT_STYLE]
     probcut_r = PROBCUT_R_IMPROVING if improving else PROBCUT_R_NOT_IMPROVING
-    probcut_min_depth = probcut_r + 1
     if (search_context.enable_probcut and _pc_style != 2 and not is_pv and ply > 0
-            and not is_exclusion_search and depth >= probcut_min_depth
+            and not is_exclusion_search and depth >= PROBCUT_MIN_DEPTH
             and abs(beta) < MATE_IN_MAX_PLY and abs(beta) < VALUE_KNOWN_WIN
             and not is_currently_in_check and not is_win(static_score) and not is_loss(beta)):
         # --- TT-based ProbCut Shortcut (SF 18 Step 12) ---
@@ -2077,29 +2078,33 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
                     continue
 
-                saved_pc_stack_move = search_context.move_stack[ply]
-                saved_pc_stack_piece = search_context.piece_stack[ply]
-                pc_moved_piece_type = pc_unmake[0]
-                if pc_moved_piece_type != -1 and pc_original_side == BLACK:
-                    pc_moved_piece_type += 6
-                search_context.move_stack[ply] = pc_move
-                search_context.piece_stack[ply] = pc_moved_piece_type
-                search_context.reduction_stack[ply + 1] = 0
-                res_pc = _search(
-                    piece_bbs, occupancy_bbs, game_state, _i32(depth - probcut_r),
-                    _i32(-probcut_beta), _i32(-probcut_beta + 1), search_context, _i32(ply + 1),
-                    _u16(NO_MOVE), _b_false(), not cut_node,
-                )
-                search_context.move_stack[ply] = saved_pc_stack_move
-                search_context.piece_stack[ply] = saved_pc_stack_piece
-                pc_score = -res_pc[0]
-                
-                # IMPORTANT: Must aggregate the search stats from ProbCut back into the parent
-                child_pc_nodes = res_pc[2]; child_pc_q_nodes = res_pc[3]
-                child_pc_tth = res_pc[4]
-                
-                nodes_searched += child_pc_nodes; quiescence_nodes += child_pc_q_nodes
-                tt_hits += child_pc_tth
+                probcut_sub_depth = depth - probcut_r
+                if probcut_sub_depth > 0:
+                    saved_pc_stack_move = search_context.move_stack[ply]
+                    saved_pc_stack_piece = search_context.piece_stack[ply]
+                    pc_moved_piece_type = pc_unmake[0]
+                    if pc_moved_piece_type != -1 and pc_original_side == BLACK:
+                        pc_moved_piece_type += 6
+                    search_context.move_stack[ply] = pc_move
+                    search_context.piece_stack[ply] = pc_moved_piece_type
+                    search_context.reduction_stack[ply + 1] = 0
+                    res_pc = _search(
+                        piece_bbs, occupancy_bbs, game_state, _i32(probcut_sub_depth),
+                        _i32(-probcut_beta), _i32(-probcut_beta + 1), search_context, _i32(ply + 1),
+                        _u16(NO_MOVE), _b_false(), not cut_node,
+                    )
+                    search_context.move_stack[ply] = saved_pc_stack_move
+                    search_context.piece_stack[ply] = saved_pc_stack_piece
+                    pc_score = -res_pc[0]
+                    
+                    # IMPORTANT: Must aggregate the search stats from ProbCut back into the parent
+                    child_pc_nodes = res_pc[2]; child_pc_q_nodes = res_pc[3]
+                    child_pc_tth = res_pc[4]
+                    
+                    nodes_searched += child_pc_nodes; quiescence_nodes += child_pc_q_nodes
+                    tt_hits += child_pc_tth
+                else:
+                    pc_score = pc_q_score
 
                 unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
 
@@ -2111,14 +2116,15 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     # PR-B: do not propagate unproven known-win / mate from reduced ProbCut
                     if is_win(probcut_return_score) or is_decisive(probcut_return_score):
                         probcut_return_score = beta
-                    # Store in TT for future use (aligned with SF19: probCutDepth + 1 = depth - probcut_r + 1)
+                    # Store in TT for future use (aligned with SF19: probCutDepth + 1, preserve static_eval)
                     tt_store_score_pc = probcut_return_score
                     if tt_store_score_pc > MATE_IN_MAX_PLY: tt_store_score_pc += ply
                     elif tt_store_score_pc < -MATE_IN_MAX_PLY: tt_store_score_pc -= ply
-                    pc_tt_depth = max(1, depth - probcut_r + 1)
+                    pc_tt_depth = max(1, probcut_sub_depth + 1)
+                    pc_tt_static_eval = np.int16(raw_static_eval) if raw_static_eval != -INFINITY else np.int16(32767)
                     store_tt(
                         search_context.transposition_table, tt_key, int(_i32(pc_tt_depth)),
-                        int(tt_store_score_pc), np.int16(32767), int(_i32(TT_FLAG_BETA)),
+                        int(tt_store_score_pc), pc_tt_static_eval, int(_i32(TT_FLAG_BETA)),
                         np.uint16(pc_move), search_context.tt_generation, bool(tt_pv),
                     )
                     _diag_add(search_context, DIAG_PROBCUT)
@@ -2845,10 +2851,16 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     capture_moves_tried_count += 1
 
         evaluation = 0
+        # SF19 search.cpp:1417-1420: keep PV TT moves above frontier depth 0
+        pv_tt_extend = (
+            is_pv and tt_hit and move == tt_move
+            and ((is_decisive(tt_score_adj) and tt_depth > 0) or tt_depth > 1)
+        )
         if searched_legal_moves == 1:
             search_context.reduction_stack[ply + 1] = 0
+            pv1_depth = max(search_depth, 1) if pv_tt_extend else search_depth
             res = _search(
-                piece_bbs, occupancy_bbs, game_state, _i32(search_depth),
+                piece_bbs, occupancy_bbs, game_state, _i32(pv1_depth),
                 _i32(-beta), _i32(-alpha), search_context, _i32(ply + 1),
                 _u16(NO_MOVE), is_pv, _b_false(),
             )
@@ -2950,6 +2962,11 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     r -= trunc_div(
                         lmr_stat_score * search_context.tune[TUNE_LMR_HIST_SCALE], dyn_div
                     )
+
+                    # SF19 search.cpp:1354-1355: quiet eval-vs-alpha quiescence LMR adjustment
+                    if not is_capture and not is_decisive(alpha) and tt_refined_eval != -INFINITY:
+                        eval_diff_lmr = min(max(alpha - tt_refined_eval, LMR_EVAL_DIFF_MIN), LMR_EVAL_DIFF_MAX)
+                        r += LMR_EVAL_DIFF_MULT * eval_diff_lmr
 
                     # Scale up reductions for expected ALL nodes
                     all_node = not is_pv and not cut_node
@@ -3129,9 +3146,10 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 
                 if (not search_context.stop_flag[0]) and do_full_pv_search:
                     # Re-search with full window
+                    pv_full_depth = max(adjusted_depth, 1) if pv_tt_extend else adjusted_depth
                     search_context.reduction_stack[ply + 1] = 0
                     res = _search(
-                        piece_bbs, occupancy_bbs, game_state, _i32(adjusted_depth),
+                        piece_bbs, occupancy_bbs, game_state, _i32(pv_full_depth),
                         _i32(-beta), _i32(-alpha), search_context, _i32(ply + 1),
                         _u16(NO_MOVE), is_pv, _b_false(),
                     )

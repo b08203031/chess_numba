@@ -1383,6 +1383,37 @@
     * **`@ D12`**：Tactical **`160/240 (17.32M) → 163/240 (17.01M, -1.78%)`**（**`+3` 題且節點少 `1.78%`**）；Fortress **`9/154 → 9/154`**（0 題損失）。
     * **`@ 300k n`**：Tactical **`176/240 → 181/240`（`+5` 題新高！`NPS +2.8%`）**；Fortress **`9/154 → 9/154`**（0 題損失，`NPS +1.9%`）。
   * **處置**：Tactical 解題在 D12（`+3`）與 300k（`+5`）雙創近期最佳、Fortress 零失題且 NPS 在 `16×24` 實測提升 **`+8.0%`**，待 Colab 實戰（建議 1T/2T 等時對戰以兼吃 `+8.0% NPS` 紅利）SPRT 驗收。
+* **Colab 實戰進行中快照（`tournament_colab_runner_se_multicut.ipynb`，`e94283d` vs `classical_old`）**：`772` 對（`1,544` 局）`New 778.5 (304W 949D 291L, 50.4%)`、`+2.9 ± 10.8 Elo`、`SPRT LLR = 0.07`（Continue，尚未同步 `classical_old/`）。
+
+---
+
+## Wave 4-8：`Wave C-5` ProbCut `d≥3`/QS/靜評寫回 ＋ IIR `!allNode` ＋ LMR `alpha - eval` 與 PV `tt_move` 保底延伸（2026-12-06）
+
+> **對照基準**：Commit `1e1b215`（[`classical_old/`](../classical_old/) 仍停在 Wave C-3）；下述診斷為 **Wave C-4 ＋ Wave C-5 累積相對 Wave C-3** 之實測（Wave C-5 依使用者指示刻意保留 `RFP_BASE_MULT = 185` / `RFP_SCORE_BETA_WEIGHT = 412` 不變，留待後續單獨調參）。
+
+### 1. 修改內容
+1. **ProbCut 降檻 `depth >= 3`、QS-only 分支與靜評寫回（[`constants.py`](constants.py)、[`search.py`](search.py)）**：
+   * 新增 `PROBCUT_MIN_DEPTH = 3`，移除 `probcut_r + 1` 對 `improving=True` 在 `d=3..5` 的門檻封鎖（對齊 SF19 `search.cpp:1058`）。
+   * 僅當 `probcut_sub_depth > 0` 才進入子樹 `_search`，`probcut_sub_depth <= 0` 直接仰賴已跑完之 ProbCut QS 結果（對齊 `search.cpp:1080`）。
+   * ProbCut fail-high `store_tt` 改寫入真實 `raw_static_eval`（停搜尋除外）而非固定 `32767`（對齊 `search.cpp:1090`）。
+2. **IIR 限縮為 `!allNode`（[`search.py`](search.py)）**：`ENABLE_IIR` 條件補上 `(is_pv or cut_node)`（對齊 SF19 `search.cpp:1051`），避免對無 TT 著法的 `allNode` 反駁路徑減深。
+3. **LMR 靜態評估項與 PV `tt_move` `d=0` 保底延伸（[`constants.py`](constants.py)、[`search.py`](search.py)）**：
+   * 新增 `LMR_EVAL_DIFF_MULT = 4`、`LMR_EVAL_DIFF_MIN = -50`、`LMR_EVAL_DIFF_MAX = 75`；對非吃子、非決定性 `alpha` 節點加入 `r += LMR_EVAL_DIFF_MULT * clamp(alpha - tt_refined_eval, -50, 75)`（對齊 `search.cpp:1354-1355`）。
+   * 於 Move-1 PVS 與 LMR 失敗全視窗重搜共用 `pv_tt_extend`（`is_pv and tt_hit and move == tt_move and ((is_decisive(tt_score_adj) and tt_depth > 0) or tt_depth > 1)`），使子層深度保底 `>= 1` 避免視界盲點（對齊 `search.cpp:1417-1420`）。
+4. **快照同步與單元測試（[`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)、[`tests/test_wave3_improvements.py`](../../tests/test_wave3_improvements.py)）**：執行 `python -m tuner.sync_constants_snapshot` 同步常數快照；新增 `TestWave4C5ProbCutIirAndLmr` 驗證新常數、`RFP_BASE_MULT=185`/`RFP_SCORE_BETA_WEIGHT=412` 未變動契約與 1T/2T `d=6` 搜尋煙霧測試。
+
+### 2. 驗證與診斷數據
+* **單元測試（11 套件聯合批次）**：**`Ran 166 tests in 42.755s OK`**（含冷編譯總計 `15m41s`）。
+* **JIT 快取與潔淨度**：`warm_import = 14.05s`；`_search`、`quiescence_search` 與 `_lazy_smp_helper_loop_jit` 各 **`1` 過載**；`chess_engine/classical/__pycache__/*.nbc` 掃描 **`0` `.numba.unresolved$`**。
+* **長序列預診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`，C-4+C-5 vs Wave C-3）**：
+  * **`48×24 @ D13`（保留 TT）**：`69,209,023 nodes (37.8s)` → `Total = +3.24%`、`gm = 1.0485`、`gm_ply = 1.0323`、`W/L = 506/582 (35.3s)`（`Early = +4.51%`, `Mid = +4.50%`, `Late = +0.47%`）。
+  * **`16×24 @ 300k n`（固定重播，`n = 384` plies）**：`Old mean_d = 17.13 (NPS 409,759)` → `New mean_d = 16.92 (med 17, NPS 408,442, -0.3%)`（`paired Δd = -0.214 ± 0.141`）。
+  * **完整 EPD 解題**：
+    * **`@ D12`**：Tactical **`160/240 (17.32M) → 167/240 (17.48M, +0.90%)`**（**`+7` vs C-3、`+4` vs C-4 `163/240` 新高！**）；Fortress `9/154 → 8/154`。
+    * **`@ 300k n`**：Tactical **`176/240 → 180/240`（`+4`, `NPS +2.6%`）**；Fortress `9/154 → 7/154`。
+* **淺層剪枝與 Forgotten Solutions 稽核（`python -m diagnostics.run_diagnostics --depths 1,2,4,6 --multipv 5 --compare-old --limit 200 --workers 8`，見 [`report_classical_20261206_162654.md`](../../tournament_analysis/diagnostics/report_classical_20261206_162654.md)）**：
+  * **Forgotten Solutions**：**`87` vs Base `92`（`-5` 改善）**；`Solved at D_max = 164` vs Base `158`（**`+6`**）；`Never solved = 137` vs Base `138`（`388` 題受檢）。
+  * **處置**：Tactical@D12 再推高至 `167/240` 且 Forgotten Solutions 減少 `5` 題（`D6` 多解 `6` 題），交由 Colab 實戰 SPRT 檢驗 `+3.24%` 節點展開是否能穩定兌現為正 Elo。
 
 
 
