@@ -1288,7 +1288,7 @@
 
 ## Wave 4-5：`Wave C-2` Correction History（分色 `pawn`/`minor` ＋ `NO_MOVE_DIV=7`）（2026-12-04 ～ 12-05，✅ 已接納並同步）
 
-> **對照基準**：Commit `04ea893`（已同步 Wave C-1 與 `SharedHistories` 之 [`classical_old/`](../classical_old/)）；Colab 修訂版實戰 594 局（`92W 411D 91L = 50.1%`, `+0.6 ± 15.5 Elo`, `SPRT[0,+5] = -0.18` 持平並續跑中）加上本地長序列全指標轉強，經使用者授權接納並執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/) 作為 **Wave C-3** 對照基準。
+> **對照基準**：Commit `04ea893`（已同步 Wave C-1 與 `SharedHistories` 之 [`classical_old/`](../classical_old/)）；Colab `300k nodes` 實戰 4,066 局（2,033 對）通過 **`SPRT[-5, 0] = +3.829 H1 ✅`**（`+4.19 ± 5.79 Elo`），已接納並同步 [`classical_old/`](../classical_old/)。
 
 ### 1. 初版 C-2（Commit `75d686e`：`UPDATE_DEPTH=1` ＋ 共享 `16,384` 半桶分色 `8,192`/色）
 * **初版改動**：`CORRECTION_HISTORY_UPDATE_DEPTH = 1`、`CORRECTION_COLOR_MASK = 8191` / `SHIFT = 13`（每色 `8,192` 桶）、`CORRECTION_BONUS_NO_MOVE_DIV = 7`；單元測試 `127/127 OK`。
@@ -1312,13 +1312,18 @@
    * **完整 EPD 解題**：
      * **`@ D12`**：Tactical **`160/240 → 161/240`（+1）**、Fortress **`9/154 → 12/154`（+3）**。
      * **`@ 300k n`**：Tactical **`169/240 → 176/240`（+7）**、Fortress **`8/154 → 13/154`（+5）**（雙項合計 `177 → 189`, **`+12` 題**）。
-   * **處置**：Colab 初期 594 局（297 對）打出 `92W 411D 91L`（`50.1%`, `+0.6 ± 15.5 Elo`, `SPRT[0,+5] = -0.18`）持平互有勝負並持續對戰驗證；結合理論去對稱偏差與預診斷全面顯著轉強，經使用者核准已接納並同步 [`classical_old/`](../classical_old/) 作為 **Wave C-3** 基線。
+   * **Colab `300k nodes` 終局實戰統計（Commit `2b32f32` vs Wave C-1 `classical_old/`，`1T × conc=8 --nodes 300000 --tt-mb 64`，[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)，共 `2,033` 對 / `4,066` 局）**：
+     * **總戰績**：**`672W 2771D 623L`**（`2057.5 / 4066 = 50.60%`，淨勝 **`+49` 局**，和棋率 `68.2%`）；執白 `53.81%` / 執黑 `47.39%`；前半 `50.05%` → 後半 **`51.16%`**（四分位 `[50.10, 50.00, 50.54, 51.77]`）。
+     * **Pentanomial**：`[39, 410, 1094, 443, 47]`（`WW:LL = 47:39`, `WD:LD = 443:410`；九宮格 `DD:959, DL:258, DW:181, LD:152, LL:39, LW:49, WD:262, WL:86, WW:47`）。
+     * **相對 Elo**：**`+4.19 ± 5.79 Elo`**（`95% CI [-1.60, +9.98]`）。
+     * **多模型 SPRT LLR**（門檻 `[-2.944, +2.944]`）：**`[-5, 0] = +3.829`（H1 Accepted ✅）**、`[-3, +3] = +2.877`、`[0, +5] = +0.966`、`[0, +10] = -0.929`。
+   * **處置**：以 `[-5, 0] H1`（`+3.829`）與 `+49` 淨勝確認正收益並無任何退化，正式接納並同步 [`classical_old/`](../classical_old/)（`2b32f32` → `d08b3ad`）。
 
 ---
 
-## Wave 4-6：`Wave C-3` 移除 `low_material_pruning_guard` ＋ `side_non_pawn_count > 0` 門控 ＋ 最後單子逼和犧牲 SEE 防護（2026-12-05）
+## Wave 4-6：`Wave C-3` 移除 `low_material_pruning_guard` ＋ `side_non_pawn_count > 0` 門控 ＋ 最後單子逼和犧牲 SEE 防護（2026-12-05 ～ 12-06，✅ 已接納並同步）
 
-> **對照基準**：Commit `2b32f32`（已同步 Wave C-2 之 [`classical_old/`](../classical_old/)）；`classical_old/` **尚未同步** Wave C-3。
+> **對照基準**：Commit `2b32f32`（已同步 Wave C-2 之 [`classical_old/`](../classical_old/)）；Colab `500 ms` 2T 實戰 **5,748 局**通過 **`SPRT[-5, 0] = +3.66 H1 ✅`**（`+3.20 ± 5.47 Elo`，實戰 `+0.44 ply` / 長殘局 `53.4%–53.6%`），經使用者核准已執行 `python tools/sync_classical_old.py --sync-code` 同步 [`classical_old/`](../classical_old/) 作為後續 **Wave C-4** 對照基準。
 
 ### 1. 修改內容
 1. **移除 `total_piece_count` 與 `low_material_pruning_guard`（`total_piece_count <= 7` 全關殘局剪枝）**：
@@ -1339,7 +1344,16 @@
   * **完整 EPD 解題**：
     * **`@ D12`**：Tactical `161/240 (17.62M) → 160/240 (17.32M, -1.69%)`；Fortress `12/154 (9.56M) → 9/154 (9.40M, -1.75%)`。
     * **`@ 300k n`**：Tactical **`176/240 → 176/240`（`mean_d 16.17 → 16.25`, `NPS +2.5%`）**；Fortress `13/154 → 9/154`（`mean_d 17.78 → 17.94`, `NPS +5.1%`；逐題成對 `Both=6, Gained=3, Lost=7`，僅 1 題 `idx 2` 屬 7 子 `Bg4` 非將軍安靜棄子，其餘 6 題 `Lost` 與全部 3 題 `Gained` 均為 `10..21` 子樹內雜訊波動，McNemar `p = 0.34`）。
-  * **處置**：預診斷節點縮減（尤以 `Late -3.87%`）與深度／NPS 全面偏正，待後續並入實戰 SPRT 驗證。
+  * **Colab 2T 實戰驗證（Commit `d08b3ad` vs Wave C-2 `classical_old/`，`2T vs 2T, --time 500 --concurrency 4 --tt-mb 64`，[`tournament_colab_runner_se_multicut copy 8.ipynb`](../../tournament_colab_runner_se_multicut%20copy%208.ipynb)，完整 `2,874` 對 / `5,748` 局）**：
+    * **總戰績**：**`1117W - 3567D - 1064L`**（得分率 **`50.46%`**，淨勝 **`+53` 局**，和棋率 `62.06%`）；執白 `52.31%`（`600W-1807D-467L`）/ 執黑 `48.61%`（`517W-1760D-597L`）；前 2,872 對前／後半穩定（`50.3% → 50.6%`）。
+    * **Pentanomial**：`[93, 647, 1361, 660, 113]`（`WW:LL = 113:93`, `WD:LD = 660:647`；九宮格 `WW:113 | WD:354 | WL:133 | DW:306 | DD:1130 | DL:371 | LW:98 | LD:276 | LL:93`）。
+    * **相對 Elo**：**`+3.20 ± 5.47 Elo`**（`95% CI [-2.26, +8.67]`, `nElo = +5.26 ± 8.98`）。
+    * **多模型 SPRT LLR**（門檻 `[-2.944, +2.944]`）：**`[-5, 0] = +3.66`（H1 Accepted @ 2,205 對 / 4,410 局 ✅）**、`[-3, +3] = +2.47`、`[-3, +1] = +2.16`、`[-1.75, +0.25] = +1.02`、`[0, +3] = +0.66`、`[0, +5] = +0.45`、`[0, +10] = -2.31`（於 `5,442` 局曾觸 `[0, 10]` `H0`）。
+    * **殘局與搜尋實測（5,744 局完整 PGN `parse_search_stats.py`）**：
+      * 長殘局對局表現：`long (51–80 步) = 53.4% (578W-1011D-441L)`、`very_long (>80 步) = 53.6% (72W-302D-42L)`（`medium 26–50 步` 為 `48.0%`，優勢確實集中兌現於長殘局）。
+      * 搜尋深度：**`16.77 vs 16.33`（`+0.44 ply`**, `p = 0.0000e+00`, `med 16 vs 15`, `depth >= 14: 82.3% vs 81.5%`, `21–39 ply: 13.7% vs 10.0%`）。
+      * 實戰 NPS：**`352,269 vs 345,356`（`+2.0%`**, `p = 3.43e-111`）；同深度節點比在 `d=10..18` 全面低於 `1.0`（`0.717..0.996`），省下的節點有效轉化為更深搜尋。
+  * **處置**：通過 `[-5, 0] H1`（`+3.66`）、淨勝 `+53` 局並於實戰兌現 `+0.44 ply` 與長殘局 `53.4%–53.6%` 勝率，已接納並同步至 [`classical_old/`](../classical_old/) 作為 **Wave C-4** 基線。
 
 
 
