@@ -15,8 +15,7 @@ from chess_engine.classical.move_generator import (
     generate_evasion_quiets_buffer,
     is_square_attacked, is_square_attacked_with_occ, is_move_pseudo_legal,
     get_blockers_for_king,
-    PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS, get_bishop_attacks, get_rook_attacks,
-    RANK_2, RANK_7,
+    PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS, get_bishop_attacks, get_rook_attacks
 )
 from chess_engine.classical.bitboard_utils import (
     get_lsb_index, count_bits, LINE_BB, SQUARES_BETWEEN, ROOK_RAYS, BISHOP_RAYS,
@@ -24,8 +23,7 @@ from chess_engine.classical.bitboard_utils import (
 from chess_engine.classical.board_operations import make_move, unmake_move, make_null_move
 from chess_engine.classical.move import (
     get_to_square, get_from_square, get_special_move_flag, get_promotion_piece,
-    SPECIAL_MOVE_FLAG_NORMAL, SPECIAL_MOVE_FLAG_PROMOTION,
-    SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_CASTLING,
+    SPECIAL_MOVE_FLAG_PROMOTION, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_CASTLING,
     PROMO_KNIGHT
 )
 from chess_engine.classical.constants import (
@@ -37,7 +35,7 @@ from chess_engine.classical.constants import (
     ENABLE_SEE_IN_QUIESCENCE, MATE_SCORE, MATE_IN_MAX_PLY, VALUE_KNOWN_WIN, NO_MOVE,
     RFP_MAX_DEPTH, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT,
     ENABLE_DELTA_PRUNING, QS_MOVE_COUNT_LIMIT, LMP_MOVE_COUNT,
-    PROBCUT_MIN_DEPTH, PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING,
+    PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING,
     PROBCUT_SF_BASE, PROBCUT_SF_IMPROVING,
     ENABLE_PROBCUT_TT_SHORTCUT, PROBCUT_TT_SHORTCUT_MARGIN,
     ENABLE_IIR,
@@ -90,7 +88,6 @@ from chess_engine.classical.constants import (
     LMR_TTMOVE_CUTNODE_EXTRA,
     LMR_R_FLOOR, LMR_D_MAX_EXTRA, LMR_CAPTURE_VICTIM_SCALE, LMR_CAPTURE_VICTIM_DIV,
     LMR_STAT_SCORE_DIV, LMR_DIVISOR_MIN_DEPTH, LMR_DIVISOR_DEPTH_STEP,
-    LMR_EVAL_DIFF_MULT, LMR_EVAL_DIFF_MIN, LMR_EVAL_DIFF_MAX,
     LMR_RESEARCH_DEEPER_MARGIN, LMR_RESEARCH_SHALLOWER_MARGIN,
     QS_STANDPAT_SMOOTH_A, QS_STANDPAT_SMOOTH_B, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B, QS_SMOOTH_DIV,
     CORRECTION_CNTCV_WEIGHT, CORRECTION_BONUS_HAS_MOVE_DIV, CORRECTION_BONUS_NO_MOVE_DIV,
@@ -1950,7 +1947,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         improving = True
 
     # =========================================================================
-    # Step 11. Internal Iterative Reduction (IIR) (SF19 Step 11; All-node retained)
+    # Step 11. Internal Iterative Reduction (IIR) (SF19 Step 11)
     # =========================================================================
     if (tt_move == NO_MOVE and ENABLE_IIR and not is_exclusion_search
             and not is_currently_in_check and not follow_pv):
@@ -1964,14 +1961,15 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # TUNE_PROBCUT_STYLE: 0=flat margin, 1=SF11-ish, 2=force off
     _pc_style = search_context.tune[TUNE_PROBCUT_STYLE]
     probcut_r = PROBCUT_R_IMPROVING if improving else PROBCUT_R_NOT_IMPROVING
+    probcut_min_depth = probcut_r + 1
     if (search_context.enable_probcut and _pc_style != 2 and not is_pv and ply > 0
-            and not is_exclusion_search and depth >= PROBCUT_MIN_DEPTH
+            and not is_exclusion_search and depth >= probcut_min_depth
             and abs(beta) < MATE_IN_MAX_PLY and abs(beta) < VALUE_KNOWN_WIN
             and not is_currently_in_check and not is_win(static_score) and not is_loss(beta)):
         # --- TT-based ProbCut Shortcut (SF 18 Step 12) ---
         # If a previous search at depth >= depth - 4 proved a lower bound >= probcut_beta,
         # we can prune immediately without capture generation, SEE, or recursive sub-search.
-        if ENABLE_PROBCUT_TT_SHORTCUT and ply > 0 and tt_hit:
+        if ENABLE_PROBCUT_TT_SHORTCUT and ply > 0:
             probcut_beta_s12 = beta + PROBCUT_TT_SHORTCUT_MARGIN
             if tt_flag == TT_FLAG_BETA or tt_flag == TT_FLAG_EXACT:
                 if tt_depth >= depth - probcut_r:
@@ -1997,178 +1995,134 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         # If TT bound is UPPER (Alpha) or EXACT at sufficient depth and TT score is less than probcut_beta,
         # it is highly unlikely a reduced depth search will exceed probcut_beta. Skip ProbCut.
         skip_probcut = False
-        if tt_hit and (tt_flag == TT_FLAG_ALPHA or tt_flag == TT_FLAG_EXACT) and tt_depth >= depth - probcut_r:
+        if tt_hit:
             tt_score_pc = _value_from_tt(tt_score_raw, ply, halfmove_clock)
-            if tt_score_pc < probcut_beta:
+            if ((tt_flag == TT_FLAG_ALPHA or tt_flag == TT_FLAG_EXACT)
+                    and tt_depth >= depth - probcut_r
+                    and tt_score_pc < probcut_beta):
                 skip_probcut = True
                 
         if not skip_probcut:
-            see_threshold_pc = probcut_beta - static_score if static_score != -INFINITY else 0
-            pc_stm = game_state[0]
-            pc_opp = 1 - pc_stm
-            pc_opp_off = 6 if pc_stm == WHITE else 0
-            pc_own_off = 6 - pc_opp_off
-            if see_threshold_pc <= SEE_PIECE_VALUES[PAWN]:
-                pc_valid_targets = occupancy_bbs[pc_opp]
+            # We must only try captures.
+            pc_move_count = generate_pseudo_legal_captures_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply)
+            
+            if cached_pinned_white != PINNED_UNCOMPUTED_SENTINEL:
+                pc_pinned_w = cached_pinned_white
+                pc_pinned_b = cached_pinned_black
             else:
-                pc_valid_targets = np.uint64(0)
-                if see_threshold_pc <= SEE_PIECE_VALUES[KNIGHT]:
-                    pc_valid_targets |= piece_bbs[pc_opp_off + KNIGHT]
-                if see_threshold_pc <= SEE_PIECE_VALUES[BISHOP]:
-                    pc_valid_targets |= piece_bbs[pc_opp_off + BISHOP]
-                if see_threshold_pc <= SEE_PIECE_VALUES[ROOK]:
-                    pc_valid_targets |= piece_bbs[pc_opp_off + ROOK]
-                if see_threshold_pc <= SEE_PIECE_VALUES[QUEEN]:
-                    pc_valid_targets |= piece_bbs[pc_opp_off + QUEEN]
-            pc_promo_pawns = piece_bbs[pc_own_off + PAWN] & (RANK_7 if pc_stm == WHITE else RANK_2)
-            pc_max_promo_see = SEE_PIECE_VALUES[QUEEN] + SEE_PIECE_VALUES[QUEEN] - SEE_PIECE_VALUES[PAWN]
+                pc_pinned_w = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
+                pc_pinned_b = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
+                cached_pinned_white = pc_pinned_w
+                cached_pinned_black = pc_pinned_b
 
-            if pc_valid_targets != np.uint64(0) or (pc_promo_pawns != np.uint64(0) and see_threshold_pc <= pc_max_promo_see):
-                # We must only try captures.
-                pc_move_count = generate_pseudo_legal_captures_buffer(piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply)
-            else:
-                pc_move_count = 0
+            score_captures_lazy(
+                piece_bbs, occupancy_bbs, game_state,
+                search_context.moves_buffer[ply],
+                search_context.move_scores[ply],
+                0, pc_move_count, search_context,
+                pc_pinned_w, pc_pinned_b,
+                ply
+            )
 
-            if pc_move_count > 0:
-                pc_moves = search_context.moves_buffer[ply]
-                pc_scores = search_context.move_scores[ply]
-                if see_threshold_pc > SEE_PIECE_VALUES[PAWN] or excluded_move != NO_MOVE:
-                    pc_kept = 0
-                    for i in range(pc_move_count):
-                        m_cand = pc_moves[i]
-                        if m_cand == excluded_move:
-                            continue
-                        m_flag = get_special_move_flag(m_cand)
-                        if m_flag == SPECIAL_MOVE_FLAG_NORMAL:
-                            if (pc_valid_targets & BB_SQUARES[get_to_square(m_cand)]) == np.uint64(0):
-                                continue
-                        elif m_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-                            if see_threshold_pc > SEE_PIECE_VALUES[PAWN]:
-                                continue
-                        pc_moves[pc_kept] = m_cand
-                        pc_kept += 1
-                else:
-                    pc_kept = pc_move_count
-            else:
-                pc_kept = 0
-
-            if pc_kept > 0:
-                if cached_pinned_white != PINNED_UNCOMPUTED_SENTINEL:
-                    pc_pinned_w = cached_pinned_white
-                    pc_pinned_b = cached_pinned_black
-                else:
-                    pc_pinned_w = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
-                    pc_pinned_b = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
-                    cached_pinned_white = pc_pinned_w
-                    cached_pinned_black = pc_pinned_b
-
-                if pc_kept > 1:
-                    score_captures_lazy(
-                        piece_bbs, occupancy_bbs, game_state,
-                        pc_moves, pc_scores,
-                        0, pc_kept, search_context,
-                        pc_pinned_w, pc_pinned_b,
-                        ply
-                    )
-
-                for i in range(pc_kept):
-                    # Selection sort
-                    best_idx = i
-                    for j in range(i + 1, pc_kept):
-                        if pc_scores[j] > pc_scores[best_idx]:
-                            best_idx = j
-                    pc_moves[i], pc_moves[best_idx] = pc_moves[best_idx], pc_moves[i]
-                    pc_scores[i], pc_scores[best_idx] = pc_scores[best_idx], pc_scores[i]
-
-                    pc_move = pc_moves[i]
-                    pc_from = get_from_square(pc_move)
-                    pc_to = get_to_square(pc_move)
-
-                    # SEE filter: only try captures whose SEE >= probcut_beta - static_eval
-                    _diag_add(search_context, DIAG_PROBCUT_SEE_TRY)
-                    if not _see_ge_jit(
-                        piece_bbs, occupancy_bbs, int(pc_stm), int(pc_from), int(pc_to),
-                        int(_i32(see_threshold_pc)), pc_pinned_w, pc_pinned_b,
-                        int(_i32(-1)), int(_i32(-1)), int(_i32(get_promotion_piece(pc_move) + 1)),
-                    ):
-                        continue
-
-                    pc_original_side = game_state[0]
-                    pc_unmake = make_move(piece_bbs, occupancy_bbs, game_state, pc_move)
-
-                    # Legality check
-                    pc_king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
-                    pc_king_sq = get_lsb_index(pc_king_bb) if pc_king_bb else 0
-                    if is_square_attacked(piece_bbs, occupancy_bbs, int(pc_king_sq), int(game_state[0])):
-                        unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
-                        continue
-
-                    pc_q_score, pc_q_nodes = quiescence_search(
-                        piece_bbs, occupancy_bbs, game_state,
-                        _i32(-probcut_beta), _i32(-probcut_beta + 1), _i32(ply + 1), search_context, _i32(0), _b_false(),
-                    )
-                    quiescence_nodes += pc_q_nodes
-                    pc_q_score = -pc_q_score
-
-                    if search_context.stop_flag[0]:
-                        unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
-                        return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
-
-                    if pc_q_score < probcut_beta:
-                        unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
-                        continue
-
-                    probcut_sub_depth = depth - probcut_r
-                    if probcut_sub_depth > 0:
-                        saved_pc_stack_move = search_context.move_stack[ply]
-                        saved_pc_stack_piece = search_context.piece_stack[ply]
-                        pc_moved_piece_type = pc_unmake[0]
-                        if pc_moved_piece_type != -1 and pc_original_side == BLACK:
-                            pc_moved_piece_type += 6
-                        search_context.move_stack[ply] = pc_move
-                        search_context.piece_stack[ply] = pc_moved_piece_type
-                        search_context.reduction_stack[ply + 1] = 0
-                        res_pc = _search(
-                            piece_bbs, occupancy_bbs, game_state, _i32(probcut_sub_depth),
-                            _i32(-probcut_beta), _i32(-probcut_beta + 1), search_context, _i32(ply + 1),
-                            _u16(NO_MOVE), _b_false(), not cut_node,
-                        )
-                        search_context.move_stack[ply] = saved_pc_stack_move
-                        search_context.piece_stack[ply] = saved_pc_stack_piece
-                        pc_score = -res_pc[0]
-
-                        # IMPORTANT: Must aggregate the search stats from ProbCut back into the parent
-                        child_pc_nodes = res_pc[2]; child_pc_q_nodes = res_pc[3]
-                        child_pc_tth = res_pc[4]
-
-                        nodes_searched += child_pc_nodes; quiescence_nodes += child_pc_q_nodes
-                        tt_hits += child_pc_tth
-                    else:
-                        pc_score = pc_q_score
-
+            pc_moves = search_context.moves_buffer[ply]
+            pc_scores = search_context.move_scores[ply]
+    
+            for i in range(pc_move_count):
+                # Selection sort
+                best_idx = i
+                for j in range(i + 1, pc_move_count):
+                    if pc_scores[j] > pc_scores[best_idx]:
+                        best_idx = j
+                pc_moves[i], pc_moves[best_idx] = pc_moves[best_idx], pc_moves[i]
+                pc_scores[i], pc_scores[best_idx] = pc_scores[best_idx], pc_scores[i]
+    
+                pc_move = pc_moves[i]
+                if pc_move == excluded_move:
+                    continue
+                pc_from = get_from_square(pc_move)
+                pc_to = get_to_square(pc_move)
+    
+                # SEE filter: only try captures whose SEE >= probcut_beta - static_eval
+                see_threshold_pc = probcut_beta - static_score if static_score != -INFINITY else 0
+                _diag_add(search_context, DIAG_PROBCUT_SEE_TRY)
+                if not _see_ge_jit(
+                    piece_bbs, occupancy_bbs, int(game_state[0]), int(pc_from), int(pc_to),
+                    int(_i32(see_threshold_pc)), pc_pinned_w, pc_pinned_b,
+                    int(_i32(-1)), int(_i32(-1)), int(_i32(get_promotion_piece(pc_move) + 1)),
+                ):
+                    continue
+    
+                pc_original_side = game_state[0]
+                pc_unmake = make_move(piece_bbs, occupancy_bbs, game_state, pc_move)
+    
+                # Legality check
+                pc_king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
+                pc_king_sq = get_lsb_index(pc_king_bb) if pc_king_bb else 0
+                if is_square_attacked(piece_bbs, occupancy_bbs, int(pc_king_sq), int(game_state[0])):
                     unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
+                    continue
+    
+                pc_q_score, pc_q_nodes = quiescence_search(
+                    piece_bbs, occupancy_bbs, game_state,
+                    _i32(-probcut_beta), _i32(-probcut_beta + 1), _i32(ply + 1), search_context, _i32(0), _b_false(),
+                )
+                quiescence_nodes += pc_q_nodes
+                pc_q_score = -pc_q_score
 
-                    if search_context.stop_flag[0]:
-                        return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
+                if search_context.stop_flag[0]:
+                    unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
+                    return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
-                    if pc_score >= probcut_beta:
-                        probcut_return_score = pc_score - (probcut_beta - beta)
-                        # PR-B: do not propagate unproven known-win / mate from reduced ProbCut
-                        if is_win(probcut_return_score) or is_decisive(probcut_return_score):
-                            probcut_return_score = beta
-                        # Store in TT for future use (aligned with SF19: probCutDepth + 1, preserve static_eval)
-                        tt_store_score_pc = probcut_return_score
-                        if tt_store_score_pc > MATE_IN_MAX_PLY: tt_store_score_pc += ply
-                        elif tt_store_score_pc < -MATE_IN_MAX_PLY: tt_store_score_pc -= ply
-                        pc_tt_depth = max(1, probcut_sub_depth + 1)
-                        pc_tt_static_eval = np.int16(raw_static_eval) if raw_static_eval != -INFINITY else np.int16(32767)
-                        store_tt(
-                            search_context.transposition_table, tt_key, int(_i32(pc_tt_depth)),
-                            int(tt_store_score_pc), pc_tt_static_eval, int(_i32(TT_FLAG_BETA)),
-                            np.uint16(pc_move), search_context.tt_generation, bool(tt_pv),
-                        )
-                        _diag_add(search_context, DIAG_PROBCUT)
-                        return (np.int32(probcut_return_score), pc_move, nodes_searched, quiescence_nodes, tt_hits)
+                if pc_q_score < probcut_beta:
+                    unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
+                    continue
+
+                saved_pc_stack_move = search_context.move_stack[ply]
+                saved_pc_stack_piece = search_context.piece_stack[ply]
+                pc_moved_piece_type = pc_unmake[0]
+                if pc_moved_piece_type != -1 and pc_original_side == BLACK:
+                    pc_moved_piece_type += 6
+                search_context.move_stack[ply] = pc_move
+                search_context.piece_stack[ply] = pc_moved_piece_type
+                search_context.reduction_stack[ply + 1] = 0
+                res_pc = _search(
+                    piece_bbs, occupancy_bbs, game_state, _i32(depth - probcut_r),
+                    _i32(-probcut_beta), _i32(-probcut_beta + 1), search_context, _i32(ply + 1),
+                    _u16(NO_MOVE), _b_false(), not cut_node,
+                )
+                search_context.move_stack[ply] = saved_pc_stack_move
+                search_context.piece_stack[ply] = saved_pc_stack_piece
+                pc_score = -res_pc[0]
+                
+                # IMPORTANT: Must aggregate the search stats from ProbCut back into the parent
+                child_pc_nodes = res_pc[2]; child_pc_q_nodes = res_pc[3]
+                child_pc_tth = res_pc[4]
+                
+                nodes_searched += child_pc_nodes; quiescence_nodes += child_pc_q_nodes
+                tt_hits += child_pc_tth
+
+                unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
+
+                if search_context.stop_flag[0]:
+                    return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
+    
+                if pc_score >= probcut_beta:
+                    probcut_return_score = pc_score - (probcut_beta - beta)
+                    # PR-B: do not propagate unproven known-win / mate from reduced ProbCut
+                    if is_win(probcut_return_score) or is_decisive(probcut_return_score):
+                        probcut_return_score = beta
+                    # Store in TT for future use (aligned with SF19: probCutDepth + 1 = depth - probcut_r + 1)
+                    tt_store_score_pc = probcut_return_score
+                    if tt_store_score_pc > MATE_IN_MAX_PLY: tt_store_score_pc += ply
+                    elif tt_store_score_pc < -MATE_IN_MAX_PLY: tt_store_score_pc -= ply
+                    pc_tt_depth = max(1, depth - probcut_r + 1)
+                    store_tt(
+                        search_context.transposition_table, tt_key, int(_i32(pc_tt_depth)),
+                        int(tt_store_score_pc), np.int16(32767), int(_i32(TT_FLAG_BETA)),
+                        np.uint16(pc_move), search_context.tt_generation, bool(tt_pv),
+                    )
+                    _diag_add(search_context, DIAG_PROBCUT)
+                    return (np.int32(probcut_return_score), pc_move, nodes_searched, quiescence_nodes, tt_hits)
 
     # --- Move Ordering ---
     # Retrieve Counter Move if available (SF: [prev_piece][prev_to])
@@ -2891,16 +2845,10 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     capture_moves_tried_count += 1
 
         evaluation = 0
-        # SF19 search.cpp:1417-1420: keep PV TT moves above frontier depth 0
-        pv_tt_extend = (
-            is_pv and tt_hit and move == tt_move
-            and ((is_decisive(tt_score_adj) and tt_depth > 0) or tt_depth > 1)
-        )
         if searched_legal_moves == 1:
             search_context.reduction_stack[ply + 1] = 0
-            pv1_depth = max(search_depth, 1) if pv_tt_extend else search_depth
             res = _search(
-                piece_bbs, occupancy_bbs, game_state, _i32(pv1_depth),
+                piece_bbs, occupancy_bbs, game_state, _i32(search_depth),
                 _i32(-beta), _i32(-alpha), search_context, _i32(ply + 1),
                 _u16(NO_MOVE), is_pv, _b_false(),
             )
@@ -3002,11 +2950,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     r -= trunc_div(
                         lmr_stat_score * search_context.tune[TUNE_LMR_HIST_SCALE], dyn_div
                     )
-
-                    # SF19 search.cpp:1354-1355: quiet eval-vs-alpha quiescence LMR adjustment
-                    if not is_capture and not is_decisive(alpha) and tt_refined_eval != -INFINITY:
-                        eval_diff_lmr = min(max(alpha - tt_refined_eval, LMR_EVAL_DIFF_MIN), LMR_EVAL_DIFF_MAX)
-                        r += LMR_EVAL_DIFF_MULT * eval_diff_lmr
 
                     # Scale up reductions for expected ALL nodes
                     all_node = not is_pv and not cut_node
@@ -3186,10 +3129,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 
                 if (not search_context.stop_flag[0]) and do_full_pv_search:
                     # Re-search with full window
-                    pv_full_depth = max(adjusted_depth, 1) if pv_tt_extend else adjusted_depth
                     search_context.reduction_stack[ply + 1] = 0
                     res = _search(
-                        piece_bbs, occupancy_bbs, game_state, _i32(pv_full_depth),
+                        piece_bbs, occupancy_bbs, game_state, _i32(adjusted_depth),
                         _i32(-beta), _i32(-alpha), search_context, _i32(ply + 1),
                         _u16(NO_MOVE), is_pv, _b_false(),
                     )

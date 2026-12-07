@@ -1437,5 +1437,10 @@
     * **`48×24 @ D13`**：Old (`C-4`) `69,339,894 nodes (19.2s)` → **`Total = -2.54% (16.3s)`**、`gm = 1.0157`、`W/L = 536/553`（`Early = -2.85%`, **`Mid = -3.99%`**, `Late = -0.70%`）— 由原本 `+3.49%` 樹膨脹反轉為較 C-4 精簡 **`-2.54%`**。
     * **`16×24 @ 300k n`（`n = 384` plies）**：Old (`C-4`) `mean_d = 16.99 (NPS 408,650)` → **`New mean_d = 17.05 (NPS 423,202, +3.6%)`**（`paired Δd = +0.057 ± 0.134`，深度與速度雙贏 C-4）。
     * **EPD 解題**：`@ D12` Tactical `163/240 → 162/240 (+1.35% nodes)`、Fortress `9/154 → 8/154 (-5.00%)`；`@ 300k n` Tactical `181/240 → 178/240 (Δd=+0.01, NPS +2.0%)`、Fortress `9/154 → 8/154 (NPS +1.9%)`。
-  * **處置**：推送至 `main` 後由 Colab 新開對戰直接對決 **Wave C-4 (`classical_old`)** 驗收淨 Elo。
+  * **Colab 實戰驗收（[`tournament_colab_runner_se_multicut copy.ipynb`](../../tournament_colab_runner_se_multicut%20copy.ipynb)，`6ed3a08` vs Wave C-4 `classical_old`，`2T vs 2T, 700 ms, TT 64 MB`，`2,634` 局 / `1,317` 對）**：
+    * **總戰績**：**`458W - 1691D - 485L`**（`1303.5 / 2634 = 49.5%`，淨負 **`-27` 局**）。
+    * **Pentanomial**：`[41, 290, 669, 289, 28]`（`WW:LL = 28:41`, `WD:LD = 289:290`；九宮格 `WW:28 | WD:174 | WL:79 | DW:115 | DD:556 | DL:175 | LW:34 | LD:115 | LL:41`）。
+    * **相對 Elo**：**`-3.56 ± 7.56 Elo`**（`95% CI [-11.12, +4.00]`）、**`nElo = -6.25 ± 13.27`**。
+    * **多模型 SPRT LLR**：`[0, 10] = -5.76`（**`H0 ❌`** @ 532 對 / 1,064 局）、`[0, 5] = -2.04`、`[-3, 3] = -1.44`、`[-5, 0] = -0.36`。
+  * **處置（❌ 完整回退至 Wave C-4）**：實戰明確顯示 C-5 方案 2A 相對 Wave C-4 偏弱（`WW:LL = 28:41`、淨負 `27` 局、`-3.56 Elo`）。依使用者決議將 `chess_engine/classical/{search.py,constants.py}`、`tuner/constants_snapshot.py` 與 `tests/test_wave3_improvements.py` 回退至 **Wave C-4（`e94283d`）**，維持 `classical/` 與 `classical_old/` 完全一致（`python tools/sync_classical_old.py --diff-code` 零差異）；`34416a2` 之 ProbCut 位元遮罩 fast-path 可保留於 git 歷史，待日後若有需要再對 Wave C-4 獨立抽離驗證。
 

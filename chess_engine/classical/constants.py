@@ -1008,7 +1008,6 @@ LMR_ALLNODE_SCALE_DENOM_OFFSET = 305  # E103 tuned: 305 vs 298 (+7.30 Elo, 51.05
 # ProbCut — E88: 150 -> 170 adopted (+4.86 Elo vs 150; 120 and 190 regressed)
 PROBCUT_MARGIN = 170
 # SF19 Step 12: Dynamic ProbCut reduction based on improving flag
-PROBCUT_MIN_DEPTH = 3
 PROBCUT_R_IMPROVING = 5
 PROBCUT_R_NOT_IMPROVING = 3
 # ProbCut style=1 (SF11-ish): raisedBeta = beta + (BASE - IMP*improving) * HCE_SCALE
@@ -1120,9 +1119,6 @@ LMR_D_MAX_EXTRA = 2              # d <= search_depth + this
 LMR_CAPTURE_VICTIM_SCALE = 796   # SF18: 809 * PieceValue / 128 + captHist
 LMR_CAPTURE_VICTIM_DIV = 128
 LMR_STAT_SCORE_DIV = 3900        # r -= stat * hist_scale // DIV
-LMR_EVAL_DIFF_MULT = 4           # Wave C-5 (SF19 search.cpp:1355): 3*clamp(208cp) -> 4*clamp(100cp)
-LMR_EVAL_DIFF_MIN = -50
-LMR_EVAL_DIFF_MAX = 75
 # SF19 Dynamic Depth Protection: scale up divisor at deeper plies to mitigate over-reduction
 LMR_DIVISOR_MIN_DEPTH = 10       # Depth threshold where dynamic divisor kicks in (<=10 maintains SPSA agility)
 LMR_DIVISOR_DEPTH_STEP = 128     # Divisor increment per depth ply above threshold (+25% at d=18, matching SF19)
