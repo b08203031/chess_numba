@@ -72,7 +72,10 @@ ROOK_MAGIC_NUMBERS = np.array([
     0x8220020041009aa, 0x201000208040041, 0x8006010850008204, 0x1094004093002402,
 ], dtype=np.uint64)
 
-from chess_engine.classical.bitboard_utils import get_lsb_index, count_bits, SQUARES_BETWEEN, ROOK_RAYS, BISHOP_RAYS, LINE_BB
+from chess_engine.classical.bitboard_utils import (
+    get_lsb_index, count_bits, SQUARES_BETWEEN, ROOK_RAYS, BISHOP_RAYS, LINE_BB,
+    HAS_FAST_BMI2, pext_u64, mb_get,
+)
 
 @numba.njit(numba.uint64(numba.uint8), cache=True, boundscheck=False, fastmath=True)
 def mask_bishop_attacks(sq):
@@ -133,69 +136,84 @@ def set_occupancy(index, bits_in_mask, attack_mask):
     return occupancy
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
-def init_sliders_attacks():
+def init_sliders_attacks(use_pext):
     """
-    Build bishop + rook magic attack tables.
-
-    Rook table is *packed* by per-square occupancy cardinality (sum 2^bits = 102400
-    entries ≈ 819 KiB). A fixed (64, 4096) layout is 2 MiB and exceeds Numba's
-    1_000_000-byte constant-array cache limit, which forces dynamic globals and
-    disables disk cache for get_rook_attacks and every transitive caller
-    (movegen / eval / search).
+    Build packed bishop (41,984 B) and rook (819,200 B) attack tables.
+    Stores sequential PEXT order when use_pext=True, else Magic Bitboard order.
     """
-    bishop_attacks = np.zeros((64, 512), dtype=np.uint64)
+    bishop_size = 0
     rook_size = 0
     for sq in range(64):
+        bishop_size += 1 << int(BISHOP_RELEVANT_BITS[sq])
         rook_size += 1 << int(ROOK_RELEVANT_BITS[sq])
+    bishop_attacks = np.zeros(bishop_size, dtype=np.uint64)
+    bishop_offsets = np.zeros(64, dtype=np.int32)
     rook_attacks = np.zeros(rook_size, dtype=np.uint64)
     rook_offsets = np.zeros(64, dtype=np.int32)
 
+    bishop_offset = 0
     rook_offset = 0
     for sq in range(64):
+        bishop_offsets[sq] = bishop_offset
         attack_mask, relevant_bits_count = BISHOP_MASKS[sq], count_bits(BISHOP_MASKS[sq])
         indices = 1 << relevant_bits_count
         for i in range(indices):
             occ = set_occupancy(i, relevant_bits_count, attack_mask)
-            magic_index = (np.uint64(occ) * BISHOP_MAGIC_NUMBERS[sq]) >> np.uint64(64 - BISHOP_RELEVANT_BITS[sq])
-            bishop_attacks[sq, magic_index] = bishop_attacks_on_the_fly(sq, occ)
+            if use_pext:
+                idx = np.uint64(i)
+            else:
+                idx = (np.uint64(occ) * BISHOP_MAGIC_NUMBERS[sq]) >> np.uint64(64 - BISHOP_RELEVANT_BITS[sq])
+            bishop_attacks[bishop_offset + idx] = bishop_attacks_on_the_fly(sq, occ)
+        bishop_offset += indices
 
         rook_offsets[sq] = rook_offset
         attack_mask, relevant_bits_count = ROOK_MASKS[sq], count_bits(ROOK_MASKS[sq])
         indices = 1 << relevant_bits_count
         for i in range(indices):
             occ = set_occupancy(i, relevant_bits_count, attack_mask)
-            magic_index = (np.uint64(occ) * ROOK_MAGIC_NUMBERS[sq]) >> np.uint64(64 - ROOK_RELEVANT_BITS[sq])
-            rook_attacks[rook_offset + magic_index] = rook_attacks_on_the_fly(sq, occ)
+            if use_pext:
+                idx = np.uint64(i)
+            else:
+                idx = (np.uint64(occ) * ROOK_MAGIC_NUMBERS[sq]) >> np.uint64(64 - ROOK_RELEVANT_BITS[sq])
+            rook_attacks[rook_offset + idx] = rook_attacks_on_the_fly(sq, occ)
         rook_offset += indices
-    return bishop_attacks, rook_attacks, rook_offsets
+    return bishop_attacks, bishop_offsets, rook_attacks, rook_offsets
 
-BISHOP_ATTACKS, _rook_attacks_packed, _rook_attack_offsets = init_sliders_attacks()
-# Contiguous packed rook table (~819200 bytes < Numba 1e6 cache limit).
+
+_bishop_attacks_packed, _bishop_attack_offsets, _rook_attacks_packed, _rook_attack_offsets = init_sliders_attacks(HAS_FAST_BMI2)
+# Contiguous packed slider tables (41,984 B + 819,200 B, both <= 1e6 cache limit).
+BISHOP_ATTACKS = np.ascontiguousarray(_bishop_attacks_packed)
+BISHOP_ATTACK_OFFSETS = np.ascontiguousarray(_bishop_attack_offsets)
 ROOK_ATTACKS = np.ascontiguousarray(_rook_attacks_packed)
 ROOK_ATTACK_OFFSETS = np.ascontiguousarray(_rook_attack_offsets)
 
-# Explicit signatures are required: without them Numba specializes on
-# Literal[int](sq) for castling/constant squares (10+ overloads of the same body).
-@numba.njit(numba.uint64(numba.int64, numba.uint64), cache=True, boundscheck=False, fastmath=True)
-def get_bishop_attacks(sq, occ):
-    """
-    使用魔法位元棋盤查表獲取主教的攻擊。
-    """
-    occ &= BISHOP_MASKS[sq]
-    occ *= BISHOP_MAGIC_NUMBERS[sq]
-    occ >>= np.uint64(64-BISHOP_RELEVANT_BITS[sq])
-    return BISHOP_ATTACKS[sq, occ]
+# Explicit signatures prevent Literal[int](sq) specialization storms.
+if HAS_FAST_BMI2:
+    @numba.njit(numba.uint64(numba.int64, numba.uint64), cache=True, boundscheck=False, fastmath=True)
+    def get_bishop_attacks(sq, occ):
+        """Fast bishop attacks via packed table + hardware BMI2 PEXT."""
+        return BISHOP_ATTACKS[BISHOP_ATTACK_OFFSETS[sq] + pext_u64(occ, BISHOP_MASKS[sq])]
 
-@numba.njit(numba.uint64(numba.int64, numba.uint64), cache=True, boundscheck=False, fastmath=True)
-def get_rook_attacks(sq, occ):
-    """
-    Magic bitboard rook attacks via packed table + per-square base offset.
-    Branch-free; table size stays under Numba's global-array cache limit.
-    """
-    occ &= ROOK_MASKS[sq]
-    occ *= ROOK_MAGIC_NUMBERS[sq]
-    occ >>= np.uint64(64 - ROOK_RELEVANT_BITS[sq])
-    return ROOK_ATTACKS[ROOK_ATTACK_OFFSETS[sq] + occ]
+    @numba.njit(numba.uint64(numba.int64, numba.uint64), cache=True, boundscheck=False, fastmath=True)
+    def get_rook_attacks(sq, occ):
+        """Fast rook attacks via packed table + hardware BMI2 PEXT."""
+        return ROOK_ATTACKS[ROOK_ATTACK_OFFSETS[sq] + pext_u64(occ, ROOK_MASKS[sq])]
+else:
+    @numba.njit(numba.uint64(numba.int64, numba.uint64), cache=True, boundscheck=False, fastmath=True)
+    def get_bishop_attacks(sq, occ):
+        """Packed magic bitboard bishop attacks (fallback when fast BMI2 is unavailable)."""
+        occ &= BISHOP_MASKS[sq]
+        occ *= BISHOP_MAGIC_NUMBERS[sq]
+        occ >>= np.uint64(64 - BISHOP_RELEVANT_BITS[sq])
+        return BISHOP_ATTACKS[BISHOP_ATTACK_OFFSETS[sq] + occ]
+
+    @numba.njit(numba.uint64(numba.int64, numba.uint64), cache=True, boundscheck=False, fastmath=True)
+    def get_rook_attacks(sq, occ):
+        """Packed magic bitboard rook attacks (fallback when fast BMI2 is unavailable)."""
+        occ &= ROOK_MASKS[sq]
+        occ *= ROOK_MAGIC_NUMBERS[sq]
+        occ >>= np.uint64(64 - ROOK_RELEVANT_BITS[sq])
+        return ROOK_ATTACKS[ROOK_ATTACK_OFFSETS[sq] + occ]
 
 
 @numba.njit(numba.uint64(numba.int64, numba.uint64), cache=True, boundscheck=False, fastmath=True)
@@ -439,16 +457,12 @@ def is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, move):
     if to_bb & own_pieces_bb:
         return False
 
-    # Find the piece type
-    piece_type = -1
+    # Find the piece type via zero-NRT O(1) mailbox lookup
+    pc = int(mb_get(game_state, from_sq))
     offset = 0 if side_to_move == WHITE else 6
-    for pt in range(6):
-        if from_bb & piece_bbs[pt + offset]:
-            piece_type = pt
-            break
-            
-    if piece_type == -1:
+    if pc < offset or pc >= offset + 6:
         return False
+    piece_type = pc - offset
 
     # --- Castling ---
     if special_flag == SPECIAL_MOVE_FLAG_CASTLING:

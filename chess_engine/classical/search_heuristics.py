@@ -28,7 +28,7 @@ from chess_engine.classical.constants import (
 )
 from chess_engine.classical.see import _see_ge_jit
 from chess_engine.classical.bitboard_utils import (
-    find_piece_type_on_square_side, get_lsb_index, SQUARES_BETWEEN,
+    find_piece_type_on_square_side, get_lsb_index, SQUARES_BETWEEN, mb_get,
 )
 from chess_engine.classical.zobrist import CUCKOO_KEYS, CUCKOO_MOVES, SIDE_TO_MOVE_KEY
 from chess_engine.classical.move_generator import (
@@ -133,29 +133,30 @@ def update_continuation_histories_all(search_context, target_ply, move, piece_ty
     Update all 5 continuation history slots (ply offsets 1, 2, 3, 4, 6 -> indices 0..4)
     for (move, piece_type) relative to target_ply.
     """
+    ss = search_context.search_stack
     if target_ply >= 1:
-        pm = search_context.move_stack[target_ply - 1]
-        pp = search_context.piece_stack[target_ply - 1]
+        pm = ss[target_ply - 1]['move']
+        pp = ss[target_ply - 1]['piece']
         if pm != NO_MOVE and pp != -1:
             update_continuation_history(search_context, 0, pm, pp, move, piece_type, bonus)
     if target_ply >= 2:
-        pm = search_context.move_stack[target_ply - 2]
-        pp = search_context.piece_stack[target_ply - 2]
+        pm = ss[target_ply - 2]['move']
+        pp = ss[target_ply - 2]['piece']
         if pm != NO_MOVE and pp != -1:
             update_continuation_history(search_context, 1, pm, pp, move, piece_type, bonus)
     if target_ply >= 3:
-        pm = search_context.move_stack[target_ply - 3]
-        pp = search_context.piece_stack[target_ply - 3]
+        pm = ss[target_ply - 3]['move']
+        pp = ss[target_ply - 3]['piece']
         if pm != NO_MOVE and pp != -1:
             update_continuation_history(search_context, 2, pm, pp, move, piece_type, bonus)
     if target_ply >= 4:
-        pm = search_context.move_stack[target_ply - 4]
-        pp = search_context.piece_stack[target_ply - 4]
+        pm = ss[target_ply - 4]['move']
+        pp = ss[target_ply - 4]['piece']
         if pm != NO_MOVE and pp != -1:
             update_continuation_history(search_context, 3, pm, pp, move, piece_type, bonus)
     if target_ply >= 6:
-        pm = search_context.move_stack[target_ply - 6]
-        pp = search_context.piece_stack[target_ply - 6]
+        pm = ss[target_ply - 6]['move']
+        pp = ss[target_ply - 6]['piece']
         if pm != NO_MOVE and pp != -1:
             update_continuation_history(search_context, 4, pm, pp, move, piece_type, bonus)
 
@@ -191,13 +192,14 @@ def get_quiet_stat_score(
     search_context, ply, from_sq, to_sq, aggressor_type, pawn_key_idx,
     cont1_floor=-1000000000,
 ):
+    ss = search_context.search_stack
     score = search_context.history_table[aggressor_type, to_sq] * HISTORY_WEIGHT_MAIN
     score += search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq] * 2
     score += search_context.butterfly_history[from_sq, to_sq]
 
     if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
+        prev_move = ss[ply - 1]['move']
+        prev_piece = ss[ply - 1]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             cont1 = (
                 search_context.continuation_history[
@@ -209,26 +211,26 @@ def get_quiet_stat_score(
             score += cont1
 
     if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
+        prev_move = ss[ply - 2]['move']
+        prev_piece = ss[ply - 2]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[1, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * HISTORY_WEIGHT_CONT_2
 
     if ply > 2:
-        prev_move = search_context.move_stack[ply - 3]
-        prev_piece = search_context.piece_stack[ply - 3]
+        prev_move = ss[ply - 3]['move']
+        prev_piece = ss[ply - 3]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[2, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * HISTORY_WEIGHT_CONT_3
 
     if ply > 3:
-        prev_move = search_context.move_stack[ply - 4]
-        prev_piece = search_context.piece_stack[ply - 4]
+        prev_move = ss[ply - 4]['move']
+        prev_piece = ss[ply - 4]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[3, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * HISTORY_WEIGHT_CONT_4
 
     if ply > 5:
-        prev_move = search_context.move_stack[ply - 6]
-        prev_piece = search_context.piece_stack[ply - 6]
+        prev_move = ss[ply - 6]['move']
+        prev_piece = ss[ply - 6]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[4, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * HISTORY_WEIGHT_CONT_5
 
@@ -242,13 +244,14 @@ def get_quiet_ordering_score(
     Decoupled MovePicker quiet move scoring.
     Uses ORDERING_WEIGHT_* so move ordering can be tuned independently of history pruning.
     """
+    ss = search_context.search_stack
     score = search_context.history_table[aggressor_type, to_sq] * ORDERING_WEIGHT_MAIN
     score += search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq] * ORDERING_WEIGHT_PAWN
     score += search_context.butterfly_history[from_sq, to_sq] * ORDERING_WEIGHT_BUTTERFLY
 
     if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
+        prev_move = ss[ply - 1]['move']
+        prev_piece = ss[ply - 1]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += (
                 search_context.continuation_history[
@@ -257,26 +260,26 @@ def get_quiet_ordering_score(
             )
 
     if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
+        prev_move = ss[ply - 2]['move']
+        prev_piece = ss[ply - 2]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[1, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * ORDERING_WEIGHT_CONT_2
 
     if ply > 2:
-        prev_move = search_context.move_stack[ply - 3]
-        prev_piece = search_context.piece_stack[ply - 3]
+        prev_move = ss[ply - 3]['move']
+        prev_piece = ss[ply - 3]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[2, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * ORDERING_WEIGHT_CONT_3
 
     if ply > 3:
-        prev_move = search_context.move_stack[ply - 4]
-        prev_piece = search_context.piece_stack[ply - 4]
+        prev_move = ss[ply - 4]['move']
+        prev_piece = ss[ply - 4]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[3, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * ORDERING_WEIGHT_CONT_4
 
     if ply > 5:
-        prev_move = search_context.move_stack[ply - 6]
-        prev_piece = search_context.piece_stack[ply - 6]
+        prev_move = ss[ply - 6]['move']
+        prev_piece = ss[ply - 6]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[4, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * ORDERING_WEIGHT_CONT_5
 
@@ -288,15 +291,16 @@ def get_continuation_pruning_score(search_context, ply, see_piece, to_sq, pawn_k
     Computes unweighted continuation history (1-ply, 2-ply) + pawn history
     for Stockfish 17 Step 14 continuation history pruning.
     """
+    ss = search_context.search_stack
     cont_hist = np.int32(search_context.pawn_history[pawn_key_idx, see_piece, to_sq])
     if ply > 0:
-        prev_m1 = search_context.move_stack[ply - 1]
-        prev_p1 = search_context.piece_stack[ply - 1]
+        prev_m1 = ss[ply - 1]['move']
+        prev_p1 = ss[ply - 1]['piece']
         if prev_m1 != NO_MOVE and prev_p1 != -1:
             cont_hist += np.int32(search_context.continuation_history[0, prev_p1, get_to_square(prev_m1), see_piece, to_sq])
     if ply > 1:
-        prev_m2 = search_context.move_stack[ply - 2]
-        prev_p2 = search_context.piece_stack[ply - 2]
+        prev_m2 = ss[ply - 2]['move']
+        prev_p2 = ss[ply - 2]['piece']
         if prev_m2 != NO_MOVE and prev_p2 != -1:
             cont_hist += np.int32(search_context.continuation_history[1, prev_p2, get_to_square(prev_m2), see_piece, to_sq])
     return cont_hist
@@ -312,9 +316,9 @@ def score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, sta
         to_square = get_to_square(move)
         from_sq = get_from_square(move)
         special_flag = get_special_move_flag(move)
-        
-        victim_type = find_piece_type_on_square_side(piece_bbs, to_square, opp_side) if (opp_occ & BB_SQUARES[to_square]) != np.uint64(0) else np.int8(-1)
-        aggressor_type = find_piece_type_on_square_side(piece_bbs, from_sq, side_to_move)
+
+        victim_type = mb_get(game_state, to_square) if (opp_occ & BB_SQUARES[to_square]) != np.uint64(0) else np.int8(-1)
+        aggressor_type = mb_get(game_state, from_sq)
         
         if victim_type == -1 and special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
             victim_type = 0 # Pawn value for En Passant
@@ -342,11 +346,11 @@ def score_captures_with_tt_lazy(piece_bbs, occupancy_bbs, game_state, moves, sco
     opp_side = 1 - side_to_move
     opp_occ = occupancy_bbs[opp_side]
     pawn_key_idx = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
-    
+
     for i in range(move_count):
         move = moves[i]
         score = 0
-        
+
         if move == tt_move:
             score = SCORE_TT_MOVE
         else:
@@ -354,9 +358,9 @@ def score_captures_with_tt_lazy(piece_bbs, occupancy_bbs, game_state, moves, sco
             from_sq = get_from_square(move)
             special_flag = get_special_move_flag(move)
             is_promotion = special_flag == SPECIAL_MOVE_FLAG_PROMOTION
-            
-            victim_type = find_piece_type_on_square_side(piece_bbs, to_square, opp_side) if (opp_occ & BB_SQUARES[to_square]) != np.uint64(0) else np.int8(-1)
-            aggressor_type = find_piece_type_on_square_side(piece_bbs, from_sq, side_to_move)
+
+            victim_type = mb_get(game_state, to_square) if (opp_occ & BB_SQUARES[to_square]) != np.uint64(0) else np.int8(-1)
+            aggressor_type = mb_get(game_state, from_sq)
             
             if victim_type == -1 and special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
                 victim_type = 0 # Pawn value for En Passant
@@ -462,12 +466,13 @@ def score_quiets(
     )
 
     # Hoist loop-invariant continuation-history (prev_piece, prev_to) lookups outside the move loop.
+    ss = search_context.search_stack
     has_c1 = False
     p1 = np.int8(0)
     to1 = np.uint8(0)
     if ply > 0:
-        pm1 = search_context.move_stack[ply - 1]
-        pp1 = search_context.piece_stack[ply - 1]
+        pm1 = ss[ply - 1]['move']
+        pp1 = ss[ply - 1]['piece']
         if pm1 != NO_MOVE and pp1 != -1:
             has_c1 = True
             p1 = pp1
@@ -477,8 +482,8 @@ def score_quiets(
     p2 = np.int8(0)
     to2 = np.uint8(0)
     if ply > 1:
-        pm2 = search_context.move_stack[ply - 2]
-        pp2 = search_context.piece_stack[ply - 2]
+        pm2 = ss[ply - 2]['move']
+        pp2 = ss[ply - 2]['piece']
         if pm2 != NO_MOVE and pp2 != -1:
             has_c2 = True
             p2 = pp2
@@ -488,8 +493,8 @@ def score_quiets(
     p3 = np.int8(0)
     to3 = np.uint8(0)
     if ply > 2:
-        pm3 = search_context.move_stack[ply - 3]
-        pp3 = search_context.piece_stack[ply - 3]
+        pm3 = ss[ply - 3]['move']
+        pp3 = ss[ply - 3]['piece']
         if pm3 != NO_MOVE and pp3 != -1:
             has_c3 = True
             p3 = pp3
@@ -499,8 +504,8 @@ def score_quiets(
     p4 = np.int8(0)
     to4 = np.uint8(0)
     if ply > 3:
-        pm4 = search_context.move_stack[ply - 4]
-        pp4 = search_context.piece_stack[ply - 4]
+        pm4 = ss[ply - 4]['move']
+        pp4 = ss[ply - 4]['piece']
         if pm4 != NO_MOVE and pp4 != -1:
             has_c4 = True
             p4 = pp4
@@ -510,8 +515,8 @@ def score_quiets(
     p6 = np.int8(0)
     to6 = np.uint8(0)
     if ply > 5:
-        pm6 = search_context.move_stack[ply - 6]
-        pp6 = search_context.piece_stack[ply - 6]
+        pm6 = ss[ply - 6]['move']
+        pp6 = ss[ply - 6]['piece']
         if pm6 != NO_MOVE and pp6 != -1:
             has_c6 = True
             p6 = pp6
@@ -525,8 +530,8 @@ def score_quiets(
         move = moves[i]
         to_square = get_to_square(move)
         from_sq = get_from_square(move)
-        
-        aggressor_type = find_piece_type_on_square_side(piece_bbs, from_sq, side_to_move)
+
+        aggressor_type = mb_get(game_state, from_sq)
         
         score = (
             search_context.history_table[aggressor_type, to_square] * ORDERING_WEIGHT_MAIN
@@ -642,17 +647,18 @@ def get_lmr_stat_score(search_context, ply, from_sq, to_sq, aggressor_type):
     Computes a simplified statScore matching Stockfish range (max ~65,536) for 1024-scale LMR.
     SF: 2 * mainHistory + contHist[0] + contHist[1]
     """
+    ss = search_context.search_stack
     score = search_context.history_table[aggressor_type, to_sq] * 2
-    
+
     if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
+        prev_move = ss[ply - 1]['move']
+        prev_piece = ss[ply - 1]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[0, prev_piece, get_to_square(prev_move), aggressor_type, to_sq]
 
     if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
+        prev_move = ss[ply - 2]['move']
+        prev_piece = ss[ply - 2]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             score += search_context.continuation_history[1, prev_piece, get_to_square(prev_move), aggressor_type, to_sq]
 
@@ -707,16 +713,17 @@ def _is_repetition_jit(zobrist_key, halfmove_clock, ply, search_context):
     if halfmove_clock < 2:
         return False
 
+    ss = search_context.search_stack
     min_ply = max(0, ply - halfmove_clock)
     crossed_null = False
     root_hit = 0
     i = ply - 2
     while i >= min_ply:
-        if (search_context.move_stack[i + 1] == NO_MOVE
-                or search_context.move_stack[i] == NO_MOVE):
+        if (ss[i + 1]['move'] == NO_MOVE
+                or ss[i]['move'] == NO_MOVE):
             crossed_null = True
             break
-        if search_context.ply_path_stack[i] == zobrist_key:
+        if ss[i]['ply_hash'] == zobrist_key:
             if i > 0:
                 return True
             root_hit += 1
@@ -729,7 +736,7 @@ def _is_repetition_jit(zobrist_key, halfmove_clock, ply, search_context):
     if hist_to_check < 1:
         return False
 
-    if (ply & 1) != 0 and search_context.move_stack[0] == NO_MOVE:
+    if (ply & 1) != 0 and ss[0]['move'] == NO_MOVE:
         return False
 
     prior_hits = root_hit
@@ -776,9 +783,10 @@ def _has_upcoming_repetition_jit(
     if end < 3:
         return False
 
-    if search_context.move_stack[ply - 1] == NO_MOVE:
+    ss = search_context.search_stack
+    if ss[ply - 1]['move'] == NO_MOVE:
         return False
-    prev_key = search_context.ply_path_stack[ply - 1]
+    prev_key = ss[ply - 1]['ply_hash']
     other = zobrist_key ^ prev_key ^ SIDE_TO_MOVE_KEY
 
     all_occ = occupancy_bbs[0] | occupancy_bbs[1]
@@ -788,16 +796,16 @@ def _has_upcoming_repetition_jit(
     while i <= end:
         d1 = i - 1
         if d1 <= ply:
-            if search_context.move_stack[ply - d1] == NO_MOVE:
+            if ss[ply - d1]['move'] == NO_MOVE:
                 return False
-            k1 = search_context.ply_path_stack[ply - d1]
+            k1 = ss[ply - d1]['ply_hash']
         else:
             k1 = search_context.game_history[count - 1 - (d1 - ply)]
 
         if i <= ply:
-            if search_context.move_stack[ply - i] == NO_MOVE:
+            if ss[ply - i]['move'] == NO_MOVE:
                 return False
-            k2 = search_context.ply_path_stack[ply - i]
+            k2 = ss[ply - i]['ply_hash']
         else:
             k2 = search_context.game_history[count - 1 - (i - ply)]
 

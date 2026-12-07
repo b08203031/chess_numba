@@ -220,7 +220,7 @@ class TestSearchContextSafety(unittest.TestCase):
         start = src.index("def _search(")
         body = src[start:start + 6000]
         guard = body.index("if ply >= MAX_PLY - 1:")
-        self.assertLess(guard, body.index("search_context.cutoff_cnt[0] = 0"))
+        self.assertLess(guard, body.index("ss[0]['cutoff_cnt'] = 0"))
 
 
 def _ctx_args():

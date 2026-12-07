@@ -1419,7 +1419,7 @@ class TestWave4C4QuietThreatFailLowAndLph(unittest.TestCase):
 
         self.assertEqual(ctx.low_ply_history.shape, (LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS))
         self.assertEqual(ctx.low_ply_history.shape, (5, 4096))
-        self.assertEqual(ctx.captured_piece_stack.shape, (MAX_PLY,))
+        self.assertGreaterEqual(ctx.captured_piece_stack.shape[0], MAX_PLY)
         self.assertTrue(bool(np.all(ctx.captured_piece_stack == -1)))
 
         # Castling move has high flag bits (3 << 14), must map cleanly via & LOW_PLY_HISTORY_MASK (4095)

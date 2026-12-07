@@ -46,10 +46,15 @@ def _flip_position(piece_bbs, occupancy_bbs, game_state):
 
     pawn_key = np.uint64(0)
     psqt_score = 0
+    mb = new_gs[10:18].view(np.int8) if len(new_gs) >= 18 else None
+    if mb is not None:
+        mb.fill(-1)
     for p_idx in range(12):
         temp_bb = new_pb[p_idx]
         while temp_bb:
             sq = int(get_lsb_index(temp_bb))
+            if mb is not None:
+                mb[sq] = p_idx
             psqt_score = (psqt_score + int(PST_PACKED[p_idx, sq])) & 0xFFFFFFFFFFFFFFFF
             if p_idx in (0, 6):
                 pawn_key ^= PIECE_SQUARE_KEYS[p_idx, sq]

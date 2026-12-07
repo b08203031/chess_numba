@@ -73,7 +73,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         geometry = search.index('# Baseline qsearch legality geometry', scorer)
         selection = search.index('# Lazy Selection Sort: find the best remaining move', geometry)
         double_check = search.index('qs_checker_count > 1', selection)
-        make_move = search.index('unmake_info = make_move(', double_check)
+        make_move = search.index('make_move_undo(', double_check)
 
         self.assertLess(scorer, geometry)
         self.assertLess(geometry, selection)

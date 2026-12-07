@@ -36,6 +36,46 @@ unmake_info_signature = numba.types.Tuple([
     numba.uint64, numba.uint64, numba.uint64, numba.uint64
 ])
 
+undo_entry_dtype = np.dtype([
+    ('zobrist_key', np.uint64),     # 8B (offset 0)
+    ('pawn_key', np.uint64),        # 8B (offset 8)
+    ('minor_key', np.uint64),       # 8B (offset 16)
+    ('np_white_key', np.uint64),    # 8B (offset 24)
+    ('np_black_key', np.uint64),    # 8B (offset 32)
+    ('psqt_score', np.uint64),      # 8B (offset 40)
+    ('halfmove_clock', np.uint16),  # 2B (offset 48)
+    ('moving_piece', np.int8),      # 1B (offset 50)
+    ('captured_piece', np.int8),    # 1B (offset 51)
+    ('castling_rights', np.uint8),  # 1B (offset 52)
+    ('ep_square', np.uint8),        # 1B (offset 53)
+    ('pad', np.uint8, 10),          # 10B (offset 54..63) -> 64 bytes
+])
+numba_undo_entry_type = numba.from_dtype(undo_entry_dtype)
+undo_stack_signature = numba.types.Array(numba_undo_entry_type, 1, 'C')
+
+search_stack_entry_dtype = np.dtype([
+    ('ply_hash', np.uint64),                # 8B (offset 0)
+    ('static_eval', np.int32),              # 4B (offset 8)
+    ('reduction', np.int32),                # 4B (offset 12)
+    ('cutoff_cnt', np.int32),               # 4B (offset 16)
+    ('move_count', np.int32),               # 4B (offset 20)
+    ('mp_stage', np.int32),                 # 4B (offset 24)
+    ('mp_current_idx', np.int32),           # 4B (offset 28)
+    ('mp_captures_end', np.int32),          # 4B (offset 32)
+    ('mp_quiets_end', np.int32),            # 4B (offset 36)
+    ('mp_bad_captures_count', np.int32),    # 4B (offset 40)
+    ('mp_bad_captures_idx', np.int32),      # 4B (offset 44)
+    ('move', np.uint16),                    # 2B (offset 48)
+    ('piece', np.int8),                     # 1B (offset 50)
+    ('captured_piece', np.int8),            # 1B (offset 51)
+    ('tt_hit', np.bool_),                   # 1B (offset 52)
+    ('move_is_capture', np.bool_),          # 1B (offset 53)
+    ('tt_pv', np.bool_),                    # 1B (offset 54)
+    ('pad', np.uint8, 9),                   # 9B (offset 55..63) -> 64 bytes
+])
+numba_search_stack_entry_type = numba.from_dtype(search_stack_entry_dtype)
+search_stack_signature = numba.types.Array(numba_search_stack_entry_type, 1, 'C')
+
 # --- Search Context / 搜尋上下文 (StructRef) ---
 # Field order is part of the type; keep stable for disk cache.
 # Prefer C-contiguous array types so typeof(constructed ctx) matches the
@@ -80,24 +120,15 @@ search_context_spec = [
     ('stop_flag', numba.boolean[::1]),
     ('game_history', numba.uint64[::1]),
     ('game_history_count', numba.int32),
-    ('ply_path_stack', numba.uint64[::1]),
     ('tt_generation', numba.uint8),
     ('counter_moves', numba.uint16[:, ::1]),
-    ('move_stack', numba.uint16[::1]),
-    ('piece_stack', numba.int8[::1]),
-    ('static_eval_stack', numba.int32[::1]),
-
+    ('search_stack', search_stack_signature),
+    ('undo_stack', undo_stack_signature),
     ('move_scores', numba.int32[:, ::1]),
     ('moves_buffer', numba.uint16[:, ::1]),
     ('quiet_moves_tried', numba.uint16[:, ::1]),
     ('quiet_pieces_tried', numba.int8[:, ::1]),
     ('bad_captures', numba.uint16[:, ::1]),
-    ('mp_stage', numba.int32[::1]),
-    ('mp_current_idx', numba.int32[::1]),
-    ('mp_captures_end', numba.int32[::1]),
-    ('mp_quiets_end', numba.int32[::1]),
-    ('mp_bad_captures_count', numba.int32[::1]),
-    ('mp_bad_captures_idx', numba.int32[::1]),
     ('continuation_history', numba.int16[:, :, :, :, ::1]),
     ('low_ply_history', numba.int16[:, ::1]),
     ('pawn_history', numba.int16[:, :, ::1]),
@@ -113,13 +144,6 @@ search_context_spec = [
     ('capture_victim_tried', numba.int8[:, ::1]),
     ('capture_tosq_tried', numba.int8[:, ::1]),
     ('nmp_min_ply', numba.int32),
-    ('cutoff_cnt', numba.int32[::1]),
-    ('move_count_stack', numba.int32[::1]),
-    ('tt_hit_stack', numba.boolean[::1]),
-    ('move_is_capture_stack', numba.boolean[::1]),
-    ('captured_piece_stack', numba.int8[::1]),
-    ('reduction_stack', numba.int32[::1]),
-    ('tt_pv_stack', numba.boolean[::1]),
     ('last_iteration_pv', numba.uint16[::1]),
     ('last_iteration_pv_len', numba.int32),
     ('pawn_table', numba.types.Array(numba_pawn_table_entry_type, 1, 'C')),
@@ -161,37 +185,29 @@ search_context_type = SearchContextType(tuple(search_context_spec))
 def _construct_search_context_proxy(
     transposition_table, killer_moves, pv_table, history_table, nodes_searched,
     nodes_searched_array, end_time, stop_flag, game_history, game_history_count,
-    ply_path_stack, tt_generation, counter_moves, move_stack, piece_stack,
-    static_eval_stack, move_scores, moves_buffer, quiet_moves_tried,
-    quiet_pieces_tried, bad_captures, mp_stage,
-    mp_current_idx, mp_captures_end, mp_quiets_end, mp_bad_captures_count,
-    mp_bad_captures_idx, continuation_history, low_ply_history, pawn_history,
+    tt_generation, counter_moves, search_stack, undo_stack,
+    move_scores, moves_buffer, quiet_moves_tried, quiet_pieces_tried, bad_captures,
+    continuation_history, low_ply_history, pawn_history,
     pawn_correction_history, minor_correction_history,
     non_pawn_correction_history_white, non_pawn_correction_history_black,
     continuation_correction_history, butterfly_history, capture_history,
     capture_moves_tried, capture_aggressor_tried, capture_victim_tried,
-    capture_tosq_tried, nmp_min_ply, cutoff_cnt, move_count_stack, tt_hit_stack,
-    move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack,
-    last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
-    eval_weights,
+    capture_tosq_tried, nmp_min_ply, last_iteration_pv, last_iteration_pv_len,
+    pawn_table, material_table, eval_weights,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
     return SearchContextProxy(
         transposition_table, killer_moves, pv_table, history_table, nodes_searched,
         nodes_searched_array, end_time, stop_flag, game_history, game_history_count,
-        ply_path_stack, tt_generation, counter_moves, move_stack, piece_stack,
-        static_eval_stack, move_scores, moves_buffer, quiet_moves_tried,
-        quiet_pieces_tried, bad_captures, mp_stage,
-        mp_current_idx, mp_captures_end, mp_quiets_end, mp_bad_captures_count,
-        mp_bad_captures_idx, continuation_history, low_ply_history, pawn_history,
+        tt_generation, counter_moves, search_stack, undo_stack,
+        move_scores, moves_buffer, quiet_moves_tried, quiet_pieces_tried, bad_captures,
+        continuation_history, low_ply_history, pawn_history,
         pawn_correction_history, minor_correction_history,
         non_pawn_correction_history_white, non_pawn_correction_history_black,
         continuation_correction_history, butterfly_history, capture_history,
         capture_moves_tried, capture_aggressor_tried, capture_victim_tried,
-        capture_tosq_tried, nmp_min_ply, cutoff_cnt, move_count_stack, tt_hit_stack,
-        move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack,
-        last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
-        eval_weights,
+        capture_tosq_tried, nmp_min_ply, last_iteration_pv, last_iteration_pv_len,
+        pawn_table, material_table, eval_weights,
     )
 
 
@@ -270,11 +286,13 @@ def _sc_get_material_table(self):
 
 
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i8_1d(self, idx):
-    if idx == 0:
-        return self.piece_stack
-    else:
-        return self.captured_piece_stack
+def _sc_get_search_stack(self):
+    return self.search_stack
+
+
+@numba.njit(cache=True, nogil=True)
+def _sc_get_undo_stack(self):
+    return self.undo_stack
 
 
 @numba.njit(cache=True, nogil=True)
@@ -293,8 +311,6 @@ def _sc_get_i8_2d(self, idx):
 def _sc_get_u16_1d(self, idx):
     if idx == 0:
         return self.killer_moves
-    elif idx == 1:
-        return self.move_stack
     else:
         return self.last_iteration_pv
 
@@ -348,29 +364,8 @@ def _sc_get_i16_5d(self):
 
 
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i32_1d(self, idx):
-    if idx == 0:
-        return self.static_eval_stack
-    elif idx == 1:
-        return self.mp_stage
-    elif idx == 2:
-        return self.mp_current_idx
-    elif idx == 3:
-        return self.mp_captures_end
-    elif idx == 4:
-        return self.mp_quiets_end
-    elif idx == 5:
-        return self.mp_bad_captures_count
-    elif idx == 6:
-        return self.mp_bad_captures_idx
-    elif idx == 7:
-        return self.cutoff_cnt
-    elif idx == 8:
-        return self.move_count_stack
-    elif idx == 9:
-        return self.reduction_stack
-    else:
-        return self.eval_weights
+def _sc_get_i32_1d(self):
+    return self.eval_weights
 
 
 @numba.njit(cache=True, nogil=True)
@@ -392,22 +387,13 @@ def _sc_get_i32_3d(self):
 def _sc_get_u64_1d(self, idx):
     if idx == 0:
         return self.nodes_searched_array
-    elif idx == 1:
-        return self.game_history
     else:
-        return self.ply_path_stack
+        return self.game_history
 
 
 @numba.njit(cache=True, nogil=True)
-def _sc_get_bool_1d(self, idx):
-    if idx == 0:
-        return self.stop_flag
-    elif idx == 1:
-        return self.tt_hit_stack
-    elif idx == 2:
-        return self.move_is_capture_stack
-    else:
-        return self.tt_pv_stack
+def _sc_get_bool_1d(self):
+    return self.stop_flag
 
 
 def _coerce_u64(value):
@@ -439,7 +425,8 @@ _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_tt, ("transposition_table",)),
     (_sc_get_pawn_table, ("pawn_table",)),
     (_sc_get_material_table, ("material_table",)),
-    (_sc_get_i8_1d, ("piece_stack", "captured_piece_stack")),
+    (_sc_get_search_stack, ("search_stack",)),
+    (_sc_get_undo_stack, ("undo_stack",)),
     (
         _sc_get_i8_2d,
         (
@@ -447,7 +434,7 @@ _ARRAY_ACCESSOR_GROUPS = (
             "capture_victim_tried", "capture_tosq_tried",
         ),
     ),
-    (_sc_get_u16_1d, ("killer_moves", "move_stack", "last_iteration_pv")),
+    (_sc_get_u16_1d, ("killer_moves", "last_iteration_pv")),
     (
         _sc_get_u16_2d,
         (
@@ -466,25 +453,11 @@ _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_i16_3d, ("pawn_history",)),
     (_sc_get_i16_4d, ("continuation_correction_history",)),
     (_sc_get_i16_5d, ("continuation_history",)),
-    (
-        _sc_get_i32_1d,
-        (
-            "static_eval_stack", "mp_stage", "mp_current_idx", "mp_captures_end",
-            "mp_quiets_end", "mp_bad_captures_count", "mp_bad_captures_idx",
-            "cutoff_cnt", "move_count_stack", "reduction_stack",
-            "eval_weights",
-        ),
-    ),
+    (_sc_get_i32_1d, ("eval_weights",)),
     (_sc_get_i32_2d, ("history_table", "move_scores", "butterfly_history")),
     (_sc_get_i32_3d, ("capture_history",)),
-    (
-        _sc_get_u64_1d,
-        ("nodes_searched_array", "game_history", "ply_path_stack"),
-    ),
-    (
-        _sc_get_bool_1d,
-        ("stop_flag", "tt_hit_stack", "move_is_capture_stack", "tt_pv_stack"),
-    ),
+    (_sc_get_u64_1d, ("nodes_searched_array", "game_history")),
+    (_sc_get_bool_1d, ("stop_flag",)),
 )
 
 
@@ -539,7 +512,7 @@ def _install_python_field_accessors():
             f"SearchContext accessor mismatch: {(registered_scalars | registered_arrays) ^ all_fields}"
         )
 
-    # Backward-compatible Python array views into the AoS pawn_table.
+    # Backward-compatible Python array views into the AoS pawn_table & search_stack.
     for _pt_field in (
         "keys", "w_king_sq", "b_king_sq", "castling_rights",
         "mg", "eg", "w_shield_mg", "w_shield_eg", "b_shield_mg", "b_shield_eg",
@@ -549,6 +522,31 @@ def _install_python_field_accessors():
             SearchContextProxy,
             f"pawn_table_{_pt_field}",
             property(lambda self, _f=_pt_field: _sc_get_pawn_table(self)[_f]),
+        )
+
+    for _legacy_attr, _ss_field in (
+        ("ply_path_stack", "ply_hash"),
+        ("static_eval_stack", "static_eval"),
+        ("reduction_stack", "reduction"),
+        ("cutoff_cnt", "cutoff_cnt"),
+        ("move_count_stack", "move_count"),
+        ("mp_stage", "mp_stage"),
+        ("mp_current_idx", "mp_current_idx"),
+        ("mp_captures_end", "mp_captures_end"),
+        ("mp_quiets_end", "mp_quiets_end"),
+        ("mp_bad_captures_count", "mp_bad_captures_count"),
+        ("mp_bad_captures_idx", "mp_bad_captures_idx"),
+        ("move_stack", "move"),
+        ("piece_stack", "piece"),
+        ("captured_piece_stack", "captured_piece"),
+        ("tt_hit_stack", "tt_hit"),
+        ("move_is_capture_stack", "move_is_capture"),
+        ("tt_pv_stack", "tt_pv"),
+    ):
+        setattr(
+            SearchContextProxy,
+            _legacy_attr,
+            property(lambda self, _f=_ss_field: _sc_get_search_stack(self)[_f]),
         )
 
 
@@ -612,13 +610,13 @@ def SearchContext(
 
     game_history = np.zeros(1024, dtype=np.uint64)
     game_history_count = np.int32(0)
-    ply_path_stack = np.zeros(MAX_PLY, dtype=np.uint64)
     tt_generation = np.uint8(0)
 
     counter_moves = np.zeros((12, 64), dtype=np.uint16)
-    move_stack = np.zeros(MAX_PLY, dtype=np.uint16)
-    piece_stack = np.full(MAX_PLY, -1, dtype=np.int8)
-    static_eval_stack = np.zeros(MAX_PLY, dtype=np.int32)
+    search_stack = np.zeros(MAX_PLY + 4, dtype=search_stack_entry_dtype)
+    search_stack['piece'].fill(-1)
+    search_stack['captured_piece'].fill(-1)
+    undo_stack = np.zeros(MAX_PLY + 4, dtype=undo_entry_dtype)
 
     move_scores = np.zeros((MAX_PLY, 256), dtype=np.int32)
     moves_buffer = np.zeros((MAX_PLY, 256), dtype=np.uint16)
@@ -629,21 +627,6 @@ def SearchContext(
     capture_victim_tried = np.zeros((MAX_PLY, 64), dtype=np.int8)
     capture_tosq_tried = np.zeros((MAX_PLY, 64), dtype=np.int8)
     bad_captures = np.zeros((MAX_PLY, 256), dtype=np.uint16)
-
-    mp_stage = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_current_idx = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_captures_end = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_quiets_end = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_bad_captures_count = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_bad_captures_idx = np.zeros(MAX_PLY, dtype=np.int32)
-
-    cutoff_cnt = np.zeros(MAX_PLY, dtype=np.int32)
-    move_count_stack = np.zeros(MAX_PLY, dtype=np.int32)
-    tt_hit_stack = np.zeros(MAX_PLY, dtype=np.bool_)
-    move_is_capture_stack = np.zeros(MAX_PLY, dtype=np.bool_)
-    captured_piece_stack = np.full(MAX_PLY, -1, dtype=np.int8)
-    reduction_stack = np.zeros(MAX_PLY, dtype=np.int32)
-    tt_pv_stack = np.zeros(MAX_PLY, dtype=np.bool_)
     last_iteration_pv = np.zeros(MAX_PLY, dtype=np.uint16)
     last_iteration_pv_len = np.int32(0)
 
@@ -685,23 +668,15 @@ def SearchContext(
         stop_flag,
         game_history,
         game_history_count,
-        ply_path_stack,
         tt_generation,
         counter_moves,
-        move_stack,
-        piece_stack,
-        static_eval_stack,
+        search_stack,
+        undo_stack,
         move_scores,
         moves_buffer,
         quiet_moves_tried,
         quiet_pieces_tried,
         bad_captures,
-        mp_stage,
-        mp_current_idx,
-        mp_captures_end,
-        mp_quiets_end,
-        mp_bad_captures_count,
-        mp_bad_captures_idx,
         continuation_history,
         low_ply_history,
         pawn_history,
@@ -717,13 +692,6 @@ def SearchContext(
         capture_victim_tried,
         capture_tosq_tried,
         np.int32(0),
-        cutoff_cnt,
-        move_count_stack,
-        tt_hit_stack,
-        move_is_capture_stack,
-        captured_piece_stack,
-        reduction_stack,
-        tt_pv_stack,
         last_iteration_pv,
         last_iteration_pv_len,
         pawn_table,
@@ -816,11 +784,10 @@ def reset_search_context(ctx, reset_shared=True):
         ctx.non_pawn_correction_history_black.fill(0)
     ctx.counter_moves.fill(0)
     ctx.low_ply_history.fill(0)
-    ctx.move_stack.fill(0)
-    ctx.piece_stack.fill(-1)
-    ctx.static_eval_stack.fill(0)
-    ctx.reduction_stack.fill(0)
-    ctx.tt_pv_stack.fill(False)
+    ss = ctx.search_stack
+    ss.view(np.uint8).fill(0)
+    ss['piece'].fill(-1)
+    ss['captured_piece'].fill(-1)
     ctx.last_iteration_pv.fill(0)
     ctx.last_iteration_pv_len = np.int32(0)
     ctx.nodes_searched = np.uint64(0)
@@ -830,11 +797,6 @@ def reset_search_context(ctx, reset_shared=True):
     ctx.game_history_count = np.int32(0)
     ctx.tt_generation = np.uint8(0)
     ctx.nmp_min_ply = np.int32(0)
-    ctx.cutoff_cnt.fill(0)
-    ctx.move_count_stack.fill(0)
-    ctx.tt_hit_stack.fill(False)
-    ctx.move_is_capture_stack.fill(False)
-    ctx.captured_piece_stack.fill(-1)
     ctx.pawn_table_keys.fill(np.uint64(0xFFFFFFFFFFFFFFFF))
     ctx.pawn_table_w_king_sq.fill(-1)
     ctx.pawn_table_b_king_sq.fill(-1)

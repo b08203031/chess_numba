@@ -18,9 +18,9 @@ from chess_engine.classical.move_generator import (
     PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS, get_bishop_attacks, get_rook_attacks
 )
 from chess_engine.classical.bitboard_utils import (
-    get_lsb_index, count_bits, LINE_BB, SQUARES_BETWEEN, ROOK_RAYS, BISHOP_RAYS,
+    get_lsb_index, count_bits, LINE_BB, SQUARES_BETWEEN, ROOK_RAYS, BISHOP_RAYS, mb_get,
 )
-from chess_engine.classical.board_operations import make_move, unmake_move, make_null_move
+from chess_engine.classical.board_operations import make_move_undo, unmake_move_undo, make_null_move
 from chess_engine.classical.move import (
     get_to_square, get_from_square, get_special_move_flag, get_promotion_piece,
     SPECIAL_MOVE_FLAG_PROMOTION, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_CASTLING,
@@ -219,23 +219,24 @@ def apply_correction_history_score(game_state, search_context, raw_static_eval, 
 
     # Continuation Correction Heuristic (cntcv)
     # Fallback to 0 if previous move is invalid (matching old baseline)
+    ss = search_context.search_stack
     cntcv = CORRECTION_HISTORY_CNTCV_FALLBACK
     if ply > 0:
-        m_prev = search_context.move_stack[ply - 1]
-        pc_prev = search_context.piece_stack[ply - 1]
+        m_prev = ss[ply - 1]['move']
+        pc_prev = ss[ply - 1]['piece']
         if m_prev != NO_MOVE and pc_prev != -1:
             to_prev = get_to_square(m_prev)
             val_2 = 0
             if ply >= 2:
-                m_2 = search_context.move_stack[ply - 2]
-                pc_2 = search_context.piece_stack[ply - 2]
+                m_2 = ss[ply - 2]['move']
+                pc_2 = ss[ply - 2]['piece']
                 if m_2 != NO_MOVE and pc_2 != -1:
                     val_2 = search_context.continuation_correction_history[pc_2, get_to_square(m_2), pc_prev, to_prev]
 
             val_4 = 0
             if ply >= 4:
-                m_4 = search_context.move_stack[ply - 4]
-                pc_4 = search_context.piece_stack[ply - 4]
+                m_4 = ss[ply - 4]['move']
+                pc_4 = ss[ply - 4]['piece']
                 if m_4 != NO_MOVE and pc_4 != -1:
                     val_4 = search_context.continuation_correction_history[pc_4, get_to_square(m_4), pc_prev, to_prev]
 
@@ -266,15 +267,16 @@ def compute_full_corrected_static_eval(piece_bbs, occupancy_bbs, game_state, sea
     if pinned_white == PINNED_UNCOMPUTED_SENTINEL:
         pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
         pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
+    ss = search_context.search_stack
     corrected_eval = apply_correction_history_score(game_state, search_context, raw_eval, ply)
-    search_context.static_eval_stack[ply] = corrected_eval
+    ss[ply]['static_eval'] = corrected_eval
 
     improving = False
     if ply >= 2:
-        ref_eval = search_context.static_eval_stack[ply - 2]
+        ref_eval = ss[ply - 2]['static_eval']
         # V3 3.5: Fallback to ply-4 when ply-2 was null move (static_eval = -INFINITY)
         if ref_eval == -INFINITY and ply >= 4:
-            ref_eval = search_context.static_eval_stack[ply - 4]
+            ref_eval = ss[ply - 4]['static_eval']
         if ref_eval != -INFINITY and corrected_eval > ref_eval:
             improving = True
 
@@ -413,6 +415,8 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
     check_sq_rook_qs = np.uint64(0)
     check_sq_queen_qs = np.uint64(0)
     blockers_for_their_king_qs = np.uint64(0)
+    ss_qs = search_context.search_stack
+    undo_stack_qs = search_context.undo_stack
 
     # Publish progress and observe timer/node-limit stops at a bounded cadence.
     if (search_context.nodes_searched & STOP_CHECK_MASK) == 0:
@@ -431,7 +435,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
     # repeated check-evasion cycles) before TT probe so path-dependent draws never
     # return stale TT scores or hit q_ply cap with static eval.
     zobrist_key = game_state[4]
-    search_context.ply_path_stack[ply] = zobrist_key
+    ss_qs[ply]['ply_hash'] = zobrist_key
     halfmove_clock_qs = int(game_state[3])
     if ply > 0 and halfmove_clock_qs >= 2 and _is_repetition_jit(
         zobrist_key, np.int32(halfmove_clock_qs), np.int32(ply), search_context
@@ -633,7 +637,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
 
     prev_sq = -1
     if ply > 0:
-        prev_move_qs = search_context.move_stack[ply - 1]
+        prev_move_qs = ss_qs[ply - 1]['move']
         if prev_move_qs != NO_MOVE:
             prev_sq = int(get_to_square(prev_move_qs))
 
@@ -675,13 +679,13 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                         and not (LINE_BB[qs_from_sq, qs_to_sq] & our_king_bb_qs)):
                     continue
             else:
-                ep_leg_unmake = make_move(piece_bbs, occupancy_bbs, game_state, move)
+                make_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack_qs, ply)
                 ep_leg_king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
                 ep_leg_king_sq = get_lsb_index(ep_leg_king_bb) if ep_leg_king_bb else 0
                 ep_illegal = is_square_attacked(
                     piece_bbs, occupancy_bbs, int(ep_leg_king_sq), int(game_state[0]),
                 )
-                unmake_move(piece_bbs, occupancy_bbs, game_state, move, ep_leg_unmake)
+                unmake_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack_qs, ply)
                 if ep_illegal:
                     continue
         else:
@@ -714,7 +718,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             qs_vic_val = MG_MATERIAL_VALUES[PAWN]
             is_capture = True
         else:
-            qs_vic_type = find_piece_type_on_square_side(piece_bbs, qs_to_sq, qs_opp)
+            qs_vic_type = mb_get(game_state, qs_to_sq)
             if qs_vic_type != -1:
                 qs_vic_val = MG_MATERIAL_VALUES[qs_vic_type % 6]
                 is_capture = True
@@ -741,7 +745,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                         see_alpha_thr = np.int32(alpha - futility_base)
                         if see_alpha_thr > QS_SEE_THRESHOLD:
                             if qs_att_type < 0:
-                                qs_att_type = find_piece_type_on_square_side(piece_bbs, qs_from_sq, qs_side)
+                                qs_att_type = mb_get(game_state, qs_from_sq)
                             if not pinned_computed:
                                 pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
                                 pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
@@ -762,8 +766,8 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                 if (move_flag == SPECIAL_MOVE_FLAG_EN_PASSANT
                         or move_flag == SPECIAL_MOVE_FLAG_PROMOTION):
                     original_side_qs = game_state[0]
-                    check_unmake_info = make_move(
-                        piece_bbs, occupancy_bbs, game_state, move,
+                    make_move_undo(
+                        piece_bbs, occupancy_bbs, game_state, move, undo_stack_qs, ply,
                     )
                     their_king_bb_after_qs = (
                         piece_bbs[5] if game_state[0] == WHITE else piece_bbs[11]
@@ -776,9 +780,9 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                         piece_bbs, occupancy_bbs,
                         their_king_sq_after_qs, original_side_qs,
                     )
-                    unmake_move(
+                    unmake_move_undo(
                         piece_bbs, occupancy_bbs, game_state,
-                        move, check_unmake_info,
+                        move, undo_stack_qs, ply,
                     )
                 else:
                     if not qs_check_info_computed:
@@ -801,7 +805,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                         qs_check_info_computed = True
 
                     if qs_att_type < 0:
-                        qs_att_type = find_piece_type_on_square_side(piece_bbs, qs_from_sq, qs_side)
+                        qs_att_type = mb_get(game_state, qs_from_sq)
                     gives_check = _qsearch_ordinary_move_gives_check(
                         piece_bbs, move, side_to_move_qs, their_king_bb_qs,
                         check_sq_pawn_qs, check_sq_knight_qs, check_sq_bishop_qs,
@@ -820,7 +824,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
 
             if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
                 if qs_att_type < 0:
-                    qs_att_type = find_piece_type_on_square_side(piece_bbs, qs_from_sq, qs_side)
+                    qs_att_type = mb_get(game_state, qs_from_sq)
                 if not pinned_computed:
                     pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
                     pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
@@ -833,26 +837,25 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                 ):
                     continue
 
-        unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, move)
+        qs_moved_raw, _ = make_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack_qs, ply)
 
-        # Bug #12: maintain move_stack/piece_stack across QS recursion so child
-        # _is_repetition_jit (null-move boundary) and quiet-evasion continuation
-        # history scoring read accurate parent move context, then restore cleanly.
-        saved_qs_stack_move = search_context.move_stack[ply]
-        saved_qs_stack_piece = search_context.piece_stack[ply]
-        qs_moved_piece_type = unmake_info[0]
+        # Bug #12: maintain move/piece across QS recursion so child
+        # _is_repetition_jit and continuation history read accurate parent context.
+        saved_qs_stack_move = ss_qs[ply]['move']
+        saved_qs_stack_piece = ss_qs[ply]['piece']
+        qs_moved_piece_type = qs_moved_raw
         if qs_moved_piece_type != -1 and qs_side == BLACK:
             qs_moved_piece_type += 6
-        search_context.move_stack[ply] = move
-        search_context.piece_stack[ply] = qs_moved_piece_type
+        ss_qs[ply]['move'] = move
+        ss_qs[ply]['piece'] = qs_moved_piece_type
 
         score, child_q_nodes = quiescence_search(
             piece_bbs, occupancy_bbs, game_state,
             _i32(-beta), _i32(-alpha), _i32(ply + 1), search_context, _i32(q_ply + 1), is_pv,
         )
-        search_context.move_stack[ply] = saved_qs_stack_move
-        search_context.piece_stack[ply] = saved_qs_stack_piece
-        unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
+        ss_qs[ply]['move'] = saved_qs_stack_move
+        ss_qs[ply]['piece'] = saved_qs_stack_piece
+        unmake_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack_qs, ply)
 
         # Preserve completed child telemetry even when the timer fired inside
         # that child.  Search result handling still stops immediately below.
@@ -913,42 +916,43 @@ def get_next_move(
     moves = search_context.moves_buffer[ply]
     scores = search_context.move_scores[ply]
     bad_captures = search_context.bad_captures[ply]
+    ss = search_context.search_stack
 
-    while search_context.mp_stage[ply] < STAGE_DONE:
+    while ss[ply]['mp_stage'] < STAGE_DONE:
         move = NO_MOVE
-        mp_stage = search_context.mp_stage[ply]
+        mp_stage = ss[ply]['mp_stage']
         
         if mp_stage == STAGE_TT_MOVE:
             if tt_move != NO_MOVE and tt_move != excluded_move:
                 if is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, tt_move):
                     move = tt_move
-            search_context.mp_stage[ply] = STAGE_GEN_CAPTURES
+            ss[ply]['mp_stage'] = STAGE_GEN_CAPTURES
             if move != NO_MOVE:
                 return move
             
         elif mp_stage == STAGE_GEN_CAPTURES:
             if is_in_check:
-                search_context.mp_captures_end[ply] = generate_evasion_captures_buffer(
+                ss[ply]['mp_captures_end'] = generate_evasion_captures_buffer(
                     piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer,
                     ply, int(in_check_checker_count), in_check_evasion_targets,
                 )
             else:
-                search_context.mp_captures_end[ply] = generate_pseudo_legal_captures_buffer(
+                ss[ply]['mp_captures_end'] = generate_pseudo_legal_captures_buffer(
                     piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply
                 )
-            score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, 0, search_context.mp_captures_end[ply], search_context, pinned_white, pinned_black, ply)
-            partial_insertion_sort_moves(moves, scores, 0, search_context.mp_captures_end[ply], -1000000)
-            search_context.mp_current_idx[ply] = 0
-            search_context.mp_stage[ply] = STAGE_GOOD_CAPTURES
+            score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, 0, ss[ply]['mp_captures_end'], search_context, pinned_white, pinned_black, ply)
+            partial_insertion_sort_moves(moves, scores, 0, ss[ply]['mp_captures_end'], -1000000)
+            ss[ply]['mp_current_idx'] = 0
+            ss[ply]['mp_stage'] = STAGE_GOOD_CAPTURES
             continue
             
         elif mp_stage == STAGE_GOOD_CAPTURES:
-            captures_end = search_context.mp_captures_end[ply]
-            current_idx = search_context.mp_current_idx[ply]
+            captures_end = ss[ply]['mp_captures_end']
+            current_idx = ss[ply]['mp_current_idx']
             if current_idx < captures_end:
                 candidate_move = moves[current_idx]
                 candidate_score = scores[current_idx]
-                search_context.mp_current_idx[ply] += 1
+                ss[ply]['mp_current_idx'] += 1
                 
                 if candidate_move == tt_move or candidate_move == excluded_move:
                     continue
@@ -958,11 +962,11 @@ def get_next_move(
                 c_to = get_to_square(candidate_move)
                 sp_flag = get_special_move_flag(candidate_move)
                 side_to_move = game_state[0]
-                att_type = find_piece_type_on_square_side(piece_bbs, c_from, side_to_move)
+                att_type = mb_get(game_state, c_from)
                 if sp_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
                     vic_type = np.int8(-2)
                 else:
-                    vic_type = find_piece_type_on_square_side(piece_bbs, c_to, 1 - side_to_move)
+                    vic_type = mb_get(game_state, c_to)
 
                 see_thr = np.int32(-trunc_div(np.int32(candidate_score), CAPTURE_GOOD_SEE_DIV))
 
@@ -983,27 +987,27 @@ def get_next_move(
                     move = candidate_move
                     return move
                 else:
-                    bad_captures[search_context.mp_bad_captures_count[ply]] = candidate_move
-                    search_context.mp_bad_captures_count[ply] += 1
+                    bad_captures[ss[ply]['mp_bad_captures_count']] = candidate_move
+                    ss[ply]['mp_bad_captures_count'] += 1
                     continue
             else:
-                search_context.mp_stage[ply] = STAGE_GEN_QUIETS
+                ss[ply]['mp_stage'] = STAGE_GEN_QUIETS
                 continue
                 
         elif mp_stage == STAGE_GEN_QUIETS:
-            captures_end = search_context.mp_captures_end[ply]
+            captures_end = ss[ply]['mp_captures_end']
             if is_in_check:
-                search_context.mp_quiets_end[ply] = generate_evasion_quiets_buffer(
+                ss[ply]['mp_quiets_end'] = generate_evasion_quiets_buffer(
                     piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer,
                     ply, captures_end, int(in_check_checker_count), in_check_evasion_targets,
                 )
             else:
-                search_context.mp_quiets_end[ply] = generate_pseudo_legal_quiets_buffer(
+                ss[ply]['mp_quiets_end'] = generate_pseudo_legal_quiets_buffer(
                     piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply, captures_end
                 )
             score_quiets(
                 piece_bbs, occupancy_bbs, game_state, moves, scores,
-                captures_end, search_context.mp_quiets_end[ply], search_context,
+                captures_end, ss[ply]['mp_quiets_end'], search_context,
                 ply, killer_1, killer_2, counter_move, pawn_key_idx,
                 pinned_white, pinned_black,
                 check_sq_knight, check_sq_bishop, check_sq_rook,
@@ -1011,53 +1015,53 @@ def get_next_move(
             )
             
             # Sort good quiets (score >= GOOD_QUIET_THRESHOLD) to the front. Bad quiets (score < GOOD_QUIET_THRESHOLD) remain at the back.
-            partial_insertion_sort_moves(moves, scores, captures_end, search_context.mp_quiets_end[ply], GOOD_QUIET_THRESHOLD)
+            partial_insertion_sort_moves(moves, scores, captures_end, ss[ply]['mp_quiets_end'], GOOD_QUIET_THRESHOLD)
             
-            search_context.mp_current_idx[ply] = captures_end
-            search_context.mp_stage[ply] = STAGE_GOOD_QUIETS
+            ss[ply]['mp_current_idx'] = captures_end
+            ss[ply]['mp_stage'] = STAGE_GOOD_QUIETS
             continue
             
         elif mp_stage == STAGE_GOOD_QUIETS:
-            quiets_end = search_context.mp_quiets_end[ply]
-            current_idx = search_context.mp_current_idx[ply]
+            quiets_end = ss[ply]['mp_quiets_end']
+            current_idx = ss[ply]['mp_current_idx']
             
             # Since Good Quiets are strictly sorted and have score >= GOOD_QUIET_THRESHOLD at the front, we just yield them.
             if current_idx < quiets_end and scores[current_idx] >= GOOD_QUIET_THRESHOLD:
                 candidate_move = moves[current_idx]
-                search_context.mp_current_idx[ply] += 1
+                ss[ply]['mp_current_idx'] += 1
                 
                 if candidate_move == tt_move or candidate_move == excluded_move:
                     continue
                 move = candidate_move
                 return move
             else:
-                search_context.mp_stage[ply] = STAGE_BAD_CAPTURES
+                ss[ply]['mp_stage'] = STAGE_BAD_CAPTURES
                 continue
                 
         elif mp_stage == STAGE_BAD_CAPTURES:
-            if search_context.mp_bad_captures_idx[ply] < search_context.mp_bad_captures_count[ply]:
-                move = bad_captures[search_context.mp_bad_captures_idx[ply]]
-                search_context.mp_bad_captures_idx[ply] += 1
+            if ss[ply]['mp_bad_captures_idx'] < ss[ply]['mp_bad_captures_count']:
+                move = bad_captures[ss[ply]['mp_bad_captures_idx']]
+                ss[ply]['mp_bad_captures_idx'] += 1
                 return move
             else:
-                search_context.mp_stage[ply] = STAGE_BAD_QUIETS
+                ss[ply]['mp_stage'] = STAGE_BAD_QUIETS
                 continue
                 
         elif mp_stage == STAGE_BAD_QUIETS:
-            quiets_end = search_context.mp_quiets_end[ply]
-            current_idx = search_context.mp_current_idx[ply]
+            quiets_end = ss[ply]['mp_quiets_end']
+            current_idx = ss[ply]['mp_current_idx']
             
             # These are the quiets with score < GOOD_QUIET_THRESHOLD that were left at the end of the array.
             if current_idx < quiets_end:
                 candidate_move = moves[current_idx]
-                search_context.mp_current_idx[ply] += 1
+                ss[ply]['mp_current_idx'] += 1
                 
                 if candidate_move == tt_move or candidate_move == excluded_move:
                     continue
                 move = candidate_move
                 return move
             else:
-                search_context.mp_stage[ply] = STAGE_DONE
+                ss[ply]['mp_stage'] = STAGE_DONE
                 continue
 
 
@@ -1072,6 +1076,8 @@ search_return_type = numba.types.Tuple([
 # recursive/root calls pass _i32/_u16/_b_true/_b_false to prevent Literal leaks.
 @numba.njit(search_return_type(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.int32, numba.int32, numba.int32, search_context_type, numba.int32, numba.uint16, numba.boolean, numba.boolean), cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_context, ply, excluded_move, is_pv, cut_node):
+    ss = search_context.search_stack
+    undo_stack = search_context.undo_stack
     # Wave C-1 (SF19 search.cpp:730): dive into QSearch immediately at depth <= 0
     # to avoid redundant MDP / repetition / TT probe / in-check checks and double node counting.
     if depth <= 0 and ply > 0:
@@ -1100,11 +1106,11 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         return (np.int32(eval_score), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
     if ply == 0:
-        search_context.cutoff_cnt[0] = 0
-        search_context.cutoff_cnt[1] = 0
+        ss[0]['cutoff_cnt'] = 0
+        ss[1]['cutoff_cnt'] = 0
 
     if ply + 2 < MAX_PLY:
-        search_context.cutoff_cnt[ply + 2] = 0
+        ss[ply + 2]['cutoff_cnt'] = 0
 
     # Publish progress and observe timer/node-limit stops at a bounded cadence.
     if ply == 0 and search_context.stop_flag[0]:
@@ -1141,7 +1147,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
     # --- Repetition Detection (Stockfish Position::is_repetition alignment) ---
     zobrist_key = game_state[4]
-    search_context.ply_path_stack[ply] = zobrist_key
+    ss[ply]['ply_hash'] = zobrist_key
     halfmove_clock = int(game_state[3])
 
     # Crucial fix: Do not prune at the root (ply 0).
@@ -1194,14 +1200,14 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     tt_move = tt_move_raw if tt_hit else NO_MOVE
     if ply == 0 and tt_move == NO_MOVE and search_context.last_iteration_pv_len > 0:
         tt_move = search_context.last_iteration_pv[0]
-    search_context.tt_hit_stack[ply] = tt_hit
+    ss[ply]['tt_hit'] = tt_hit
 
     # Initialize tt_pv flag (TT-PV Memory Heuristic)
     if is_exclusion_search:
-        tt_pv = search_context.tt_pv_stack[ply]
+        tt_pv = ss[ply]['tt_pv']
     else:
         tt_pv = is_pv or (tt_hit and tt_is_pv)
-    search_context.tt_pv_stack[ply] = tt_pv
+    ss[ply]['tt_pv'] = tt_pv
 
     # 1. ALWAYS retrieve the best move if available (Critical for Move Ordering)
     tt_capture = False
@@ -1245,7 +1251,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         run_cutoff = True
                         if depth >= TT_DEEP_VERIFY_DEPTH and tt_move != NO_MOVE and abs(tt_score) < MATE_IN_MAX_PLY:
                             if is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, tt_move):
-                                unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, tt_move)
+                                make_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack, ply)
                                 king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
                                 king_sq = get_lsb_index(king_bb) if king_bb else 0
                                 if not is_square_attacked(piece_bbs, occupancy_bbs, int(king_sq), int(game_state[0])):
@@ -1255,7 +1261,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                     child_tt_flag, _child_tt_depth, child_tt_score_raw, _child_tt_se, _child_tt_pv, _child_tt_move = probe_tt_snapshot(
                                         search_context.transposition_table, child_tt_key
                                     )
-                                    unmake_move(piece_bbs, occupancy_bbs, game_state, tt_move, unmake_info)
+                                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack, ply)
 
                                     if child_tt_flag != TT_FLAG_NONE:
                                         child_score = _value_from_tt(child_tt_score_raw, ply + 1, child_halfmove_clock)
@@ -1263,7 +1269,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                         if tt_score_ge_beta != (-child_score >= beta):
                                             run_cutoff = False
                                 else:
-                                    unmake_move(piece_bbs, occupancy_bbs, game_state, tt_move, unmake_info)
+                                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack, ply)
 
                         if run_cutoff:
                             tt_hits += np.uint64(1)
@@ -1280,18 +1286,20 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                 tt_is_promotion = tt_flag_special == SPECIAL_MOVE_FLAG_PROMOTION
 
                                 if not tt_is_capture and not tt_is_promotion:
-                                    tt_aggressor = find_piece_type_on_square_side(piece_bbs, tt_from, our_side)
+                                    pc_tt_s = int(mb_get(game_state, tt_from))
+                                    tt_off_s = 0 if our_side == WHITE else 6
+                                    tt_aggressor = pc_tt_s if tt_off_s <= pc_tt_s < tt_off_s + 6 else -1
                                     if tt_aggressor != -1 and ((occupancy_bbs[our_side] & BB_SQUARES[tt_to]) == 0):
                                         tt_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
                                         update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply)
 
                                 # Wave 3-6 (S-7a): SF19 search.cpp:886-888 extra continuation penalty for early prior quiet move
                                 if ply > 0:
-                                    tt_prev_m = search_context.move_stack[ply - 1]
-                                    tt_prev_pc = search_context.piece_stack[ply - 1]
+                                    tt_prev_m = ss[ply - 1]['move']
+                                    tt_prev_pc = ss[ply - 1]['piece']
                                     if (tt_prev_m != NO_MOVE and tt_prev_pc != -1
-                                            and search_context.move_count_stack[ply - 1] < TT_CUT_PRIOR_QUIET_MAX_MC
-                                            and not search_context.move_is_capture_stack[ply - 1]
+                                            and ss[ply - 1]['move_count'] < TT_CUT_PRIOR_QUIET_MAX_MC
+                                            and not ss[ply - 1]['move_is_capture']
                                             and get_special_move_flag(tt_prev_m) != SPECIAL_MOVE_FLAG_PROMOTION):
                                         update_continuation_histories_all(
                                             search_context, ply - 1, tt_prev_m, tt_prev_pc, -TT_CUT_PRIOR_QUIET_MALUS
@@ -1363,26 +1371,26 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 elif tt_flag == TT_FLAG_EXACT and trusted_exact_depth:
                     tt_refined_eval = tt_score_adj
         
-        search_context.static_eval_stack[ply] = static_score
+        ss[ply]['static_eval'] = static_score
 
         # V3 3.5: Improved improving calculation — fallback to ply-4 when ply-2 was null move
         if ply >= 2:
-            ref_eval = search_context.static_eval_stack[ply - 2]
+            ref_eval = ss[ply - 2]['static_eval']
             if ref_eval == -INFINITY and ply >= 4:
-                ref_eval = search_context.static_eval_stack[ply - 4]
+                ref_eval = ss[ply - 4]['static_eval']
             if ref_eval != -INFINITY and static_score > ref_eval:
                 improving = True
     else:
-        search_context.static_eval_stack[ply] = -INFINITY
+        ss[ply]['static_eval'] = -INFINITY
 
     # --- opponentWorsening & Hindsight Depth Adjustment ---
     opponent_worsening = False
     if not is_currently_in_check and ply > 0:
-        parent_eval = search_context.static_eval_stack[ply - 1]
+        parent_eval = ss[ply - 1]['static_eval']
         if static_score != -INFINITY and parent_eval != -INFINITY:
             opponent_worsening = static_score > -parent_eval
             
-            prior_reduction = search_context.reduction_stack[ply]
+            prior_reduction = ss[ply]['reduction']
             if prior_reduction >= HINDSIGHT_REDUCE_MIN_PRIOR and not opponent_worsening:
                 depth += 1
             if prior_reduction >= HINDSIGHT_INCREASE_MIN_PRIOR and depth >= 2:
@@ -1456,7 +1464,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # =========================================================================
     if (cut_node and not is_exclusion_search
             and depth >= NMP_MIN_DEPTH and not is_currently_in_check
-            and not (ply > 0 and search_context.move_stack[ply - 1] == NO_MOVE)
+            and not (ply > 0 and ss[ply - 1]['move'] == NO_MOVE)
             and side_non_pawn_count >= NMP_MIN_SIDE_NON_PAWNS
             and ply >= search_context.nmp_min_ply
             and beta >= NMP_BETA_FLOOR):
@@ -1473,9 +1481,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 nmp_saved_hmc  = game_state[3]
                 nmp_saved_key  = game_state[4]
 
-                search_context.move_stack[ply] = NO_MOVE
-                search_context.piece_stack[ply] = -1
-                search_context.captured_piece_stack[ply] = -1
+                ss[ply]['move'] = NO_MOVE
+                ss[ply]['piece'] = -1
+                ss[ply]['captured_piece'] = -1
 
                 make_null_move(game_state)
 
@@ -1484,7 +1492,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
                 nmp_reduction = (NMP_R_BASE + depth // NMP_R_DIV + eval_margin)
                 search_depth = max(0, depth - nmp_reduction)
-                search_context.reduction_stack[ply + 1] = 0
+                ss[ply + 1]['reduction'] = 0
 
                 res_nm = _search(
                     piece_bbs, occupancy_bbs, game_state, _i32(search_depth),
@@ -1507,17 +1515,17 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     # 4. SF19: Verification search at high depths
                     if search_context.nmp_min_ply == 0 and depth >= NMP_VERIFICATION_DEPTH:
                         # Save ply state to avoid polluting search context on verify fail
-                        saved_v_reduction = search_context.reduction_stack[ply]
-                        saved_v_cutoff_cnt = search_context.cutoff_cnt[ply]
-                        saved_v_child_cutoff_cnt = search_context.cutoff_cnt[ply + 1] if (ply + 1 < MAX_PLY) else np.int32(0)
-                        saved_v_grandchild_cutoff_cnt = search_context.cutoff_cnt[ply + 2] if (ply + 2 < MAX_PLY) else np.int32(0)
-                        saved_v_static_eval = search_context.static_eval_stack[ply]
-                        saved_v_tt_hit = search_context.tt_hit_stack[ply]
-                        saved_v_tt_pv = search_context.tt_pv_stack[ply]
+                        saved_v_reduction = ss[ply]['reduction']
+                        saved_v_cutoff_cnt = ss[ply]['cutoff_cnt']
+                        saved_v_child_cutoff_cnt = ss[ply + 1]['cutoff_cnt'] if (ply + 1 < MAX_PLY) else np.int32(0)
+                        saved_v_grandchild_cutoff_cnt = ss[ply + 2]['cutoff_cnt'] if (ply + 2 < MAX_PLY) else np.int32(0)
+                        saved_v_static_eval = ss[ply]['static_eval']
+                        saved_v_tt_hit = ss[ply]['tt_hit']
+                        saved_v_tt_pv = ss[ply]['tt_pv']
 
                         search_context.nmp_min_ply = max(1, ply + trunc_div(3 * max(1, depth - nmp_reduction), 4))
                         verification_depth = max(1, depth - nmp_reduction)
-                        search_context.reduction_stack[ply] = 0
+                        ss[ply]['reduction'] = 0
 
                         res_verify = _search(
                             piece_bbs, occupancy_bbs, game_state, _i32(verification_depth),
@@ -1527,15 +1535,15 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         search_context.nmp_min_ply = 0
 
                         # Restore ply state
-                        search_context.reduction_stack[ply] = saved_v_reduction
-                        search_context.cutoff_cnt[ply] = saved_v_cutoff_cnt
+                        ss[ply]['reduction'] = saved_v_reduction
+                        ss[ply]['cutoff_cnt'] = saved_v_cutoff_cnt
                         if ply + 1 < MAX_PLY:
-                            search_context.cutoff_cnt[ply + 1] = saved_v_child_cutoff_cnt
+                            ss[ply + 1]['cutoff_cnt'] = saved_v_child_cutoff_cnt
                         if ply + 2 < MAX_PLY:
-                            search_context.cutoff_cnt[ply + 2] = saved_v_grandchild_cutoff_cnt
-                        search_context.static_eval_stack[ply] = saved_v_static_eval
-                        search_context.tt_hit_stack[ply] = saved_v_tt_hit
-                        search_context.tt_pv_stack[ply] = saved_v_tt_pv
+                            ss[ply + 2]['cutoff_cnt'] = saved_v_grandchild_cutoff_cnt
+                        ss[ply]['static_eval'] = saved_v_static_eval
+                        ss[ply]['tt_hit'] = saved_v_tt_hit
+                        ss[ply]['tt_pv'] = saved_v_tt_pv
                         search_context.pv_table[ply, ply] = NO_MOVE
 
                         verify_score = res_verify[0]
@@ -1647,13 +1655,13 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     continue
     
                 pc_original_side = game_state[0]
-                pc_unmake = make_move(piece_bbs, occupancy_bbs, game_state, pc_move)
+                pc_moved_raw, _ = make_move_undo(piece_bbs, occupancy_bbs, game_state, pc_move, undo_stack, ply)
     
                 # Legality check
                 pc_king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
                 pc_king_sq = get_lsb_index(pc_king_bb) if pc_king_bb else 0
                 if is_square_attacked(piece_bbs, occupancy_bbs, int(pc_king_sq), int(game_state[0])):
-                    unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
+                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, pc_move, undo_stack, ply)
                     continue
     
                 pc_q_score, pc_q_nodes = quiescence_search(
@@ -1664,28 +1672,28 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 pc_q_score = -pc_q_score
 
                 if search_context.stop_flag[0]:
-                    unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
+                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, pc_move, undo_stack, ply)
                     return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
                 if pc_q_score < probcut_beta:
-                    unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
+                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, pc_move, undo_stack, ply)
                     continue
 
-                saved_pc_stack_move = search_context.move_stack[ply]
-                saved_pc_stack_piece = search_context.piece_stack[ply]
-                pc_moved_piece_type = pc_unmake[0]
+                saved_pc_stack_move = ss[ply]['move']
+                saved_pc_stack_piece = ss[ply]['piece']
+                pc_moved_piece_type = pc_moved_raw
                 if pc_moved_piece_type != -1 and pc_original_side == BLACK:
                     pc_moved_piece_type += 6
-                search_context.move_stack[ply] = pc_move
-                search_context.piece_stack[ply] = pc_moved_piece_type
-                search_context.reduction_stack[ply + 1] = 0
+                ss[ply]['move'] = pc_move
+                ss[ply]['piece'] = pc_moved_piece_type
+                ss[ply + 1]['reduction'] = 0
                 res_pc = _search(
                     piece_bbs, occupancy_bbs, game_state, _i32(depth - probcut_r),
                     _i32(-probcut_beta), _i32(-probcut_beta + 1), search_context, _i32(ply + 1),
                     _u16(NO_MOVE), _b_false(), not cut_node,
                 )
-                search_context.move_stack[ply] = saved_pc_stack_move
-                search_context.piece_stack[ply] = saved_pc_stack_piece
+                ss[ply]['move'] = saved_pc_stack_move
+                ss[ply]['piece'] = saved_pc_stack_piece
                 pc_score = -res_pc[0]
                 
                 # IMPORTANT: Must aggregate the search stats from ProbCut back into the parent
@@ -1695,7 +1703,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 nodes_searched += child_pc_nodes; quiescence_nodes += child_pc_q_nodes
                 tt_hits += child_pc_tth
 
-                unmake_move(piece_bbs, occupancy_bbs, game_state, pc_move, pc_unmake)
+                unmake_move_undo(piece_bbs, occupancy_bbs, game_state, pc_move, undo_stack, ply)
 
                 if search_context.stop_flag[0]:
                     return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
@@ -1721,8 +1729,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # Retrieve Counter Move if available (SF: [prev_piece][prev_to])
     counter_move = NO_MOVE
     if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
+        prev_move = ss[ply - 1]['move']
+        prev_piece = ss[ply - 1]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             prev_to = get_to_square(prev_move)
             counter_move = search_context.counter_moves[prev_piece, prev_to]
@@ -1833,23 +1841,23 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     capture_moves_tried_count = 0
 
     # Staged Move Generation State Init
-    search_context.mp_stage[ply] = STAGE_TT_MOVE
-    search_context.mp_current_idx[ply] = 0
-    search_context.mp_captures_end[ply] = 0
-    search_context.mp_quiets_end[ply] = 0
-    search_context.mp_bad_captures_count[ply] = 0
-    search_context.mp_bad_captures_idx[ply] = 0
+    ss[ply]['mp_stage'] = STAGE_TT_MOVE
+    ss[ply]['mp_current_idx'] = 0
+    ss[ply]['mp_captures_end'] = 0
+    ss[ply]['mp_quiets_end'] = 0
+    ss[ply]['mp_bad_captures_count'] = 0
+    ss[ply]['mp_bad_captures_idx'] = 0
 
     # opponent_pieces_bb is constant throughout this node (make/unmake restores occupancy)
     opponent_pieces_bb = occupancy_bbs[1] if game_state[0] == 0 else occupancy_bbs[0]
 
     while True:
         move = NO_MOVE
-        if search_context.mp_stage[ply] == STAGE_TT_MOVE:
+        if ss[ply]['mp_stage'] == STAGE_TT_MOVE:
             if tt_move != NO_MOVE and tt_move != excluded_move:
                 if is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, tt_move):
                     move = tt_move
-            search_context.mp_stage[ply] = STAGE_GEN_CAPTURES
+            ss[ply]['mp_stage'] = STAGE_GEN_CAPTURES
         if move == NO_MOVE:
             if not their_pin_ready:
                 if side_to_move_s == WHITE:
@@ -1925,12 +1933,11 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     skip_post_legality_s = True
 
             if is_capture:
-                cap_piece = int(find_piece_type_on_square_side(piece_bbs, from_sq, side_to_move))
+                cap_piece = int(mb_get(game_state, from_sq))
                 if flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
                     cap_victim = PAWN
                 else:
-                    opp = 1 - side_to_move
-                    v = int(find_piece_type_on_square_side(piece_bbs, to_sq, opp))
+                    v = int(mb_get(game_state, to_sq))
                     cap_victim = (v % 6) if v >= 0 else -1
 
                 cap_hist = 0
@@ -1987,9 +1994,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         pruned_moves += 1
                         continue
             elif is_pseudo_quiet:
-                see_piece = int(find_piece_type_on_square_side(
-                    piece_bbs, from_sq, side_to_move,
-                ))
+                see_piece = int(mb_get(game_state, from_sq))
                 if flag == SPECIAL_MOVE_FLAG_CASTLING:
                     rook_to_sq_s = (from_sq + to_sq) >> 1
                     occ_after_castle_s = (all_occ_s ^ BB_SQUARES[from_sq]) | BB_SQUARES[to_sq]
@@ -2136,7 +2141,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     int(_i32(-1)), int(_i32(-1)), int(_i32(get_promotion_piece(move) + 1)),
                 )
             else:
-                is_bad_capture = (search_context.mp_stage[ply] == STAGE_BAD_CAPTURES)
+                is_bad_capture = (ss[ply]['mp_stage'] == STAGE_BAD_CAPTURES)
 
         # --- Step 15: Singular Extensions & Multi-Cut (Pre-make, move == tt_move) ---
         if (ENABLE_SINGULAR_EXTENSIONS and ply > 0 and excluded_move == NO_MOVE
@@ -2151,21 +2156,21 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     exclusion_beta = se_tt_score - singular_margin
 
                     # Save MovePicker & Search Context State to prevent Singular Extension from clobbering the parent
-                    saved_mp_stage = search_context.mp_stage[ply]
-                    saved_mp_idx = search_context.mp_current_idx[ply]
-                    saved_mp_captures = search_context.mp_captures_end[ply]
-                    saved_mp_quiets = search_context.mp_quiets_end[ply]
-                    saved_mp_bad_cap = search_context.mp_bad_captures_count[ply]
-                    saved_mp_bad_idx = search_context.mp_bad_captures_idx[ply]
-                    saved_static_eval = search_context.static_eval_stack[ply]
-                    saved_tt_hit = search_context.tt_hit_stack[ply]
-                    saved_tt_pv = search_context.tt_pv_stack[ply]
-                    saved_reduction = search_context.reduction_stack[ply]
-                    saved_cutoff_cnt = search_context.cutoff_cnt[ply]
-                    saved_child_cutoff_cnt = search_context.cutoff_cnt[ply + 1] if (ply + 1 < MAX_PLY) else np.int32(0)
-                    saved_grandchild_cutoff_cnt = search_context.cutoff_cnt[ply + 2] if (ply + 2 < MAX_PLY) else np.int32(0)
+                    saved_mp_stage = ss[ply]['mp_stage']
+                    saved_mp_idx = ss[ply]['mp_current_idx']
+                    saved_mp_captures = ss[ply]['mp_captures_end']
+                    saved_mp_quiets = ss[ply]['mp_quiets_end']
+                    saved_mp_bad_cap = ss[ply]['mp_bad_captures_count']
+                    saved_mp_bad_idx = ss[ply]['mp_bad_captures_idx']
+                    saved_static_eval = ss[ply]['static_eval']
+                    saved_tt_hit = ss[ply]['tt_hit']
+                    saved_tt_pv = ss[ply]['tt_pv']
+                    saved_reduction = ss[ply]['reduction']
+                    saved_cutoff_cnt = ss[ply]['cutoff_cnt']
+                    saved_child_cutoff_cnt = ss[ply + 1]['cutoff_cnt'] if (ply + 1 < MAX_PLY) else np.int32(0)
+                    saved_grandchild_cutoff_cnt = ss[ply + 2]['cutoff_cnt'] if (ply + 2 < MAX_PLY) else np.int32(0)
 
-                    search_context.reduction_stack[ply] = 0
+                    ss[ply]['reduction'] = 0
                     res_ex = _search(
                         piece_bbs, occupancy_bbs, game_state, _i32((depth - 1) // 2),
                         _i32(exclusion_beta - 1), _i32(exclusion_beta), search_context, _i32(ply),
@@ -2177,21 +2182,21 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     tt_hits += res_ex[4]
 
                     # Restore MovePicker & Search Context State
-                    search_context.mp_stage[ply] = saved_mp_stage
-                    search_context.mp_current_idx[ply] = saved_mp_idx
-                    search_context.mp_captures_end[ply] = saved_mp_captures
-                    search_context.mp_quiets_end[ply] = saved_mp_quiets
-                    search_context.mp_bad_captures_count[ply] = saved_mp_bad_cap
-                    search_context.mp_bad_captures_idx[ply] = saved_mp_bad_idx
-                    search_context.static_eval_stack[ply] = saved_static_eval
-                    search_context.tt_hit_stack[ply] = saved_tt_hit
-                    search_context.tt_pv_stack[ply] = saved_tt_pv
-                    search_context.reduction_stack[ply] = saved_reduction
-                    search_context.cutoff_cnt[ply] = saved_cutoff_cnt
+                    ss[ply]['mp_stage'] = saved_mp_stage
+                    ss[ply]['mp_current_idx'] = saved_mp_idx
+                    ss[ply]['mp_captures_end'] = saved_mp_captures
+                    ss[ply]['mp_quiets_end'] = saved_mp_quiets
+                    ss[ply]['mp_bad_captures_count'] = saved_mp_bad_cap
+                    ss[ply]['mp_bad_captures_idx'] = saved_mp_bad_idx
+                    ss[ply]['static_eval'] = saved_static_eval
+                    ss[ply]['tt_hit'] = saved_tt_hit
+                    ss[ply]['tt_pv'] = saved_tt_pv
+                    ss[ply]['reduction'] = saved_reduction
+                    ss[ply]['cutoff_cnt'] = saved_cutoff_cnt
                     if ply + 1 < MAX_PLY:
-                        search_context.cutoff_cnt[ply + 1] = saved_child_cutoff_cnt
+                        ss[ply + 1]['cutoff_cnt'] = saved_child_cutoff_cnt
                     if ply + 2 < MAX_PLY:
-                        search_context.cutoff_cnt[ply + 2] = saved_grandchild_cutoff_cnt
+                        ss[ply + 2]['cutoff_cnt'] = saved_grandchild_cutoff_cnt
                     search_context.pv_table[ply, ply] = NO_MOVE
 
                     # 15a. Search stop check (must precede multi-cut so timeout score 0 does not trigger multi-cut)
@@ -2221,8 +2226,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             singular_extension = -1
 
         # --- Make the move ---
-        unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, move)
-        moved_piece_type = unmake_info[0]
+        moved_raw, cap_raw = make_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, ply)
+        moved_piece_type = moved_raw
         if moved_piece_type != -1 and original_side == BLACK:
             moved_piece_type += 6
         
@@ -2231,15 +2236,15 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             post_king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
             post_king_sq = get_lsb_index(post_king_bb) if post_king_bb else 0
             if is_square_attacked(piece_bbs, occupancy_bbs, int(post_king_sq), int(game_state[0])):
-                unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
+                unmake_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, ply)
                 continue
             
         legal_moves_tried += 1
 
-        search_context.move_stack[ply] = move # Record move in stack
-        search_context.piece_stack[ply] = moved_piece_type # Record piece in stack
-        cap_victim_stack = unmake_info[1]
-        search_context.captured_piece_stack[ply] = (cap_victim_stack % 6) if (is_capture and cap_victim_stack >= 0) else -1
+        ss[ply]['move'] = move # Record move in stack
+        ss[ply]['piece'] = moved_piece_type # Record piece in stack
+        cap_victim_stack = cap_raw
+        ss[ply]['captured_piece'] = (cap_victim_stack % 6) if (is_capture and cap_victim_stack >= 0) else -1
         
         # Final determination of quiet move
         is_quiet_move = is_pseudo_quiet
@@ -2250,8 +2255,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         search_depth = max(0, depth - 1 + singular_extension)
 
         searched_legal_moves += 1
-        search_context.move_count_stack[ply] = searched_legal_moves
-        search_context.move_is_capture_stack[ply] = is_capture
+        ss[ply]['move_count'] = searched_legal_moves
+        ss[ply]['move_is_capture'] = is_capture
 
         if is_quiet_move:
             if quiet_moves_tried_count < 64:
@@ -2259,7 +2264,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 quiet_pieces_tried[quiet_moves_tried_count] = moved_piece_type
                 quiet_moves_tried_count += 1
         elif is_capture and moved_piece_type != -1:
-            victim_type = unmake_info[1]  # relative 0..5 or -1
+            victim_type = cap_raw  # relative 0..5 or -1
             if victim_type != -1:
                 if capture_moves_tried_count < 64:
                     capture_moves_tried[capture_moves_tried_count] = move
@@ -2270,7 +2275,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
         evaluation = 0
         if searched_legal_moves == 1:
-            search_context.reduction_stack[ply + 1] = 0
+            ss[ply + 1]['reduction'] = 0
             res = _search(
                 piece_bbs, occupancy_bbs, game_state, _i32(search_depth),
                 _i32(-beta), _i32(-alpha), search_context, _i32(ply + 1),
@@ -2343,7 +2348,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     if move == killer_1 or move == killer_2 or move == counter_move:
                         r -= LMR_KILLER_COUNTER_RELIEF
 
-                    child_cutoff_cnt = search_context.cutoff_cnt[ply + 1]
+                    child_cutoff_cnt = ss[ply + 1]['cutoff_cnt']
                     if child_cutoff_cnt > 1:
                         r += LMR_CUTOFF_CNT_BASE  # Cutoff count base (SF: 236)
                         if child_cutoff_cnt > 2:
@@ -2356,7 +2361,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     if is_quiet_move:
                         lmr_stat_score = get_lmr_stat_score(search_context, ply, from_sq, to_sq, moved_piece_type)
                     else:
-                        victim_type_lmr = unmake_info[1]
+                        victim_type_lmr = cap_raw
                         if victim_type_lmr >= 0:
                             victim_idx = victim_type_lmr % 6
                             cap_hist = search_context.capture_history[moved_piece_type, to_sq, victim_idx]
@@ -2448,7 +2453,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
                     lmr = max(0, min(lmr, search_depth - 1))
 
-            search_context.reduction_stack[ply + 1] = lmr
+            ss[ply + 1]['reduction'] = lmr
             child_cut_node = _b_true() if lmr > 0 else (not cut_node)
             res = _search(
                 piece_bbs, occupancy_bbs, game_state, _i32(search_depth - lmr),
@@ -2472,7 +2477,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     
                     if adjusted_depth > lmr_depth:
                         # 只有在調整後深度大於先前已搜尋的 LMR 深度時，才進行重新搜尋
-                        search_context.reduction_stack[ply + 1] = 0
+                        ss[ply + 1]['reduction'] = 0
                         res = _search(
                             piece_bbs, occupancy_bbs, game_state, _i32(adjusted_depth),
                             _i32(-alpha - 1), _i32(-alpha), search_context, _i32(ply + 1),
@@ -2488,7 +2493,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 
                 if (not search_context.stop_flag[0]) and do_full_pv_search:
                     # Re-search with full window
-                    search_context.reduction_stack[ply + 1] = 0
+                    ss[ply + 1]['reduction'] = 0
                     res = _search(
                         piece_bbs, occupancy_bbs, game_state, _i32(adjusted_depth),
                         _i32(-beta), _i32(-alpha), search_context, _i32(ply + 1),
@@ -2497,7 +2502,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     evaluation = -res[0]
                     child_nodes += res[2]; child_q_nodes += res[3]; child_tt_hits += res[4]
 
-        unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
+        unmake_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, ply)
 
         # Count the child before propagating a stop.  Otherwise fixed-node and
         # timed searches under-report the interrupted iteration while the
@@ -2531,13 +2536,13 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     best_move = move
                     best_moved_piece = np.int8(moved_piece_type)
                     best_is_capture = is_capture
-                    best_victim_type = np.int8(unmake_info[1] % 6) if (is_capture and unmake_info[1] != -1) else np.int8(-1)
+                    best_victim_type = np.int8(cap_raw % 6) if (is_capture and cap_raw != -1) else np.int8(-1)
         else:
             if evaluation > max_eval:
                 max_eval, best_move = np.int32(evaluation), move
                 best_moved_piece = np.int8(moved_piece_type)
                 best_is_capture = is_capture
-                best_victim_type = np.int8(unmake_info[1] % 6) if (is_capture and unmake_info[1] != -1) else np.int8(-1)
+                best_victim_type = np.int8(cap_raw % 6) if (is_capture and cap_raw != -1) else np.int8(-1)
                 if is_pv:
                     search_context.pv_table[ply, ply] = move
                     i = ply + 1
@@ -2552,7 +2557,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         if evaluation > alpha:
             alpha = evaluation
         if alpha >= beta:
-            search_context.cutoff_cnt[ply] += 1
+            ss[ply]['cutoff_cnt'] += 1
 
             # Update killer moves on beta cutoff for quiet moves (SF18 Step 20)
             if is_quiet_move and not is_exclusion_search:
@@ -2598,15 +2603,15 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
         # --- Refutation Penalty ---
         if ply > 0:
-            parent_was_capture = search_context.move_is_capture_stack[ply - 1]
-            parent_move = search_context.move_stack[ply - 1]
-            parent_aggressor = search_context.piece_stack[ply - 1]
+            parent_was_capture = ss[ply - 1]['move_is_capture']
+            parent_move = ss[ply - 1]['move']
+            parent_aggressor = ss[ply - 1]['piece']
 
             if (parent_move != NO_MOVE and parent_aggressor != -1
                     and not parent_was_capture
                     and get_special_move_flag(parent_move) != SPECIAL_MOVE_FLAG_PROMOTION):
-                parent_move_count = search_context.move_count_stack[ply - 1]
-                parent_tt_hit = search_context.tt_hit_stack[ply - 1]
+                parent_move_count = ss[ply - 1]['move_count']
+                parent_tt_hit = ss[ply - 1]['tt_hit']
 
                 if parent_move_count == 1 + (1 if parent_tt_hit else 0):
                     update_continuation_histories_all(
@@ -2651,8 +2656,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
             # Update Counter Move (Phase 1a: prev_piece x prev_to)
             if ply > 0:
-                prev_move_played = search_context.move_stack[ply - 1]
-                prev_piece_cm = search_context.piece_stack[ply - 1]
+                prev_move_played = ss[ply - 1]['move']
+                prev_piece_cm = ss[ply - 1]['piece']
                 if prev_move_played != NO_MOVE and prev_piece_cm != -1:
                     search_context.counter_moves[prev_piece_cm, get_to_square(prev_move_played)] = best_move
 
@@ -2683,12 +2688,12 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # --- Opponent Move Bonus (Fail-Low / Alpha Flag Bonus) ---
     elif (final_flag == TT_FLAG_ALPHA and not is_exclusion_search
           and ply > 0 and legal_moves_tried > FAIL_LOW_MIN_LEGAL_MOVES):
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
+        prev_move = ss[ply - 1]['move']
+        prev_piece = ss[ply - 1]['piece']
 
         if prev_move != NO_MOVE and prev_piece != -1:
             prev_to = get_to_square(prev_move)
-            if (not search_context.move_is_capture_stack[ply - 1]
+            if (not ss[ply - 1]['move_is_capture']
                     and get_special_move_flag(prev_move) != SPECIAL_MOVE_FLAG_PROMOTION):
                 # Bug #23 fix + SF19 search.cpp:1594-1600: allow quiet pawn moves to receive
                 # main/butterfly/continuation bonuses; only pawn_history stays gated on non-pawns.
@@ -2702,9 +2707,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 update_history(search_context.history_table, prev_piece, prev_to, sub_bonus)
                 update_butterfly_history(search_context.butterfly_history, prev_from, prev_to, sub_bonus)
                 update_continuation_histories_all(search_context, ply - 1, prev_move, prev_piece, sub_bonus)
-            elif search_context.move_is_capture_stack[ply - 1]:
+            elif ss[ply - 1]['move_is_capture']:
                 # SF19 search.cpp:1604-1609: bonus for prior capture countermove that caused fail-low
-                prev_victim = search_context.captured_piece_stack[ply - 1]
+                prev_victim = ss[ply - 1]['captured_piece']
                 if prev_victim >= 0:
                     update_capture_history(search_context.capture_history, prev_piece, prev_to, prev_victim, PRIOR_CAPTURE_FAIL_LOW_BONUS)
 
@@ -2794,15 +2799,15 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
                     # Update Continuation Correction History
                     if ply > 0:
-                        m_prev = search_context.move_stack[ply - 1]
-                        pc_prev = search_context.piece_stack[ply - 1]
+                        m_prev = ss[ply - 1]['move']
+                        pc_prev = ss[ply - 1]['piece']
                         if m_prev != NO_MOVE and pc_prev != -1:
                             to_prev = get_to_square(m_prev)
                             
                             # Update 2-ply offset
                             if ply >= 2:
-                                m_2 = search_context.move_stack[ply - 2]
-                                pc_2 = search_context.piece_stack[ply - 2]
+                                m_2 = ss[ply - 2]['move']
+                                pc_2 = ss[ply - 2]['piece']
                                 if m_2 != NO_MOVE and pc_2 != -1:
                                     bonus_2 = trunc_div(
                                         bonus * CORRECTION_CONT_2PLY_NUM, CORRECTION_CONT_SCALE_DEN
@@ -2813,8 +2818,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                         
                             # Update 4-ply offset
                             if ply >= 4:
-                                m_4 = search_context.move_stack[ply - 4]
-                                pc_4 = search_context.piece_stack[ply - 4]
+                                m_4 = ss[ply - 4]['move']
+                                pc_4 = ss[ply - 4]['piece']
                                 if m_4 != NO_MOVE and pc_4 != -1:
                                     bonus_4 = trunc_div(
                                         bonus * CORRECTION_CONT_4PLY_NUM, CORRECTION_CONT_SCALE_DEN
@@ -2834,8 +2839,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
     # Propagate ttPv on fail-low (Alpha Flag)
     if final_flag == TT_FLAG_ALPHA and ply > 0:
-        tt_pv = tt_pv or search_context.tt_pv_stack[ply - 1]
-        search_context.tt_pv_stack[ply] = tt_pv
+        tt_pv = tt_pv or ss[ply - 1]['tt_pv']
+        ss[ply]['tt_pv'] = tt_pv
 
     if not is_exclusion_search:
         store_tt(
@@ -2895,8 +2900,10 @@ def _prepare_search_context_jit(search_context, game_history_arr, game_history_c
         search_context.game_history[i] = game_history_arr[i]
     search_context.game_history_count = np.int32(limit)
     search_context.tt_generation = np.uint8(tt_generation)
-    search_context.move_stack.fill(NO_MOVE)
-    search_context.piece_stack.fill(-1)
+    ss = search_context.search_stack
+    for _ss_i in range(len(ss)):
+        ss[_ss_i]['move'] = NO_MOVE
+        ss[_ss_i]['piece'] = -1
     search_context.nmp_min_ply = np.int32(0)
     search_context.last_iteration_pv_len = np.int32(0)
     search_context.nodes_searched = np.uint64(0)
@@ -3010,7 +3017,7 @@ def _lazy_smp_helper_loop_jit(
             if search_context.stop_flag[0]:
                 stopped_in_iter = True
                 break
-            search_context.reduction_stack[0] = 0
+            search_context.search_stack[0]['reduction'] = 0
             adjusted_depth = max(1, current_depth - failed_high_cnt)
             res = _search(
                 piece_bbs,
@@ -3754,7 +3761,7 @@ def iterative_deepening_search(
             if search_context.stop_flag[0]:
                 stopped_in_iter = True
                 break
-            search_context.reduction_stack[0] = 0
+            search_context.search_stack[0]['reduction'] = 0
             # Fail-High 降深重搜策略
             adjusted_depth = max(1, current_depth - failed_high_cnt)
             # Root entry: force signature types so only one _search specialization is built.

@@ -1,9 +1,15 @@
 import numpy as np
 import numba as nb
+import llvmlite.binding as _llvm_binding
+from llvmlite import ir as _llvm_ir
 from numba.extending import intrinsic
 from numba import types
 from chess_engine.classical.constants import BB_SQUARES
-from chess_engine.classical.engine_types import piece_bbs_signature
+from chess_engine.classical.engine_types import piece_bbs_signature, game_state_signature
+
+_CPU_NAME = _llvm_binding.get_host_cpu_name()
+_CPU_FEATS = _llvm_binding.get_host_cpu_features()
+HAS_FAST_BMI2 = bool(_CPU_FEATS.get("bmi2", False)) and not _CPU_NAME.startswith(("znver1", "znver2"))
 
 # hardware intrinsic for leading zeros
 @intrinsic
@@ -11,20 +17,17 @@ def count_leading_zeros(typingctx, val):
     def codegen(context, builder, signature, args):
         val_arg = args[0]
         # llvm.ctlz.i64(i64 <src>, i1 <is_zero_undef>)
-        # We pass False for is_zero_undef, so it is defined for 0 (returns 64).
         return builder.ctlz(val_arg, context.get_constant(types.boolean, False))
 
     sig = types.int64(types.uint64)
     return sig, codegen
 
-# hardware intrinsic for trailing zeros
+# hardware intrinsic for trailing zeros (is_zero_undef=True for branchless nonzero path)
 @intrinsic
 def count_trailing_zeros(typingctx, val):
     def codegen(context, builder, signature, args):
         val_arg = args[0]
-        # llvm.cttz.i64(i64 <src>, i1 <is_zero_undef>)
-        # We pass False for is_zero_undef, so it is defined for 0 (returns 64).
-        return builder.cttz(val_arg, context.get_constant(types.boolean, False))
+        return builder.cttz(val_arg, context.get_constant(types.boolean, True))
 
     sig = types.int64(types.uint64)
     return sig, codegen
@@ -34,28 +37,39 @@ def count_trailing_zeros(typingctx, val):
 def count_set_bits(typingctx, val):
     def codegen(context, builder, signature, args):
         res = builder.ctpop(args[0])
-        # Return as int32
         return builder.trunc(res, context.get_data_type(types.int32))
     sig = types.int32(types.uint64)
     return sig, codegen
 
-@nb.njit(nb.int8(nb.uint64), cache=True, inline='always')
+# hardware BMI2 PEXT intrinsic (x86-64 pextq)
+@intrinsic
+def pext_u64(typingctx, src, mask):
+    def codegen(context, builder, signature, args):
+        i64 = _llvm_ir.IntType(64)
+        mod = builder.module
+        name = "llvm.x86.bmi.pext.64"
+        fn = mod.globals.get(name)
+        if fn is None:
+            fn = _llvm_ir.Function(mod, _llvm_ir.FunctionType(i64, [i64, i64]), name=name)
+        return builder.call(fn, [args[0], args[1]])
+    sig = types.uint64(types.uint64, types.uint64)
+    return sig, codegen
+
+@nb.njit(nb.int64(nb.uint64), cache=True, inline='always')
 def get_lsb_index(bitboard: np.uint64) -> int:
     """
-    Uses hardware CTZ (Count Trailing Zeros) intrinsic via LLVM to find LSB index.
+    Uses hardware CTZ (Count Trailing Zeros, nonzero fast path) to find LSB index.
     """
-    if bitboard == 0:
-        return -1
-    return nb.int8(count_trailing_zeros(bitboard))
+    return count_trailing_zeros(bitboard)
 
-@nb.njit(nb.int8(nb.uint64), cache=True, inline='always')
+@nb.njit(nb.int64(nb.uint64), cache=True, inline='always')
 def get_msb_index(bitboard: np.uint64) -> int:
     """
     Uses hardware CLZ (Count Leading Zeros) intrinsic via LLVM to find MSB index.
     """
     if bitboard == 0:
-        return -1
-    return nb.int8(63 - count_leading_zeros(bitboard))
+        return nb.int64(-1)
+    return nb.int64(63 - count_leading_zeros(bitboard))
 
 def _init_king_attack_zones(color):
     """
@@ -228,3 +242,17 @@ def count_bits(bb: np.uint64) -> np.int32:
     Uses hardware POPCNT intrinsic via LLVM to find the number of set bits.
     """
     return count_set_bits(bb)
+
+
+@nb.njit(nb.int8(game_state_signature, nb.int64), cache=True, inline='always', boundscheck=False)
+def mb_get(game_state, sq):
+    """Zero-NRT register read of int8 mailbox[sq] packed inside game_state[10:18]."""
+    return nb.int8((game_state[10 + (sq >> 3)] >> np.uint64((sq & 7) << 3)) & np.uint64(0xFF))
+
+
+@nb.njit(nb.void(game_state_signature, nb.int64, nb.int8), cache=True, inline='always', boundscheck=False)
+def mb_set(game_state, sq, val):
+    """Zero-NRT register write of int8 mailbox[sq] packed inside game_state[10:18]."""
+    idx = 10 + (sq >> 3)
+    sh = np.uint64((sq & 7) << 3)
+    game_state[idx] = (game_state[idx] & ~(np.uint64(0xFF) << sh)) | (np.uint64(np.uint8(val)) << sh)

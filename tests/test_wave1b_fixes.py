@@ -434,23 +434,23 @@ class TestBug12QSearchRepetitionAndStack(unittest.TestCase):
 
         tt_probe_idx = qs_body.index("probe_tt_snapshot(")
         pre_tt = qs_body[:tt_probe_idx]
-        self.assertIn("search_context.ply_path_stack[ply] = zobrist_key", pre_tt)
+        self.assertIn("ss_qs[ply]['ply_hash'] = zobrist_key", pre_tt)
         self.assertIn("if ply > 0 and halfmove_clock_qs >= 2 and _is_repetition_jit(", pre_tt)
 
         rec_call_idx = qs_body.index("score, child_q_nodes = quiescence_search(")
         stop_check_idx = qs_body.index("if search_context.stop_flag[0]:", rec_call_idx)
         pre_rec = qs_body[:rec_call_idx]
         for expected_pre in (
-            "saved_qs_stack_move = search_context.move_stack[ply]",
-            "saved_qs_stack_piece = search_context.piece_stack[ply]",
-            "search_context.move_stack[ply] = move",
-            "search_context.piece_stack[ply] = qs_moved_piece_type",
+            "saved_qs_stack_move = ss_qs[ply]['move']",
+            "saved_qs_stack_piece = ss_qs[ply]['piece']",
+            "ss_qs[ply]['move'] = move",
+            "ss_qs[ply]['piece'] = qs_moved_piece_type",
         ):
             self.assertIn(expected_pre, pre_rec)
 
         post_rec_pre_stop = qs_body[rec_call_idx:stop_check_idx]
-        self.assertIn("search_context.move_stack[ply] = saved_qs_stack_move", post_rec_pre_stop)
-        self.assertIn("search_context.piece_stack[ply] = saved_qs_stack_piece", post_rec_pre_stop)
+        self.assertIn("ss_qs[ply]['move'] = saved_qs_stack_move", post_rec_pre_stop)
+        self.assertIn("ss_qs[ply]['piece'] = saved_qs_stack_piece", post_rec_pre_stop)
 
     def test_qsearch_detects_in_check_repetition_before_tt_and_skips_ply0(self):
         tt, ctx = _make_context(tt_mb=1)

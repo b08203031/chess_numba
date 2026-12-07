@@ -162,15 +162,17 @@ def parse_fen(fen_string: str):
     non_pawn_white_key = np.uint64(0)
     non_pawn_black_key = np.uint64(0)
     psqt_score = 0
+    mailbox = np.full(64, -1, dtype=np.int8)
 
     from chess_engine.classical.zobrist import PIECE_SQUARE_KEYS, get_lsb_index
 
-    # helper for keys and packed PST
+    # helper for keys, packed PST, and mailbox[64]
     def _add_pieces(pieces_bb, p_idx, is_pawn=False, is_minor=False, is_white=False):
         nonlocal pawn_key, minor_key, non_pawn_white_key, non_pawn_black_key, psqt_score
         temp_bb = pieces_bb
         while temp_bb:
-            sq = get_lsb_index(temp_bb)
+            sq = int(get_lsb_index(temp_bb))
+            mailbox[sq] = p_idx
             key = PIECE_SQUARE_KEYS[p_idx, sq]
             psqt_score = (psqt_score + int(PST_PACKED[p_idx, sq])) & 0xFFFFFFFFFFFFFFFF
             if is_pawn:
@@ -200,18 +202,18 @@ def parse_fen(fen_string: str):
     _add_pieces(piece_bbs[10], 10, is_white=False)                     # q
     _add_pieces(piece_bbs[11], 11, is_white=False)                     # k
 
-    game_state = np.array([
-        side_to_move,
-        castling_rights,
-        en_passant_square,
-        halfmove_clock,
-        zobrist_key,
-        pawn_key,
-        minor_key,
-        non_pawn_white_key,
-        non_pawn_black_key,
-        np.uint64(psqt_score),
-    ], dtype=np.uint64)
+    game_state = np.zeros(18, dtype=np.uint64)
+    game_state[0] = side_to_move
+    game_state[1] = castling_rights
+    game_state[2] = en_passant_square
+    game_state[3] = halfmove_clock
+    game_state[4] = zobrist_key
+    game_state[5] = pawn_key
+    game_state[6] = minor_key
+    game_state[7] = non_pawn_white_key
+    game_state[8] = non_pawn_black_key
+    game_state[9] = np.uint64(psqt_score)
+    game_state[10:18].view(np.int8)[:] = mailbox
 
     # --- Sanity Checks / 健全性檢查 ---
     assert (occupancy_bbs[0] | occupancy_bbs[1]) == occupancy_bbs[2], \

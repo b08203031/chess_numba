@@ -1,7 +1,8 @@
 import numba
 import numpy as np
 
-from .board_operations import make_move, unmake_move
+from .board_operations import make_move_undo, unmake_move_undo
+from .engine_types import undo_entry_dtype
 from .move_generator import generate_legal_moves_buffer, generate_legal_moves
 
 PERFT_RESULTS = {
@@ -31,10 +32,8 @@ SQUARE_TO_ALGEBRAIC = {i: f"{chr(ord('a') + i % 8)}{i // 8 + 1}" for i in range(
 """
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
-def _perft_jit(piece_bbs, occupancy_bbs, game_state, depth: int):
-    """
-    核心遞歸 Perft 函數，使用 preallocated 緩衝區。
-    """
+def _perft_jit_rec(piece_bbs, occupancy_bbs, game_state, depth: int, undo_stack, ply: int):
+    """核心遞歸 Perft，使用預分配 UndoStack。"""
     if depth == 0:
         return np.uint64(1)
 
@@ -47,10 +46,16 @@ def _perft_jit(piece_bbs, occupancy_bbs, game_state, depth: int):
     nodes = np.uint64(0)
     for i in range(count):
         move = moves[0, i]
-        unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, move)
-        nodes += _perft_jit(piece_bbs, occupancy_bbs, game_state, depth - 1)
-        unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
+        make_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, ply)
+        nodes += _perft_jit_rec(piece_bbs, occupancy_bbs, game_state, depth - 1, undo_stack, ply + 1)
+        unmake_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, ply)
     return nodes
+
+
+@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
+def _perft_jit(piece_bbs, occupancy_bbs, game_state, depth: int):
+    undo_stack = np.empty(64, dtype=undo_entry_dtype)
+    return _perft_jit_rec(piece_bbs, occupancy_bbs, game_state, depth, undo_stack, 0)
 
 
 def perft(piece_bbs, occupancy_bbs, game_state, depth: int):
@@ -59,21 +64,20 @@ def perft(piece_bbs, occupancy_bbs, game_state, depth: int):
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def _perft_divide_jit(piece_bbs, occupancy_bbs, game_state, depth: int):
-    """
-    JIT 編編的核心 Perft Divide 邏輯。
-    """
+    """JIT 編譯的核心 Perft Divide 邏輯。"""
     if depth == 0:
         return np.zeros((0, 2), dtype=np.uint64)
 
     moves = np.zeros((1, 256), dtype=np.uint16)
     count = generate_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves, 0)
+    undo_stack = np.empty(64, dtype=undo_entry_dtype)
 
     results = np.zeros((count, 2), dtype=np.uint64)
     for i in range(count):
         move = moves[0, i]
-        unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, move)
-        nodes = _perft_jit(piece_bbs, occupancy_bbs, game_state, depth - 1)
-        unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
+        make_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, 0)
+        nodes = _perft_jit_rec(piece_bbs, occupancy_bbs, game_state, depth - 1, undo_stack, 1)
+        unmake_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, 0)
 
         results[i, 0] = move
         results[i, 1] = nodes
