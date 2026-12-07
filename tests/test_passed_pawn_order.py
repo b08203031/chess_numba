@@ -27,7 +27,7 @@ class TestPassedPawnOrder(unittest.TestCase):
         pb_t, occ_t, _ = parse_fen(fen_true)
         res_t = ce.evaluate_passed_pawns(
             pb_t, occ_t, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 4, 60, ce._DUMMY_EW, False
+            w_passed, b_passed, 4, 60, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         # Candidate passer (black pawn on e6)
@@ -35,7 +35,7 @@ class TestPassedPawnOrder(unittest.TestCase):
         pb_c, occ_c, _ = parse_fen(fen_cand)
         res_c = ce.evaluate_passed_pawns(
             pb_c, occ_c, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 4, 60, ce._DUMMY_EW, False
+            w_passed, b_passed, 4, 60, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         # res = (mg, eg, count)
@@ -60,14 +60,14 @@ class TestPassedPawnOrder(unittest.TestCase):
         pb_t, occ_t, _ = parse_fen(fen_true)
         res_t = ce.evaluate_passed_pawns(
             pb_t, occ_t, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 4, 60, ce._DUMMY_EW, False
+            w_passed, b_passed, 4, 60, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         fen_blk = '4k3/8/8/3p4/3P4/8/8/4K3 w - - 0 1'
         pb_b, occ_b, _ = parse_fen(fen_blk)
         res_b = ce.evaluate_passed_pawns(
             pb_b, occ_b, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 4, 60, ce._DUMMY_EW, False
+            w_passed, b_passed, 4, 60, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         self.assertGreater(
@@ -95,7 +95,7 @@ class TestPassedPawnOrder(unittest.TestCase):
         pb_t, occ_t, _ = parse_fen(fen_true)
         res_t = ce.evaluate_passed_pawns(
             pb_t, occ_t, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 4, 60, ce._DUMMY_EW, False
+            w_passed, b_passed, 4, 60, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         # Candidate passer (white pawn on e3 controlling d4)
@@ -103,7 +103,7 @@ class TestPassedPawnOrder(unittest.TestCase):
         pb_c, occ_c, _ = parse_fen(fen_cand)
         res_c = ce.evaluate_passed_pawns(
             pb_c, occ_c, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 4, 60, ce._DUMMY_EW, False
+            w_passed, b_passed, 4, 60, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         # Because Black bonus is subtracted from mg_score/eg_score:
@@ -133,7 +133,7 @@ class TestPassedPawnOrder(unittest.TestCase):
         pb_c, occ_c, _ = parse_fen(fen_cand)
         res_c = ce.evaluate_passed_pawns(
             pb_c, occ_c, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 4, 60, ce._DUMMY_EW, False
+            w_passed, b_passed, 4, 60, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         expected_mg = ce._trunc_div(int(ce.PASSED_PAWN_BONUS[2, 0]), 2) - int(ce.PASSED_FILE_BONUS[0]) * 3
@@ -155,7 +155,7 @@ class TestPassedPawnOrder(unittest.TestCase):
         pb_c, occ_c, _ = parse_fen(fen_close)
         res_close = ce.evaluate_passed_pawns(
             pb_c, occ_c, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 28, 63, ce._DUMMY_EW, False
+            w_passed, b_passed, 28, 63, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         # White King far at a1 (sq=0), Black King far at h8 (sq=63)
@@ -163,7 +163,7 @@ class TestPassedPawnOrder(unittest.TestCase):
         pb_f, occ_f, _ = parse_fen(fen_far)
         res_far = ce.evaluate_passed_pawns(
             pb_f, occ_f, np.uint64(0), np.uint64(0),
-            w_passed, b_passed, 0, 63, ce._DUMMY_EW, False
+            w_passed, b_passed, 0, 63, ce.DEFAULT_EVAL_WEIGHTS
         )
 
         self.assertGreater(
@@ -186,8 +186,8 @@ class TestPassedPawnOrder(unittest.TestCase):
         fen_tf = '7k/8/8/3P4/8/8/8/K7 w - - 0 1'
         pb_tc, occ_tc, _ = parse_fen(fen_tc)
         pb_tf, occ_tf, _ = parse_fen(fen_tf)
-        res_tc = ce.evaluate_passed_pawns(pb_tc, occ_tc, np.uint64(0), np.uint64(0), w_passed, b_passed, 36, 63, ce._DUMMY_EW, False)
-        res_tf = ce.evaluate_passed_pawns(pb_tf, occ_tf, np.uint64(0), np.uint64(0), w_passed, b_passed, 0, 63, ce._DUMMY_EW, False)
+        res_tc = ce.evaluate_passed_pawns(pb_tc, occ_tc, np.uint64(0), np.uint64(0), w_passed, b_passed, 36, 63, ce.DEFAULT_EVAL_WEIGHTS)
+        res_tf = ce.evaluate_passed_pawns(pb_tf, occ_tf, np.uint64(0), np.uint64(0), w_passed, b_passed, 0, 63, ce.DEFAULT_EVAL_WEIGHTS)
         delta_true = res_tc[1] - res_tf[1]
 
         # Candidate passer: black pawn on e7 (sq=52) controlling d6
@@ -195,8 +195,8 @@ class TestPassedPawnOrder(unittest.TestCase):
         fen_cf = '7k/4p3/8/3P4/8/8/8/K7 w - - 0 1'
         pb_cc, occ_cc, _ = parse_fen(fen_cc)
         pb_cf, occ_cf, _ = parse_fen(fen_cf)
-        res_cc = ce.evaluate_passed_pawns(pb_cc, occ_cc, np.uint64(0), np.uint64(0), w_passed, b_passed, 36, 63, ce._DUMMY_EW, False)
-        res_cf = ce.evaluate_passed_pawns(pb_cf, occ_cf, np.uint64(0), np.uint64(0), w_passed, b_passed, 0, 63, ce._DUMMY_EW, False)
+        res_cc = ce.evaluate_passed_pawns(pb_cc, occ_cc, np.uint64(0), np.uint64(0), w_passed, b_passed, 36, 63, ce.DEFAULT_EVAL_WEIGHTS)
+        res_cf = ce.evaluate_passed_pawns(pb_cf, occ_cf, np.uint64(0), np.uint64(0), w_passed, b_passed, 0, 63, ce.DEFAULT_EVAL_WEIGHTS)
         delta_cand = res_cc[1] - res_cf[1]
 
         self.assertGreater(delta_true, 0)
@@ -231,33 +231,33 @@ class TestPassedPawnOrder(unittest.TestCase):
 
         # 1a. White Pe5 (sq=36) vs Black Pd6 (sq=43): cond_a lever passed pawn
         pb1, _, gs1 = parse_fen('4k3/8/3p4/4P3/8/8/8/4K3 w - - 0 1')
-        res1 = evaluate_pawn_structure(pb1, gs1[1], ce._DUMMY_EW, False)
+        res1 = evaluate_pawn_structure(pb1, gs1[1], ce.DEFAULT_EVAL_WEIGHTS)
         self.assertNotEqual(res1[6] & (np.uint64(1) << np.uint64(36)), 0)
 
         # 1b. White Pe5 (sq=36) with Black Pd4 (sq=27) behind it: still passed!
         pb1b, _, gs1b = parse_fen('4k3/8/8/4P3/3p4/8/8/4K3 w - - 0 1')
-        res1b = evaluate_pawn_structure(pb1b, gs1b[1], ce._DUMMY_EW, False)
+        res1b = evaluate_pawn_structure(pb1b, gs1b[1], ce.DEFAULT_EVAL_WEIGHTS)
         self.assertNotEqual(res1b[6] & (np.uint64(1) << np.uint64(36)), 0)
 
         # 2. White Pd4 (27) + Pe4 (28) phalanx vs Black Pd6 (43): cond_b makes Pe4 passed
         pb2, _, gs2 = parse_fen('4k3/8/3p4/8/3PP3/8/8/4K3 w - - 0 1')
-        res2 = evaluate_pawn_structure(pb2, gs2[1], ce._DUMMY_EW, False)
+        res2 = evaluate_pawn_structure(pb2, gs2[1], ce.DEFAULT_EVAL_WEIGHTS)
         self.assertNotEqual(res2[6] & (np.uint64(1) << np.uint64(28)), 0)
 
         # 3a. Backward White Pe3 (sq=20) stopped by Black Pd5 (sq=35) attacking e4 (sq=28)
         # Span should contain d4/f4 base attacks only, NOT forward span squares like d6 (sq=43).
         pb3, _, gs3 = parse_fen('4k3/8/8/3p4/8/4P3/8/4K3 w - - 0 1')
-        res3 = evaluate_pawn_structure(pb3, gs3[1], ce._DUMMY_EW, False)
+        res3 = evaluate_pawn_structure(pb3, gs3[1], ce.DEFAULT_EVAL_WEIGHTS)
         self.assertEqual(res3[8] & (np.uint64(1) << np.uint64(43)), 0)
 
         # 3b. Black mirror: Black Pd5 (sq=35) facing White Pe4 (sq=28) lever -> Pd5 is passed
         pb4, _, gs4 = parse_fen('4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1')
-        res4 = evaluate_pawn_structure(pb4, gs4[1], ce._DUMMY_EW, False)
+        res4 = evaluate_pawn_structure(pb4, gs4[1], ce.DEFAULT_EVAL_WEIGHTS)
         self.assertNotEqual(res4[7] & (np.uint64(1) << np.uint64(35)), 0)
 
         # Black Pd6 (sq=43) stopped by White Pe4 (sq=28) attacking d5 -> backward, lacks e3 (sq=20) span
         pb5, _, gs5 = parse_fen('4k3/8/3p4/8/4P3/8/8/4K3 w - - 0 1')
-        res5 = evaluate_pawn_structure(pb5, gs5[1], ce._DUMMY_EW, False)
+        res5 = evaluate_pawn_structure(pb5, gs5[1], ce.DEFAULT_EVAL_WEIGHTS)
         self.assertEqual(res5[9] & (np.uint64(1) << np.uint64(20)), 0)
 
 

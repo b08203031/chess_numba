@@ -202,7 +202,6 @@ def uci_loop():
                 global_search_context.static_eval_stack.fill(0)
                 global_search_context.reduction_stack.fill(0)
                 global_search_context.tt_pv_stack.fill(False)
-                global_search_context.follow_pv_stack.fill(False)
                 global_search_context.last_iteration_pv.fill(0)
                 global_search_context.last_iteration_pv_len = np.int32(0)
                 global_search_context.nodes_searched = np.uint64(0)

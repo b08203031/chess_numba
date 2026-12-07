@@ -642,530 +642,287 @@ def _get_specialized_scale_factor(
     wp, wn, wb, wr, wq, bp, bn, bb, br, bq,
     w_minor_major, b_minor_major, wk_sq, bk_sq,
 ):
-    # 1. KBPsK (King + Bishop + Pawns vs King)
-    # SF11 endgame.cpp lines 334-394
-    if strong_side == 0 and w_minor_major == 1 and wb == 1 and b_minor_major == 0 and wp > 0:
-        wb_sq = get_lsb_index(piece_bbs[2])
-        all_on_a = (piece_bbs[0] & ~FILE_MASKS[0]) == np.uint64(0)
-        all_on_h = (piece_bbs[0] & ~FILE_MASKS[7]) == np.uint64(0)
-        wb_color = ((wb_sq % 8) + (wb_sq // 8)) & 1
-        
-        # A/H rook pawn + wrong-colored bishop: defending king near queening square
-        if all_on_a:
-            if wb_color == 0:  # Dark bishop vs White a8 (light)
-                if CHEBYSHEV_DISTANCE[bk_sq, 56] <= 1:
-                    return SCALE_FACTOR_DRAW
-                if bp == 0:
-                    pw_temp = piece_bbs[0]
-                    front_wp_rank = -1
-                    while pw_temp != np.uint64(0):
-                        sq = get_lsb_index(pw_temp)
-                        if sq // 8 > front_wp_rank:
-                            front_wp_rank = sq // 8
-                        pw_temp &= np.uint64(pw_temp - 1)
-                    # 兵到 a6 (rank 5) 即會控制淺色格 b7，故必須在兵抵達 a6 前卡進角格區
-                    steps_to_a6 = 3 if front_wp_rank == 1 else (5 - front_wp_rank)
-                    weak_tempo = 1 if game_state[0] == 1 else 0
-                    dist_weak = CHEBYSHEV_DISTANCE[bk_sq, 56] - weak_tempo
-                    dist_strong = CHEBYSHEV_DISTANCE[wk_sq, 56] - (1 - weak_tempo)
-                    weak_not_behind = not (bk_sq % 8 <= 1 and bk_sq // 8 <= front_wp_rank)
-                    if weak_not_behind and dist_weak <= steps_to_a6 and dist_weak < dist_strong - 1:
-                        return SCALE_FACTOR_DRAW
-        elif all_on_h:
-            if wb_color == 1:  # Light bishop vs White h8 (dark)
-                if CHEBYSHEV_DISTANCE[bk_sq, 63] <= 1:
-                    return SCALE_FACTOR_DRAW
-                if bp == 0:
-                    pw_temp = piece_bbs[0]
-                    front_wp_rank = -1
-                    while pw_temp != np.uint64(0):
-                        sq = get_lsb_index(pw_temp)
-                        if sq // 8 > front_wp_rank:
-                            front_wp_rank = sq // 8
-                        pw_temp &= np.uint64(pw_temp - 1)
-                    steps_to_h6 = 3 if front_wp_rank == 1 else (5 - front_wp_rank)
-                    weak_tempo = 1 if game_state[0] == 1 else 0
-                    dist_weak = CHEBYSHEV_DISTANCE[bk_sq, 63] - weak_tempo
-                    dist_strong = CHEBYSHEV_DISTANCE[wk_sq, 63] - (1 - weak_tempo)
-                    weak_not_behind = not (bk_sq % 8 >= 6 and bk_sq // 8 <= front_wp_rank)
-                    if weak_not_behind and dist_weak <= steps_to_h6 and dist_weak < dist_strong - 1:
-                        return SCALE_FACTOR_DRAW
+    weak_side = 1 - strong_side
+    if strong_side == 0:
+        s_off, w_off = 0, 6
+        sp, sn, sb, sr, s_q, s_mm = wp, wn, wb, wr, wq, w_minor_major
+        ep, en, eb, er, w_mm = bp, bn, bb, br, b_minor_major
+        sk_sq, ek_sq = wk_sq, bk_sq
+    else:
+        s_off, w_off = 6, 0
+        sp, sn, sb, sr, s_q, s_mm = bp, bn, bb, br, bq, b_minor_major
+        ep, en, eb, er, w_mm = wp, wn, wb, wr, w_minor_major
+        sk_sq, ek_sq = bk_sq, wk_sq
 
-        # B/G file case: if weak side has a pawn blocking on 7th rank with a weak king nearby
-        # SF11 endgame.cpp lines 359-392
-        # SF11: !(pos.pieces(PAWN) & ~file_bb(pawnsFile)) -> pawns of BOTH colors on that file.
-        all_pawns = piece_bbs[0] | piece_bbs[6]
+    sp_bb = piece_bbs[s_off]
+    ep_bb = piece_bbs[w_off]
+    rel_sk_sq = relative_square(strong_side, sk_sq)
+    rel_ek_sq = relative_square(strong_side, ek_sq)
+
+    # 1. KBPsK (King + Bishop + Pawns vs King) - SF11 endgame.cpp lines 334-394
+    if s_mm == 1 and sb == 1 and w_mm == 0 and sp > 0:
+        sb_sq = get_lsb_index(piece_bbs[s_off + 2])
+        rel_sb_sq = relative_square(strong_side, sb_sq)
+        sb_color = ((rel_sb_sq % 8) + (rel_sb_sq // 8)) & 1
+        all_on_a = (sp_bb & ~FILE_MASKS[0]) == np.uint64(0)
+        all_on_h = (sp_bb & ~FILE_MASKS[7]) == np.uint64(0)
+
+        # A/H rook pawn + wrong-colored bishop: defending king near queening square
+        wrong_corner = -1
+        if all_on_a and sb_color == 0:
+            wrong_corner = 56
+        elif all_on_h and sb_color == 1:
+            wrong_corner = 63
+        if wrong_corner != -1:
+            if CHEBYSHEV_DISTANCE[rel_ek_sq, wrong_corner] <= 1:
+                return SCALE_FACTOR_DRAW
+            if ep == 0:
+                p_temp = sp_bb
+                front_sp_rank = -1
+                while p_temp != np.uint64(0):
+                    r_sq = relative_square(strong_side, get_lsb_index(p_temp))
+                    if r_sq // 8 > front_sp_rank:
+                        front_sp_rank = r_sq // 8
+                    p_temp &= np.uint64(p_temp - 1)
+                steps_to_6 = 3 if front_sp_rank == 1 else (5 - front_sp_rank)
+                weak_tempo = 1 if game_state[0] == weak_side else 0
+                dist_weak = CHEBYSHEV_DISTANCE[rel_ek_sq, wrong_corner] - weak_tempo
+                dist_strong = CHEBYSHEV_DISTANCE[rel_sk_sq, wrong_corner] - (1 - weak_tempo)
+                weak_file_ok = (rel_ek_sq % 8 <= 1) if wrong_corner == 56 else (rel_ek_sq % 8 >= 6)
+                weak_not_behind = not (weak_file_ok and rel_ek_sq // 8 <= front_sp_rank)
+                if weak_not_behind and dist_weak <= steps_to_6 and dist_weak < dist_strong - 1:
+                    return SCALE_FACTOR_DRAW
+
+        # B/G file case: weak pawn blocking on 7th rank with weak king nearby
+        all_pawns = sp_bb | ep_bb
         all_on_b = (all_pawns & ~FILE_MASKS[1]) == np.uint64(0)
         all_on_g = (all_pawns & ~FILE_MASKS[6]) == np.uint64(0)
-        if (all_on_b or all_on_g) and bp >= 1:
-            # Find black's frontmost pawn (highest rank = most advanced from white's view)
-            pb_temp = piece_bbs[6]
+        if (all_on_b or all_on_g) and ep >= 1:
+            p_temp = ep_bb
             front_rank = -1
             front_sq = 0
-            while pb_temp != np.uint64(0):
-                sq = get_lsb_index(pb_temp)
-                if sq // 8 > front_rank:
-                    front_rank = sq // 8
+            while p_temp != np.uint64(0):
+                sq = get_lsb_index(p_temp)
+                r_rk = relative_square(strong_side, sq) // 8
+                if r_rk > front_rank:
+                    front_rank = r_rk
                     front_sq = sq
-                pb_temp &= np.uint64(pb_temp - 1)
-            # weak pawn on 7th rank (rank index 6), blocked by white pawn directly below it
+                p_temp &= np.uint64(p_temp - 1)
             if front_rank == 6:
-                block_sq = front_sq - 8
-                has_block = (piece_bbs[0] & (np.uint64(1) << np.uint64(block_sq))) != np.uint64(0)
-                if has_block:
-                    bishop_wrong = opposite_colors(wb_sq, front_sq)
-                    if bishop_wrong or wp == 1:
-                        strong_king_dist = CHEBYSHEV_DISTANCE[front_sq, wk_sq]
-                        weak_king_dist = CHEBYSHEV_DISTANCE[front_sq, bk_sq]
-                        # Weak king on 7th/8th rank, close to blockade, not further than strong king
-                        if bk_sq // 8 >= 6 and weak_king_dist <= 2 and weak_king_dist <= strong_king_dist:
+                block_sq = front_sq - 8 if strong_side == 0 else front_sq + 8
+                if (sp_bb & (np.uint64(1) << np.uint64(block_sq))) != np.uint64(0):
+                    if opposite_colors(sb_sq, front_sq) or sp == 1:
+                        strong_king_dist = CHEBYSHEV_DISTANCE[front_sq, sk_sq]
+                        weak_king_dist = CHEBYSHEV_DISTANCE[front_sq, ek_sq]
+                        if rel_ek_sq // 8 >= 6 and weak_king_dist <= 2 and weak_king_dist <= strong_king_dist:
                             return SCALE_FACTOR_DRAW
 
-    if strong_side == 1 and b_minor_major == 1 and bb == 1 and w_minor_major == 0 and bp > 0:
-        bb_sq = get_lsb_index(piece_bbs[8])
-        all_on_a = (piece_bbs[6] & ~FILE_MASKS[0]) == np.uint64(0)
-        all_on_h = (piece_bbs[6] & ~FILE_MASKS[7]) == np.uint64(0)
-        bb_color = ((bb_sq % 8) + (bb_sq // 8)) & 1
-        
-        # A/H rook pawn + wrong-colored bishop
-        if all_on_a:
-            if bb_color == 1:  # Light bishop vs Black a1 (dark)
-                if CHEBYSHEV_DISTANCE[wk_sq, 0] <= 1:
-                    return SCALE_FACTOR_DRAW
-                if wp == 0:
-                    pb_temp = piece_bbs[6]
-                    front_bp_rank = 8
-                    while pb_temp != np.uint64(0):
-                        sq = get_lsb_index(pb_temp)
-                        if sq // 8 < front_bp_rank:
-                            front_bp_rank = sq // 8
-                        pb_temp &= np.uint64(pb_temp - 1)
-                    steps_to_a3 = 3 if front_bp_rank == 6 else (front_bp_rank - 2)
-                    weak_tempo = 1 if game_state[0] == 0 else 0
-                    dist_weak = CHEBYSHEV_DISTANCE[wk_sq, 0] - weak_tempo
-                    dist_strong = CHEBYSHEV_DISTANCE[bk_sq, 0] - (1 - weak_tempo)
-                    weak_not_behind = not (wk_sq % 8 <= 1 and wk_sq // 8 >= front_bp_rank)
-                    if weak_not_behind and dist_weak <= steps_to_a3 and dist_weak < dist_strong - 1:
-                        return SCALE_FACTOR_DRAW
-        elif all_on_h:
-            if bb_color == 0:  # Dark bishop vs Black h1 (light)
-                if CHEBYSHEV_DISTANCE[wk_sq, 7] <= 1:
-                    return SCALE_FACTOR_DRAW
-                if wp == 0:
-                    pb_temp = piece_bbs[6]
-                    front_bp_rank = 8
-                    while pb_temp != np.uint64(0):
-                        sq = get_lsb_index(pb_temp)
-                        if sq // 8 < front_bp_rank:
-                            front_bp_rank = sq // 8
-                        pb_temp &= np.uint64(pb_temp - 1)
-                    steps_to_h3 = 3 if front_bp_rank == 6 else (front_bp_rank - 2)
-                    weak_tempo = 1 if game_state[0] == 0 else 0
-                    dist_weak = CHEBYSHEV_DISTANCE[wk_sq, 7] - weak_tempo
-                    dist_strong = CHEBYSHEV_DISTANCE[bk_sq, 7] - (1 - weak_tempo)
-                    weak_not_behind = not (wk_sq % 8 >= 6 and wk_sq // 8 >= front_bp_rank)
-                    if weak_not_behind and dist_weak <= steps_to_h3 and dist_weak < dist_strong - 1:
-                        return SCALE_FACTOR_DRAW
-
-        # B/G file case (mirror of white's case)
-        all_pawns = piece_bbs[0] | piece_bbs[6]
-        all_on_b = (all_pawns & ~FILE_MASKS[1]) == np.uint64(0)
-        all_on_g = (all_pawns & ~FILE_MASKS[6]) == np.uint64(0)
-        if (all_on_b or all_on_g) and wp >= 1:
-            # Find white's frontmost pawn (lowest rank = most advanced from black's view)
-            pw_temp = piece_bbs[0]
-            front_rank = 8
-            front_sq = 0
-            while pw_temp != np.uint64(0):
-                sq = get_lsb_index(pw_temp)
-                if sq // 8 < front_rank:
-                    front_rank = sq // 8
-                    front_sq = sq
-                pw_temp &= np.uint64(pw_temp - 1)
-            # Weak (white) pawn on 2nd rank (rank index 1), blocked by black pawn directly above
-            if front_rank == 1:
-                block_sq = front_sq + 8
-                has_block = (piece_bbs[6] & (np.uint64(1) << np.uint64(block_sq))) != np.uint64(0)
-                if has_block:
-                    bishop_wrong = opposite_colors(bb_sq, front_sq)
-                    if bishop_wrong or bp == 1:
-                        strong_king_dist = CHEBYSHEV_DISTANCE[front_sq, bk_sq]
-                        weak_king_dist = CHEBYSHEV_DISTANCE[front_sq, wk_sq]
-                        if wk_sq // 8 <= 1 and weak_king_dist <= 2 and weak_king_dist <= strong_king_dist:
-                            return SCALE_FACTOR_DRAW
-                    
-    # 2. KBPKB (King + Bishop + Pawn vs King + Bishop)
-    # SF11 endgame.cpp lines 619-645
-    if strong_side == 0 and w_minor_major == 1 and wb == 1 and wp == 1 and b_minor_major == 1 and bb == 1 and bp == 0:
-        wb_sq = get_lsb_index(piece_bbs[2])
-        bb_sq = get_lsb_index(piece_bbs[8])
-        wb_color = ((wb_sq % 8) + (wb_sq // 8)) & 1
-        bb_color = ((bb_sq % 8) + (bb_sq // 8)) & 1
-        p_sq = get_lsb_index(piece_bbs[0])
-        # Case 1: Defending king blocks the pawn and cannot be driven away
-        if (bk_sq % 8 == p_sq % 8
-                and p_sq // 8 < bk_sq // 8
-                and (opposite_colors(bk_sq, wb_sq) or bk_sq // 8 <= 5)):
+    # 2. KBPKB (King + Bishop + Pawn vs King + Bishop) - SF11 endgame.cpp lines 619-645
+    if s_mm == 1 and sb == 1 and sp == 1 and w_mm == 1 and eb == 1 and ep == 0:
+        sb_sq = get_lsb_index(piece_bbs[s_off + 2])
+        eb_sq = get_lsb_index(piece_bbs[w_off + 2])
+        rel_p_sq = relative_square(strong_side, get_lsb_index(sp_bb))
+        if (rel_ek_sq % 8 == rel_p_sq % 8
+                and rel_p_sq // 8 < rel_ek_sq // 8
+                and (opposite_colors(ek_sq, sb_sq) or rel_ek_sq // 8 <= 5)):
             return SCALE_FACTOR_DRAW
-        # Case 2: Opposite colored bishops
-        if wb_color != bb_color:
+        if opposite_colors(sb_sq, eb_sq):
             return SCALE_FACTOR_DRAW
 
-    if strong_side == 1 and b_minor_major == 1 and bb == 1 and bp == 1 and w_minor_major == 1 and wb == 1 and wp == 0:
-        wb_sq = get_lsb_index(piece_bbs[2])
-        bb_sq = get_lsb_index(piece_bbs[8])
-        wb_color = ((wb_sq % 8) + (wb_sq // 8)) & 1
-        bb_color = ((bb_sq % 8) + (bb_sq // 8)) & 1
-        p_sq = get_lsb_index(piece_bbs[6])
-        # Case 1: Defending king blocks the pawn (black moves down, relative rank)
-        if (wk_sq % 8 == p_sq % 8
-                and p_sq // 8 > wk_sq // 8
-                and (opposite_colors(wk_sq, bb_sq) or wk_sq // 8 >= 2)):
-            return SCALE_FACTOR_DRAW
-        # Case 2: Opposite colored bishops
-        if wb_color != bb_color:
-            return SCALE_FACTOR_DRAW
-
-    # KPsK (King + 2+ Pawns vs King on same rook file)
-    # SF11 endgame.cpp lines 596-616
-    if strong_side == 0 and w_minor_major == 0 and wp >= 2 and b_minor_major == 0 and bp == 0:
-        all_on_a = (piece_bbs[0] & ~FILE_MASKS[0]) == np.uint64(0)
-        all_on_h = (piece_bbs[0] & ~FILE_MASKS[7]) == np.uint64(0)
+    # KPsK (King + 2+ Pawns vs King on same rook file) - SF11 endgame.cpp lines 596-616
+    if s_mm == 0 and sp >= 2 and w_mm == 0 and ep == 0:
+        all_on_a = (sp_bb & ~FILE_MASKS[0]) == np.uint64(0)
+        all_on_h = (sp_bb & ~FILE_MASKS[7]) == np.uint64(0)
         if all_on_a or all_on_h:
             p_file = 0 if all_on_a else 7
-            if abs(bk_sq % 8 - p_file) <= 1:
-                pw_temp = piece_bbs[0]
+            if abs(rel_ek_sq % 8 - p_file) <= 1:
+                p_temp = sp_bb
                 ok = True
-                while pw_temp:
-                    sq = get_lsb_index(pw_temp)
-                    if sq // 8 >= bk_sq // 8:
+                ek_rk = rel_ek_sq // 8
+                while p_temp:
+                    if relative_square(strong_side, get_lsb_index(p_temp)) // 8 >= ek_rk:
                         ok = False
                         break
-                    pw_temp &= pw_temp - np.uint64(1)
+                    p_temp &= p_temp - np.uint64(1)
                 if ok:
                     return SCALE_FACTOR_DRAW
 
-    if strong_side == 1 and b_minor_major == 0 and bp >= 2 and w_minor_major == 0 and wp == 0:
-        all_on_a = (piece_bbs[6] & ~FILE_MASKS[0]) == np.uint64(0)
-        all_on_h = (piece_bbs[6] & ~FILE_MASKS[7]) == np.uint64(0)
-        if all_on_a or all_on_h:
-            p_file = 0 if all_on_a else 7
-            if abs(wk_sq % 8 - p_file) <= 1:
-                pb_temp = piece_bbs[6]
-                ok = True
-                while pb_temp:
-                    sq = get_lsb_index(pb_temp)
-                    if sq // 8 <= wk_sq // 8:
-                        ok = False
-                        break
-                    pb_temp &= pb_temp - np.uint64(1)
-                if ok:
-                    return SCALE_FACTOR_DRAW
-
-    # KPKP (King + Pawn vs King + Pawn)
-    # SF11 endgame.cpp lines 786-806
+    # KPKP (King + Pawn vs King + Pawn) - SF11 endgame.cpp lines 786-806
     if w_minor_major == 0 and b_minor_major == 0 and wp == 1 and bp == 1:
-        stm = int(game_state[0])
-        if strong_side == 0:
-            psq = get_lsb_index(piece_bbs[0])
-            wksq = normalize_square(wk_sq, 0, psq)
-            bksq = normalize_square(bk_sq, 0, psq)
-            npsq = normalize_square(psq, 0, psq)
-            us = np.int32(0) if stm == 0 else np.int32(1)
-        else:
-            psq = get_lsb_index(piece_bbs[6])
-            wksq = normalize_square(bk_sq, 1, psq)
-            bksq = normalize_square(wk_sq, 1, psq)
-            npsq = normalize_square(psq, 1, psq)
-            us = np.int32(0) if stm == 1 else np.int32(1)
+        psq = get_lsb_index(sp_bb)
+        wksq = normalize_square(sk_sq, strong_side, psq)
+        bksq = normalize_square(ek_sq, strong_side, psq)
+        npsq = normalize_square(psq, strong_side, psq)
+        us = np.int32(0) if int(game_state[0]) == strong_side else np.int32(1)
         if (npsq // 8) >= 4 and (npsq % 8) != 0:
             return np.int32(-1)
         return np.int32(-1) if kpk_bitbase_probe(wksq, npsq, bksq, us) else SCALE_FACTOR_DRAW
 
-    # KNPKB (Knight + Pawn vs Bishop)
-    # SF11 endgame.cpp lines 758-776
-    if strong_side == 0 and w_minor_major == 1 and wn == 1 and wp == 1 and b_minor_major == 1 and bb == 1 and bp == 0:
-        p_sq = get_lsb_index(piece_bbs[0])
-        b_sq = get_lsb_index(piece_bbs[8])
+    # KNPKB (Knight + Pawn vs Bishop) - SF11 endgame.cpp lines 758-776
+    if s_mm == 1 and sn == 1 and sp == 1 and w_mm == 1 and eb == 1 and ep == 0:
+        p_sq = get_lsb_index(sp_bb)
+        b_sq = get_lsb_index(piece_bbs[w_off + 2])
         b_attacks = get_bishop_attacks(b_sq, occupancy_bbs[2])
         p_file = p_sq % 8
         p_rank = p_sq // 8
-        forward_mask = FILE_MASKS[p_file] & ~((np.uint64(1) << np.uint64((p_rank + 1) * 8)) - np.uint64(1))
+        if strong_side == 0:
+            forward_mask = FILE_MASKS[p_file] & ~((np.uint64(1) << np.uint64((p_rank + 1) * 8)) - np.uint64(1))
+        else:
+            forward_mask = FILE_MASKS[p_file] & ((np.uint64(1) << np.uint64(p_rank * 8)) - np.uint64(1))
         if b_attacks & forward_mask:
-            return np.int32(CHEBYSHEV_DISTANCE[bk_sq, p_sq])
+            return np.int32(CHEBYSHEV_DISTANCE[ek_sq, p_sq])
 
-    if strong_side == 1 and b_minor_major == 1 and bn == 1 and bp == 1 and w_minor_major == 1 and wb == 1 and wp == 0:
-        p_sq = get_lsb_index(piece_bbs[6])
-        b_sq = get_lsb_index(piece_bbs[2])
-        b_attacks = get_bishop_attacks(b_sq, occupancy_bbs[2])
-        p_file = p_sq % 8
-        p_rank = p_sq // 8
-        forward_mask = FILE_MASKS[p_file] & ((np.uint64(1) << np.uint64(p_rank * 8)) - np.uint64(1))
-        if b_attacks & forward_mask:
-            return np.int32(CHEBYSHEV_DISTANCE[wk_sq, p_sq])
-
-    # KBPPKB (Bishop + 2 Pawns vs Bishop, opposite-colored)
-    # SF11 endgame.cpp lines 649-713
-    if strong_side == 0 and w_minor_major == 1 and wb == 1 and wp == 2 and b_minor_major == 1 and bb == 1 and bp == 0:
-        wbsq = get_lsb_index(piece_bbs[2])
-        bbsq = get_lsb_index(piece_bbs[8])
-        if opposite_colors(wbsq, bbsq):
-            pw_temp = piece_bbs[0]
-            psq1 = get_lsb_index(pw_temp)
-            pw_temp &= pw_temp - np.uint64(1)
-            psq2 = get_lsb_index(pw_temp)
+    # KBPPKB (Bishop + 2 Pawns vs Bishop, opposite-colored) - SF11 endgame.cpp lines 649-713
+    if s_mm == 1 and sb == 1 and sp == 2 and w_mm == 1 and eb == 1 and ep == 0:
+        sb_sq = get_lsb_index(piece_bbs[s_off + 2])
+        eb_sq = get_lsb_index(piece_bbs[w_off + 2])
+        if opposite_colors(sb_sq, eb_sq):
+            p_temp = sp_bb
+            psq1 = relative_square(strong_side, get_lsb_index(p_temp))
+            p_temp &= p_temp - np.uint64(1)
+            psq2 = relative_square(strong_side, get_lsb_index(p_temp))
             if psq1 // 8 > psq2 // 8:
-                blockSq1 = psq1 + 8
-                blockSq2 = (psq2 % 8) + (psq1 // 8) * 8
+                rblock1 = psq1 + 8
+                rblock2 = (psq2 % 8) + (psq1 // 8) * 8
             else:
-                blockSq1 = psq2 + 8
-                blockSq2 = (psq1 % 8) + (psq2 // 8) * 8
+                rblock1 = psq2 + 8
+                rblock2 = (psq1 % 8) + (psq2 // 8) * 8
+            rel_eb_sq = relative_square(strong_side, eb_sq)
             file_dist = abs(psq1 % 8 - psq2 % 8)
             if file_dist == 0:
-                if bk_sq % 8 == blockSq1 % 8 and bk_sq // 8 >= blockSq1 // 8 and opposite_colors(bk_sq, wbsq):
+                if rel_ek_sq % 8 == rblock1 % 8 and rel_ek_sq // 8 >= rblock1 // 8 and opposite_colors(rel_ek_sq, sb_sq ^ (56 if strong_side == 1 else 0)):
                     return SCALE_FACTOR_DRAW
             elif file_dist == 1:
-                b_attacks = get_bishop_attacks(bbsq, occupancy_bbs[2])
+                eb_attacks = get_bishop_attacks(eb_sq, occupancy_bbs[2])
+                block1_sq = relative_square(strong_side, rblock1)
+                block2_sq = relative_square(strong_side, rblock2)
                 rank_dist = abs(psq1 // 8 - psq2 // 8)
-                if bk_sq == blockSq1 and opposite_colors(bk_sq, wbsq):
-                    if bbsq == blockSq2 or (b_attacks & (np.uint64(1) << np.uint64(blockSq2))) or rank_dist >= 2:
+                if rel_ek_sq == rblock1 and opposite_colors(ek_sq, sb_sq):
+                    if rel_eb_sq == rblock2 or (eb_attacks & (np.uint64(1) << np.uint64(block2_sq))) or rank_dist >= 2:
                         return SCALE_FACTOR_DRAW
-                elif bk_sq == blockSq2 and opposite_colors(bk_sq, wbsq):
-                    if bbsq == blockSq1 or (b_attacks & (np.uint64(1) << np.uint64(blockSq1))):
+                elif rel_ek_sq == rblock2 and opposite_colors(ek_sq, sb_sq):
+                    if rel_eb_sq == rblock1 or (eb_attacks & (np.uint64(1) << np.uint64(block1_sq))):
                         return SCALE_FACTOR_DRAW
 
-    if strong_side == 1 and b_minor_major == 1 and bb == 1 and bp == 2 and w_minor_major == 1 and wb == 1 and wp == 0:
-        wbsq = get_lsb_index(piece_bbs[2])
-        bbsq = get_lsb_index(piece_bbs[8])
-        if opposite_colors(wbsq, bbsq):
-            pb_temp = piece_bbs[6]
-            psq1 = get_lsb_index(pb_temp)
-            pb_temp &= pb_temp - np.uint64(1)
-            psq2 = get_lsb_index(pb_temp)
-            if psq1 // 8 < psq2 // 8:
-                blockSq1 = psq1 - 8
-                blockSq2 = (psq2 % 8) + (psq1 // 8) * 8
-            else:
-                blockSq1 = psq2 - 8
-                blockSq2 = (psq1 % 8) + (psq2 // 8) * 8
-            file_dist = abs(psq1 % 8 - psq2 % 8)
-            if file_dist == 0:
-                if wk_sq % 8 == blockSq1 % 8 and wk_sq // 8 <= blockSq1 // 8 and opposite_colors(wk_sq, bbsq):
-                    return SCALE_FACTOR_DRAW
-            elif file_dist == 1:
-                w_attacks = get_bishop_attacks(wbsq, occupancy_bbs[2])
-                rank_dist = abs(psq1 // 8 - psq2 // 8)
-                if wk_sq == blockSq1 and opposite_colors(wk_sq, bbsq):
-                    if wbsq == blockSq2 or (w_attacks & (np.uint64(1) << np.uint64(blockSq2))) or rank_dist >= 2:
-                        return SCALE_FACTOR_DRAW
-                elif wk_sq == blockSq2 and opposite_colors(wk_sq, bbsq):
-                    if wbsq == blockSq1 or (w_attacks & (np.uint64(1) << np.uint64(blockSq1))):
-                        return SCALE_FACTOR_DRAW
-
-    # KRPPKRP (Rook + 2 Pawns vs Rook + Pawn)
-    # SF11 endgame.cpp lines 567-593
-    if strong_side == 0 and w_minor_major == 1 and wr == 1 and wp == 2 and b_minor_major == 1 and br == 1 and bp == 1:
-        pw_temp = piece_bbs[0]
-        wpsq1 = get_lsb_index(pw_temp)
-        pw_temp &= pw_temp - np.uint64(1)
-        wpsq2 = get_lsb_index(pw_temp)
-        bp_bb = piece_bbs[6]
-        if not (is_pawn_passed_on_the_fly(wpsq1, 0, bp_bb) or is_pawn_passed_on_the_fly(wpsq2, 0, bp_bb)):
-            r = max(wpsq1 // 8, wpsq2 // 8)
-            if (abs(bk_sq % 8 - wpsq1 % 8) <= 1
-                    and abs(bk_sq % 8 - wpsq2 % 8) <= 1
-                    and bk_sq // 8 > r):
+    # KRPPKRP (Rook + 2 Pawns vs Rook + Pawn) - SF11 endgame.cpp lines 567-593
+    if s_mm == 1 and sr == 1 and sp == 2 and w_mm == 1 and er == 1 and ep == 1:
+        p_temp = sp_bb
+        psq1 = get_lsb_index(p_temp)
+        p_temp &= p_temp - np.uint64(1)
+        psq2 = get_lsb_index(p_temp)
+        if not (is_pawn_passed_on_the_fly(psq1, strong_side, ep_bb) or is_pawn_passed_on_the_fly(psq2, strong_side, ep_bb)):
+            r = max(relative_square(strong_side, psq1) // 8, relative_square(strong_side, psq2) // 8)
+            if (abs(ek_sq % 8 - psq1 % 8) <= 1
+                    and abs(ek_sq % 8 - psq2 % 8) <= 1
+                    and (rel_ek_sq // 8) > r):
                 if 0 < r < 6:
                     return _KRPPKRP_SCALE[r]
 
-    if strong_side == 1 and b_minor_major == 1 and br == 1 and bp == 2 and w_minor_major == 1 and wr == 1 and wp == 1:
-        pb_temp = piece_bbs[6]
-        wpsq1 = get_lsb_index(pb_temp)
-        pb_temp &= pb_temp - np.uint64(1)
-        wpsq2 = get_lsb_index(pb_temp)
-        wp_bb = piece_bbs[0]
-        if not (is_pawn_passed_on_the_fly(wpsq1, 1, wp_bb) or is_pawn_passed_on_the_fly(wpsq2, 1, wp_bb)):
-            r = max(7 - wpsq1 // 8, 7 - wpsq2 // 8)
-            if (abs(wk_sq % 8 - wpsq1 % 8) <= 1
-                    and abs(wk_sq % 8 - wpsq2 % 8) <= 1
-                    and (7 - wk_sq // 8) > r):
-                if 0 < r < 6:
-                    return _KRPPKRP_SCALE[r]
-
-    # 3. KBPKN (King + Bishop + Pawn vs King + Knight)
-    # SF11 endgame.cpp lines 716-736
-    # Draw if defending king blocks pawn's file while in front, AND
-    # (king is on opposite color to bishop, OR king is not yet on 7th rank)
-    if strong_side == 0 and w_minor_major == 1 and wb == 1 and wp == 1 and b_minor_major == 1 and bn == 1 and bp == 0:
-        wb_sq = get_lsb_index(piece_bbs[2])
-        p_sq = get_lsb_index(piece_bbs[0])
-        if (bk_sq % 8 == p_sq % 8
-                and p_sq // 8 < bk_sq // 8  # king in front of pawn
-                and (opposite_colors(bk_sq, wb_sq) or bk_sq // 8 <= 5)):  # rel_rank <= RANK_6
+    # 3. KBPKN (King + Bishop + Pawn vs King + Knight) - SF11 endgame.cpp lines 716-736
+    if s_mm == 1 and sb == 1 and sp == 1 and w_mm == 1 and en == 1 and ep == 0:
+        sb_sq = get_lsb_index(piece_bbs[s_off + 2])
+        rel_p_sq = relative_square(strong_side, get_lsb_index(sp_bb))
+        if (rel_ek_sq % 8 == rel_p_sq % 8
+                and rel_p_sq // 8 < rel_ek_sq // 8
+                and (opposite_colors(ek_sq, sb_sq) or rel_ek_sq // 8 <= 5)):
             return SCALE_FACTOR_DRAW
 
-    if strong_side == 1 and b_minor_major == 1 and bb == 1 and bp == 1 and w_minor_major == 1 and wn == 1 and wp == 0:
-        bb_sq = get_lsb_index(piece_bbs[8])
-        p_sq = get_lsb_index(piece_bbs[6])
-        if (wk_sq % 8 == p_sq % 8
-                and p_sq // 8 > wk_sq // 8  # king in front of pawn (black pawn moves down)
-                and (opposite_colors(wk_sq, bb_sq) or wk_sq // 8 >= 2)):  # rel_rank <= RANK_6
+    # 4. KNPK (King + Knight + Pawn vs King) - SF11 endgame.cpp lines 739-755
+    if s_mm == 1 and sn == 1 and sp == 1 and w_mm == 0 and ep == 0:
+        sp_sq = get_lsb_index(sp_bb)
+        psq_norm = normalize_square(sp_sq, strong_side, sp_sq)
+        eksq_norm = normalize_square(ek_sq, strong_side, sp_sq)
+        if psq_norm == 48 and CHEBYSHEV_DISTANCE[56, eksq_norm] <= 1:
             return SCALE_FACTOR_DRAW
 
-    # 4. KNPK (King + Knight + Pawn vs King)
-    # SF11 endgame.cpp lines 739-755
-    # Draw only when: normalized pawn is on a7 AND defending king is within 1 of a8
-    if strong_side == 0 and w_minor_major == 1 and wn == 1 and wp == 1 and b_minor_major == 0 and bp == 0:
-        wp_sq = get_lsb_index(piece_bbs[0])
-        wpsq_norm = normalize_square(wp_sq, 0, wp_sq)
-        bksq_norm = normalize_square(bk_sq, 0, wp_sq)
-        if wpsq_norm == 48 and CHEBYSHEV_DISTANCE[56, bksq_norm] <= 1:
-            return SCALE_FACTOR_DRAW
-
-    if strong_side == 1 and b_minor_major == 1 and bn == 1 and bp == 1 and w_minor_major == 0 and wp == 0:
-        bp_sq = get_lsb_index(piece_bbs[6])
-        bpsq_norm = normalize_square(bp_sq, 1, bp_sq)
-        wksq_norm = normalize_square(wk_sq, 1, bp_sq)
-        if bpsq_norm == 48 and CHEBYSHEV_DISTANCE[56, wksq_norm] <= 1:
-            return SCALE_FACTOR_DRAW
-
-    # 3. KRPKB (Rook + Pawn vs Bishop)
-    if strong_side == 0 and w_minor_major == 1 and wr == 1 and wp == 1 and b_minor_major == 1 and bb == 1 and bp == 0:
-        bk_sq_orig = bk_sq
-        bb_sq_orig = get_lsb_index(piece_bbs[8])
-        wp_sq_orig = get_lsb_index(piece_bbs[0])
-        if wp_sq_orig % 8 == 0 or wp_sq_orig % 8 == 7:
-            wksq = normalize_square(wk_sq, 0, wp_sq_orig)
-            ksq = normalize_square(bk_sq_orig, 0, wp_sq_orig)
-            bsq = normalize_square(bb_sq_orig, 0, wp_sq_orig)
-            psq = normalize_square(wp_sq_orig, 0, wp_sq_orig)
+    # 5. KRPKB (Rook + Pawn vs Bishop)
+    if s_mm == 1 and sr == 1 and sp == 1 and w_mm == 1 and eb == 1 and ep == 0:
+        eb_sq_orig = get_lsb_index(piece_bbs[w_off + 2])
+        sp_sq_orig = get_lsb_index(sp_bb)
+        if sp_sq_orig % 8 == 0 or sp_sq_orig % 8 == 7:
+            wksq = normalize_square(sk_sq, strong_side, sp_sq_orig)
+            ksq = normalize_square(ek_sq, strong_side, sp_sq_orig)
+            bsq = normalize_square(eb_sq_orig, strong_side, sp_sq_orig)
+            psq = normalize_square(sp_sq_orig, strong_side, sp_sq_orig)
             rk = psq // 8
             if rk == 4 and not opposite_colors(bsq, psq):
                 d = CHEBYSHEV_DISTANCE[psq + 24, ksq]
                 if d <= 2 and not (d == 0 and ksq == wksq + 16):
                     return 24
-                else:
-                    return 48
+                return 48
             elif rk == 5:
                 prom_sq = psq + 16
                 if CHEBYSHEV_DISTANCE[prom_sq, ksq] <= 1:
                     if abs(bsq // 8 - (psq + 8) // 8) == abs(bsq % 8 - (psq + 8) % 8):
                         if abs(bsq % 8 - psq % 8) >= 2:
                             return 8
-
-    if strong_side == 1 and b_minor_major == 1 and br == 1 and bp == 1 and w_minor_major == 1 and wb == 1 and wp == 0:
-        wk_sq_orig = wk_sq
-        wb_sq_orig = get_lsb_index(piece_bbs[2])
-        bp_sq_orig = get_lsb_index(piece_bbs[6])
-        if bp_sq_orig % 8 == 0 or bp_sq_orig % 8 == 7:
-            wksq = normalize_square(bk_sq, 1, bp_sq_orig)
-            ksq = normalize_square(wk_sq_orig, 1, bp_sq_orig)
-            bsq = normalize_square(wb_sq_orig, 1, bp_sq_orig)
-            psq = normalize_square(bp_sq_orig, 1, bp_sq_orig)
-            rk = psq // 8
-            if rk == 4 and not opposite_colors(bsq, psq):
-                d = CHEBYSHEV_DISTANCE[psq + 24, ksq]
-                if d <= 2 and not (d == 0 and ksq == wksq + 16):
-                    return 24
-                else:
-                    return 48
-            elif rk == 5:
-                prom_sq = psq + 16
-                if CHEBYSHEV_DISTANCE[prom_sq, ksq] <= 1:
-                    if abs(bsq // 8 - (psq + 8) // 8) == abs(bsq % 8 - (psq + 8) % 8):
-                        if abs(bsq % 8 - psq % 8) >= 2:
-                            return 8
-
-    # (Removed Bug #15: a non-SF11 "KRPKN" rule used to zero R+P vs N, drawing won positions.
-    #  SF11 has no KRPKN scale function; generic material/pawn terms decide it.)
 
     # 6. KRPKR (Rook + Pawn vs Rook) - PHILIDOR & GLAURUNG RULES
-    is_krpkr = False
-    strong_side_rp = 0
-    if strong_side == 0 and w_minor_major == 1 and wr == 1 and wp == 1 and b_minor_major == 1 and br == 1 and bp == 0:
-        is_krpkr = True
-        strong_side_rp = 0
-        wksq_orig, bksq_orig = wk_sq, bk_sq
-        wrsq_orig, brsq_orig = get_lsb_index(piece_bbs[3]), get_lsb_index(piece_bbs[9])
-        wpsq_orig = get_lsb_index(piece_bbs[0])
-    elif strong_side == 1 and b_minor_major == 1 and br == 1 and bp == 1 and w_minor_major == 1 and wr == 1 and wp == 0:
-        is_krpkr = True
-        strong_side_rp = 1
-        wksq_orig, bksq_orig = bk_sq, wk_sq
-        wrsq_orig, brsq_orig = get_lsb_index(piece_bbs[9]), get_lsb_index(piece_bbs[3])
-        wpsq_orig = get_lsb_index(piece_bbs[6])
-
-    if is_krpkr:
-        wksq = normalize_square(wksq_orig, strong_side_rp, wpsq_orig)
-        bksq = normalize_square(bksq_orig, strong_side_rp, wpsq_orig)
-        wrsq = normalize_square(wrsq_orig, strong_side_rp, wpsq_orig)
-        wpsq = normalize_square(wpsq_orig, strong_side_rp, wpsq_orig)
-        brsq = normalize_square(brsq_orig, strong_side_rp, wpsq_orig)
+    if s_mm == 1 and sr == 1 and sp == 1 and w_mm == 1 and er == 1 and ep == 0:
+        sr_sq_orig = get_lsb_index(piece_bbs[s_off + 3])
+        er_sq_orig = get_lsb_index(piece_bbs[w_off + 3])
+        sp_sq_orig = get_lsb_index(sp_bb)
+        wksq = normalize_square(sk_sq, strong_side, sp_sq_orig)
+        bksq = normalize_square(ek_sq, strong_side, sp_sq_orig)
+        wrsq = normalize_square(sr_sq_orig, strong_side, sp_sq_orig)
+        wpsq = normalize_square(sp_sq_orig, strong_side, sp_sq_orig)
+        brsq = normalize_square(er_sq_orig, strong_side, sp_sq_orig)
 
         f = wpsq % 8
         r = wpsq // 8
         queening_sq = f + 56
-        side_to_move = game_state[0]
-        tempo = 1 if side_to_move == strong_side_rp else 0
+        tempo = 1 if game_state[0] == strong_side else 0
 
-        # Third-rank defense
-        if (r <= 4 
-            and CHEBYSHEV_DISTANCE[bksq, queening_sq] <= 1 
-            and wksq <= 39 
+        if (r <= 4
+            and CHEBYSHEV_DISTANCE[bksq, queening_sq] <= 1
+            and wksq <= 39
             and (brsq // 8 == 5 or (r <= 2 and wrsq // 8 != 5))):
             return SCALE_FACTOR_DRAW
 
-        # Check from behind
-        if (r == 5 
-            and CHEBYSHEV_DISTANCE[bksq, queening_sq] <= 1 
-            and (wksq // 8) + tempo <= 5 
+        if (r == 5
+            and CHEBYSHEV_DISTANCE[bksq, queening_sq] <= 1
+            and (wksq // 8) + tempo <= 5
             and (brsq // 8 == 0 or (tempo == 0 and abs(brsq % 8 - f) >= 3))):
             return SCALE_FACTOR_DRAW
 
-        # Queening square + rook behind
-        if (r >= 5 
-            and bksq == queening_sq 
-            and brsq // 8 == 0 
+        if (r >= 5
+            and bksq == queening_sq
+            and brsq // 8 == 0
             and (tempo == 0 or CHEBYSHEV_DISTANCE[wksq, wpsq] >= 2)):
             return SCALE_FACTOR_DRAW
 
-        # A7 + A8 corner rule
-        if (wpsq == 48 
-            and wrsq == 56 
-            and (bksq == 55 or bksq == 54) 
-            and brsq % 8 == 0 
+        if (wpsq == 48
+            and wrsq == 56
+            and (bksq == 55 or bksq == 54)
+            and brsq % 8 == 0
             and (brsq // 8 <= 2 or wksq % 8 >= 3 or wksq // 8 <= 4)):
             return SCALE_FACTOR_DRAW
 
-        # King blocks pawn
-        if (r <= 4 
-            and bksq == wpsq + 8 
-            and CHEBYSHEV_DISTANCE[wksq, wpsq] - tempo >= 2 
+        if (r <= 4
+            and bksq == wpsq + 8
+            and CHEBYSHEV_DISTANCE[wksq, wpsq] - tempo >= 2
             and CHEBYSHEV_DISTANCE[wksq, brsq] - tempo >= 2):
             return SCALE_FACTOR_DRAW
 
-        # Pawn on 7th rank progressive scaling (SCALE_FACTOR_MAX = 128)
-        if (r == 6 
-            and f != 0 
-            and wrsq % 8 == f 
-            and wrsq != queening_sq 
-            and CHEBYSHEV_DISTANCE[wksq, queening_sq] < CHEBYSHEV_DISTANCE[bksq, queening_sq] - 2 + tempo 
+        if (r == 6
+            and f != 0
+            and wrsq % 8 == f
+            and wrsq != queening_sq
+            and CHEBYSHEV_DISTANCE[wksq, queening_sq] < CHEBYSHEV_DISTANCE[bksq, queening_sq] - 2 + tempo
             and CHEBYSHEV_DISTANCE[wksq, queening_sq] < CHEBYSHEV_DISTANCE[bksq, wrsq] + tempo):
             return max(0, 128 - 2 * CHEBYSHEV_DISTANCE[wksq, queening_sq])
 
-        # Pawn further back progressive scaling (SCALE_FACTOR_MAX = 128)
-        if (f != 0 
-            and wrsq % 8 == f 
-            and wrsq < wpsq 
-            and CHEBYSHEV_DISTANCE[wksq, queening_sq] < CHEBYSHEV_DISTANCE[bksq, queening_sq] - 2 + tempo 
-            and CHEBYSHEV_DISTANCE[wksq, wpsq + 8] < CHEBYSHEV_DISTANCE[bksq, wpsq + 8] - 2 + tempo 
-            and (CHEBYSHEV_DISTANCE[bksq, wrsq] + tempo >= 3 
-                 or (CHEBYSHEV_DISTANCE[wksq, queening_sq] < CHEBYSHEV_DISTANCE[bksq, wrsq] + tempo 
+        if (f != 0
+            and wrsq % 8 == f
+            and wrsq < wpsq
+            and CHEBYSHEV_DISTANCE[wksq, queening_sq] < CHEBYSHEV_DISTANCE[bksq, queening_sq] - 2 + tempo
+            and CHEBYSHEV_DISTANCE[wksq, wpsq + 8] < CHEBYSHEV_DISTANCE[bksq, wpsq + 8] - 2 + tempo
+            and (CHEBYSHEV_DISTANCE[bksq, wrsq] + tempo >= 3
+                 or (CHEBYSHEV_DISTANCE[wksq, queening_sq] < CHEBYSHEV_DISTANCE[bksq, wrsq] + tempo
                      and CHEBYSHEV_DISTANCE[wksq, wpsq + 8] < CHEBYSHEV_DISTANCE[bksq, wrsq] + tempo))):
             val = 128 - 8 * CHEBYSHEV_DISTANCE[wpsq, queening_sq] - 2 * CHEBYSHEV_DISTANCE[wksq, queening_sq]
             return max(0, val)
 
-        # Pawn not far advanced progressive scaling
         if r <= 3 and bksq > wpsq:
             if bksq % 8 == f:
                 return 10
@@ -1174,16 +931,10 @@ def _get_specialized_scale_factor(
                 return max(0, val)
 
     # 7. KQKRPs (Queen vs Rook + Pawns)
-    if strong_side == 0 and w_minor_major == 1 and wq == 1 and wp == 0 and b_minor_major == 1 and br == 1 and bp >= 1:
-        br_sq = get_lsb_index(piece_bbs[9])
-        if (bk_sq // 8) >= 6 and (wk_sq // 8) <= 4 and (br_sq // 8) == 5:
-            if (piece_bbs[6] & KING_ATTACKS[bk_sq] & PAWN_ATTACKS[1, br_sq]) != np.uint64(0):
-                return SCALE_FACTOR_DRAW
-
-    if strong_side == 1 and b_minor_major == 1 and bq == 1 and bp == 0 and w_minor_major == 1 and wr == 1 and wp >= 1:
-        wr_sq = get_lsb_index(piece_bbs[3])
-        if (wk_sq // 8) <= 1 and (bk_sq // 8) >= 3 and (wr_sq // 8) == 2:
-            if (piece_bbs[0] & KING_ATTACKS[wk_sq] & PAWN_ATTACKS[0, wr_sq]) != np.uint64(0):
+    if s_mm == 1 and s_q == 1 and sp == 0 and w_mm == 1 and er == 1 and ep >= 1:
+        er_sq = get_lsb_index(piece_bbs[w_off + 3])
+        if (rel_ek_sq // 8) >= 6 and (rel_sk_sq // 8) <= 4 and (relative_square(strong_side, er_sq) // 8) == 5:
+            if (ep_bb & KING_ATTACKS[ek_sq] & PAWN_ATTACKS[weak_side, er_sq]) != np.uint64(0):
                 return SCALE_FACTOR_DRAW
 
     return np.int32(-1)

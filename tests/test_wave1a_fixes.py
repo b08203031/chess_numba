@@ -208,13 +208,11 @@ class TestSearchContextSafety(unittest.TestCase):
         ctx.game_history_count = np.int32(5)
         ctx.tt_generation = np.uint8(9)
         ctx.nmp_min_ply = np.int32(11)
-        ctx.diag_stats[:3] = 4
         reset_search_context(ctx)
         self.assertEqual(int(ctx.game_history.sum()), 0)
         self.assertEqual(int(ctx.game_history_count), 0)
         self.assertEqual(int(ctx.tt_generation), 0)
         self.assertEqual(int(ctx.nmp_min_ply), 0)
-        self.assertEqual(int(ctx.diag_stats.sum()), 0)
 
     def test_search_guards_max_ply_before_stack_access(self):
         with open(os.path.join(_ROOT, "chess_engine", "classical", "search.py"), encoding="utf-8") as fh:
@@ -223,7 +221,6 @@ class TestSearchContextSafety(unittest.TestCase):
         body = src[start:start + 6000]
         guard = body.index("if ply >= MAX_PLY - 1:")
         self.assertLess(guard, body.index("search_context.cutoff_cnt[0] = 0"))
-        self.assertLess(guard, body.index("search_context.follow_pv_stack[ply] = follow_pv"))
 
 
 def _ctx_args():

@@ -65,10 +65,12 @@ class TestSyncConstantsSnapshot(unittest.TestCase):
 
     def test_affected_classical_modules_tracks_direct_and_transitive_jit_deps(self):
         self.assertEqual(affected_classical_modules([]), set())
-        # Runtime-tuned search scalar read only in SearchContext.__init__ (pure Python)
-        self.assertEqual(affected_classical_modules(["LMR_BASE_OFFSET"]), set())
-        # Eval scalar propagates to evaluation and its @njit caller search
-        self.assertEqual(affected_classical_modules(["EG_SAFETY_SCALE"]), {"evaluation", "search"})
+        # Search scalar read directly in @njit search.py after ctx.tune pruning
+        self.assertEqual(affected_classical_modules(["LMR_BASE_OFFSET"]), {"search"})
+        # Runtime eval_weights scalar read via pure-Python default_eval_weights() after M1-B
+        self.assertEqual(affected_classical_modules(["EG_SAFETY_SCALE"]), set())
+        # Direct @njit eval scalar propagates to evaluation and its @njit caller search
+        self.assertEqual(affected_classical_modules(["EVAL_RULE50_DAMPING_DIV"]), {"evaluation", "search"})
         # MG_MATERIAL_VALUES affects see (via SEE_PIECE_VALUES), endgame, search_heuristics, evaluation, search
         mat_mods = affected_classical_modules(["MG_MATERIAL_VALUES"])
         self.assertTrue(

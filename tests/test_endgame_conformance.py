@@ -299,21 +299,23 @@ class TestEndgameConformance(unittest.TestCase):
             c.pawn_table_b_king_sq.fill(-1)
 
         ctx = make_ctx()
+        uncached_ctx = make_ctx()
 
         def assert_full_parity(fen: str, note: str) -> tuple:
             pb, occ, gs = parse_fen(fen)
             pawn_key = np.uint64(gs[PAWN_KEY_INDEX])
             cr = np.uint8(gs[1])
             cached_tuple = evaluate_pawn_structure_cached(pb, pawn_key, cr, ctx)
-            uncached_tuple = evaluate_pawn_structure(pb, cr, ctx.eval_weights, True)
+            uncached_tuple = evaluate_pawn_structure(pb, cr, ctx.eval_weights)
             self.assertEqual(
                 tuple(int(x) for x in cached_tuple),
                 tuple(int(x) for x in uncached_tuple),
                 msg=f"Pawn structure 10-tuple mismatch ({note}) for {fen}",
             )
             for skip_tempo in (False, True):
+                reset_pawn_table(uncached_ctx)
                 cached_eval = _evaluate_position_jit(pb, occ, gs, skip_tempo, ctx)
-                uncached_eval = _evaluate_position_jit(pb, occ, gs, skip_tempo, None)
+                uncached_eval = _evaluate_position_jit(pb, occ, gs, skip_tempo, uncached_ctx)
                 self.assertEqual(
                     tuple(int(x) for x in cached_eval),
                     tuple(int(x) for x in uncached_eval),
@@ -353,7 +355,7 @@ class TestEndgameConformance(unittest.TestCase):
         ctx.pawn_table_mg[idx] = np.int32(1234)
         ctx.pawn_table_b_shield_mg[idx] = np.int32(567)
         w_partial = evaluate_pawn_structure_cached(pb_w_move, pawn_key, np.uint8(gs_w_move[1]), ctx)
-        w_uncached = evaluate_pawn_structure(pb_w_move, np.uint8(gs_w_move[1]), ctx.eval_weights, True)
+        w_uncached = evaluate_pawn_structure(pb_w_move, np.uint8(gs_w_move[1]), ctx.eval_weights)
         self.assertEqual(int(w_partial[0]), 1234)
         self.assertEqual(int(w_partial[4]), 567)
         self.assertEqual(int(w_partial[2]), int(w_uncached[2]))
@@ -363,7 +365,7 @@ class TestEndgameConformance(unittest.TestCase):
         ctx.pawn_table_eg[idx] = np.int32(-432)
         ctx.pawn_table_w_shield_mg[idx] = np.int32(321)
         b_partial = evaluate_pawn_structure_cached(pb_b_move, pawn_key, np.uint8(gs_b_move[1]), ctx)
-        b_uncached = evaluate_pawn_structure(pb_b_move, np.uint8(gs_b_move[1]), ctx.eval_weights, True)
+        b_uncached = evaluate_pawn_structure(pb_b_move, np.uint8(gs_b_move[1]), ctx.eval_weights)
         self.assertEqual(int(b_partial[1]), -432)
         self.assertEqual(int(b_partial[2]), 321)
         self.assertEqual(int(b_partial[4]), int(b_uncached[4]))
@@ -401,16 +403,17 @@ class TestEndgameConformance(unittest.TestCase):
         reset_pawn_table(ctx)
         for kp_fen in kp_fens:
             pb_kp, occ_kp, gs_kp, _, _ = assert_full_parity(kp_fen, "KP endgame")
+            reset_pawn_table(uncached_ctx)
             kp_cached = tuple(
                 int(x)
                 for x in _evaluate_king_pawn_endgame(
-                    pb_kp, occ_kp, gs_kp, np.uint8(gs_kp[1]), ctx, ctx.eval_weights, False
+                    pb_kp, occ_kp, gs_kp, np.uint8(gs_kp[1]), ctx, ctx.eval_weights
                 )
             )
             kp_uncached = tuple(
                 int(x)
                 for x in _evaluate_king_pawn_endgame(
-                    pb_kp, occ_kp, gs_kp, np.uint8(gs_kp[1]), None, ctx.eval_weights, False
+                    pb_kp, occ_kp, gs_kp, np.uint8(gs_kp[1]), uncached_ctx, uncached_ctx.eval_weights
                 )
             )
             self.assertEqual(kp_cached, kp_uncached, msg=f"KP endgame mismatch for {kp_fen}")
@@ -421,8 +424,9 @@ class TestEndgameConformance(unittest.TestCase):
         pb_adv, occ_adv, gs_adv = parse_fen(base_fen)
         gs_adv = gs_adv.copy()
         gs_adv[PAWN_KEY_INDEX] = adv_key
-        expected_tuple = tuple(int(x) for x in evaluate_pawn_structure(pb_adv, np.uint8(gs_adv[1]), ctx.eval_weights, True))
-        expected_eval = tuple(int(x) for x in _evaluate_position_jit(pb_adv, occ_adv, gs_adv, False, None))
+        expected_tuple = tuple(int(x) for x in evaluate_pawn_structure(pb_adv, np.uint8(gs_adv[1]), ctx.eval_weights))
+        reset_pawn_table(uncached_ctx)
+        expected_eval = tuple(int(x) for x in _evaluate_position_jit(pb_adv, occ_adv, gs_adv, False, uncached_ctx))
 
         for label, wk_poison, bk_poison in (
             ("both_unset", -1, -1),
@@ -524,10 +528,11 @@ class TestEndgameConformance(unittest.TestCase):
 
     def test_kbpsk_lazy_eval_draw(self):
         # Wrong bishop + a-pawn fortress under lazy=True must not leak unscaled material (+648 cp)
+        from chess_engine.classical.engine_types import create_default_search_context
         from chess_engine.classical.evaluation import _evaluate_position_jit
         fen = "8/Pk6/1B6/1K6/8/8/8/8 w - - 1 72"
         piece_bbs, occupancy_bbs, game_state = parse_fen(fen)
-        eval_lazy, _, _ = _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, True, None)
+        eval_lazy, _, _ = _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, True, create_default_search_context(1))
         self.assertEqual(int(eval_lazy), 0)
 
     def test_kbpsk_barrier_winning_position_not_draw(self):

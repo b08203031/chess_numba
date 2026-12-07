@@ -6,8 +6,10 @@ from chess_engine.classical.fen_parser import parse_fen
 from chess_engine.classical.constants import (
     THREAT_BY_KING, THREAT_HANGING, MINOR_BEHIND_PAWN, WEAK_QUEEN,
     MG_MATERIAL_VALUES, EG_MATERIAL_VALUES,
-    PST_MG, PST_EG,
+    PST_MG, PST_EG, PST_PACKED,
+    PAWN_KEY_INDEX, PSQT_SCORE_INDEX,
 )
+from chess_engine.classical.zobrist import PIECE_SQUARE_KEYS, get_lsb_index
 from chess_engine.classical.evaluation import (
     evaluate_position, _evaluate_position_jit,
     evaluate_attacks_mobility_threats,
@@ -41,6 +43,19 @@ def _flip_position(piece_bbs, occupancy_bbs, game_state):
     ep = int(game_state[2])
     if ep != 64:
         new_gs[2] = np.int8(ep ^ 56)
+
+    pawn_key = np.uint64(0)
+    psqt_score = 0
+    for p_idx in range(12):
+        temp_bb = new_pb[p_idx]
+        while temp_bb:
+            sq = int(get_lsb_index(temp_bb))
+            psqt_score = (psqt_score + int(PST_PACKED[p_idx, sq])) & 0xFFFFFFFFFFFFFFFF
+            if p_idx in (0, 6):
+                pawn_key ^= PIECE_SQUARE_KEYS[p_idx, sq]
+            temp_bb &= temp_bb - np.uint64(1)
+    new_gs[PAWN_KEY_INDEX] = pawn_key
+    new_gs[PSQT_SCORE_INDEX] = np.uint64(psqt_score)
     return new_pb, new_occ, new_gs
 
 

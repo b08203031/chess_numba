@@ -25,10 +25,6 @@ from chess_engine.classical.constants import (
     BLACK,
     CORRECTION_COLOR_SIZE,
     CORRECTION_HISTORY_SIZE,
-    DIAG_FP_SKIP,
-    DIAG_HP_MARGIN_SUM,
-    DIAG_LMP_SKIP,
-    DIAG_MAIN_CAP_SEE_TRY,
     MATE_IN_MAX_PLY,
     MAX_PLY,
     NO_MOVE,
@@ -66,12 +62,11 @@ from chess_engine.classical.transposition_table import (
     clear_transposition_table,
     create_transposition_table,
 )
-from tune_search.search_param_registry import FROZEN_RUNTIME_PARAMS
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _make_context(tt_mb: int = 2, enable_diagnostics: bool = False):
+def _make_context(tt_mb: int = 2):
     tt = create_transposition_table(tt_mb)
     ctx = SearchContext(
         tt,
@@ -87,7 +82,6 @@ def _make_context(tt_mb: int = 2, enable_diagnostics: bool = False):
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         np.zeros((12, 64, 12, 64), dtype=np.int16),
-        enable_diagnostics=enable_diagnostics,
     )
     return tt, ctx
 
@@ -163,24 +157,8 @@ class TestBug24SelectBestThreadDeadZone(unittest.TestCase):
         self.assertEqual(select_best_thread(threads_rescue).move, m2)
 
 
-class TestBug26DiagHpMarginUnderflow(unittest.TestCase):
-    def test_diag_hp_margin_sum_no_uint64_underflow(self):
-        src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
-        hp_idx = src.index("hp_margin = hp_threshold - history_score")
-        hp_block = src[hp_idx:hp_idx + 450]
-        self.assertIn("if hp_margin > 0:", hp_block)
-
-        tt, ctx = _make_context(tt_mb=2, enable_diagnostics=True)
-        clear_transposition_table(tt)
-        reset_search_context(ctx)
-        pb, ob, gs = parse_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
-        iterative_deepening_search(pb, ob, gs, 6, {"optimum_time": 0, "maximum_time": 0}, ctx, verbose=False, num_threads=1)
-        self.assertLess(int(ctx.diag_stats[DIAG_HP_MARGIN_SUM]), 1 << 40)
-
-
 class TestBug27DeadTuneAxis(unittest.TestCase):
     def test_lmr_ttmove_red_frozen_and_unimported_in_search(self):
-        self.assertIn("LMR_TTMOVE_REDUCTION", FROZEN_RUNTIME_PARAMS)
         src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
         self.assertNotIn("TUNE_LMR_TTMOVE_RED", src)
 
@@ -251,16 +229,6 @@ class TestBug31BoundaryGuards(unittest.TestCase):
         _raw, _corr, _imp, pw, pb_pin = compute_full_corrected_static_eval(pb, ob, gs, ctx, 0)
         self.assertNotEqual(int(pw), int(PINNED_UNCOMPUTED_SENTINEL))
         self.assertNotEqual(int(pb_pin), int(PINNED_UNCOMPUTED_SENTINEL))
-
-    def test_enable_see_pruning_false_only_disables_see_sites(self):
-        tt, ctx = _make_context(tt_mb=2, enable_diagnostics=True)
-        clear_transposition_table(tt)
-        reset_search_context(ctx)
-        ctx.enable_see_pruning = False
-        pb, ob, gs = parse_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
-        iterative_deepening_search(pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0}, ctx, verbose=False, num_threads=1)
-        self.assertEqual(int(ctx.diag_stats[DIAG_MAIN_CAP_SEE_TRY]), 0)
-        self.assertGreater(int(ctx.diag_stats[DIAG_LMP_SKIP]) + int(ctx.diag_stats[DIAG_FP_SKIP]), 0)
 
     def test_debug_print_board_emits_no_uint64_warnings(self):
         pb, _ob, _gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")

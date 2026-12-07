@@ -93,7 +93,8 @@ def reset_ctx_tables(ctx: SearchContext) -> None:
     ctx.nodes_searched = np.uint64(0)
     ctx.nodes_searched_array[0] = 0
     ctx.stop_flag[0] = False
-    ctx.diag_stats[:] = 0
+    if hasattr(ctx, "diag_stats"):
+        ctx.diag_stats[:] = 0
     # Clear pawn structure TT & material TT
     ctx.pawn_table_keys[:] = np.uint64(0xFFFFFFFFFFFFFFFF)
     ctx.pawn_table_w_king_sq[:] = -1

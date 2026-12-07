@@ -26,20 +26,12 @@ _MAT_EW_Q_EG = 43
 
 
 @numba.njit(cache=True, inline="always")
-def _ew_get_mat(ew, use_ew, idx, default):
-    if use_ew:
-        return ew[idx]
-    return np.int32(default)
-
-
-@numba.njit(cache=True, inline="always")
 def _trunc_div(n, d):
     return n // d if n >= 0 else -((-n) // d)
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
-def compute_imbalance(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10,
-                      ew, use_ew):
+def compute_imbalance(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew):
     """
     Compute polynomial material imbalance (SF11 material.cpp style).
     Scale MG/EG are runtime-tunable via ew (match-SPSA). Quadratic tables fixed.
@@ -47,9 +39,9 @@ def compute_imbalance(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cn
     if cnt_0 == cnt_6 and cnt_1 == cnt_7 and cnt_2 == cnt_8 and cnt_3 == cnt_9 and cnt_4 == cnt_10:
         return np.int32(0), np.int32(0)
 
-    scale_mg = _ew_get_mat(ew, use_ew, _EW_IMB_SCALE_MG, IMBALANCE_SCALE_MG)
-    scale_eg = _ew_get_mat(ew, use_ew, _EW_IMB_SCALE_EG, IMBALANCE_SCALE_EG)
-    imb_div = max(np.int32(1), _ew_get_mat(ew, use_ew, _EW_IMB_DIV, IMBALANCE_DIVISOR))
+    scale_mg = ew[_EW_IMB_SCALE_MG]
+    scale_eg = ew[_EW_IMB_SCALE_EG]
+    imb_div = max(np.int32(1), ew[_EW_IMB_DIV])
 
     w_bp = np.int32(1) if cnt_2 > 1 else np.int32(0)
     b_bp = np.int32(1) if cnt_8 > 1 else np.int32(0)
@@ -164,7 +156,7 @@ def probe_material_table(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8,
 
     mg_imb, eg_imb = compute_imbalance(
         cnt_0, cnt_1, cnt_2, cnt_3, cnt_4,
-        cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, True,
+        cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew,
     )
     mg_val = np.int32(mat_mg + mg_imb)
     eg_val = np.int32(mat_eg + eg_imb)

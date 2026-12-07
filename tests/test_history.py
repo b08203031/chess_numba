@@ -21,7 +21,6 @@ from chess_engine.classical.move import encode_move
 from chess_engine.classical.search_heuristics import (
     capture_victim_index,
     get_lmr_stat_score,
-    get_quiet_stat_components,
     get_quiet_stat_score,
     trunc_div,
     update_butterfly_history,
@@ -108,12 +107,8 @@ class TestHistoryTables(unittest.TestCase):
         ctx.continuation_history[0, 0, 16, 1, 18] = 40
         ctx.continuation_history[1, 6, 40, 1, 18] = -20
 
-        components = tuple(
-            int(v) for v in get_quiet_stat_components(ctx, 2, 1, 18, 1, 7)
-        )
-        self.assertEqual(components, (300, -50, 60, 200, -40, 0, 0, 0))
         self.assertEqual(
-            sum(components), int(get_quiet_stat_score(ctx, 2, 1, 18, 1, 7))
+            470, int(get_quiet_stat_score(ctx, 2, 1, 18, 1, 7))
         )
 
     def test_history_prune_cont1_floor_does_not_change_default_score(self):

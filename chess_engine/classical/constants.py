@@ -495,208 +495,6 @@ MATE_IN_MAX_PLY = MATE_SCORE - MAX_PLY
 VALUE_KNOWN_WIN = 10000
 NO_MOVE = np.uint16(0)
 
-# --- Search tree efficiency diagnostics (uint64 counters on SearchContext.diag_stats) ---
-DIAG_CUT_NODES = 0          # beta cutoffs from move loop (non-root tracked too)
-DIAG_CUT_FIRST = 1          # beta cutoff on first legal move tried
-DIAG_CUT_MOVE_SUM = 2       # sum of searched_legal_moves at cutoff (avg = sum/cuts)
-DIAG_LMR_TRY = 3            # reduced-depth LMR searches launched
-DIAG_LMR_RESEARCH = 4       # LMR fail-high re-searches
-DIAG_TT_CUT = 5             # TT direct cutoffs
-DIAG_NMP_CUT = 6            # null-move cutoffs
-DIAG_RFP_CUT = 7            # reverse futility cutoffs
-DIAG_RAZOR_CUT = 8          # razoring cutoffs
-DIAG_LMP_SKIP = 9           # late-move prunes (quiet skips)
-DIAG_FP_SKIP = 10           # futility prunes (quiet skips)
-DIAG_PROBCUT = 11           # ProbCut cutoffs
-# NMP funnel (archive/closed_reports_2026/NMP_EXPERIMENT_PLAN.md)
-DIAG_NMP_ELIGIBLE = 12      # hard guards passed; about to evaluate gate
-DIAG_NMP_GATE_PASS = 13     # static gate passed
-DIAG_NMP_NULL_TRY = 14      # null-move child search launched
-DIAG_NMP_NULL_FH = 15       # null score >= beta
-DIAG_NMP_VERIFY_TRY = 16    # verification search launched
-DIAG_NMP_VERIFY_FAIL = 17   # verification failed (score < beta)
-# History infrastructure diagnostics (Phase full history)
-DIAG_HIST_QUIET_BONUS = 18  # quiet cutoff bonus applications (best move)
-DIAG_HIST_QUIET_MALUS = 19  # quiet malus applications (failed quiets)
-DIAG_HIST_CAP_BONUS = 20    # capture history bonus
-DIAG_HIST_CAP_MALUS = 21    # capture history malus
-DIAG_HIST_CONT_UPD = 22     # continuation gravity writes (any layer)
-DIAG_HIST_FAIL_LOW = 23     # fail-low opponent-move feedback events
-DIAG_HIST_TT_HIT = 24       # TT quiet fail-high history updates
-DIAG_HIST_REVERSE = 25      # reverse-quiet main-history writes
-DIAG_HIST_PRUNE = 26        # history-based quiet prunes
-DIAG_HIST_AGE = 27          # history aging runs (per ID root entry / iteration)
-DIAG_HIST_MAIN_UPD = 28     # main_history gravity writes
-DIAG_HIST_PIECE_TO_UPD = 29 # piece-to (history_table) gravity writes
-DIAG_HIST_PAWN_UPD = 30     # pawn_history gravity writes
-DIAG_HIST_LPH_UPD = 31      # low-ply history gravity writes
-# QSearch / SEE / extension funnel. These counters are opt-in at runtime;
-# production UCI searches keep diagnostics disabled to avoid hot-path writes.
-DIAG_Q_TT_CUT = 32          # qsearch TT direct cutoffs
-DIAG_Q_STANDPAT_CUT = 33    # qsearch stand-pat beta cutoffs
-DIAG_Q_IN_CHECK = 34        # qsearch nodes entered while in check
-DIAG_Q_MOVES = 35           # pseudo-legal qsearch moves generated
-DIAG_Q_DELTA_SKIP = 36      # qsearch delta-pruned captures
-DIAG_Q_SEE_SKIP = 37        # qsearch SEE-pruned captures
-DIAG_Q_ILLEGAL_SKIP = 38    # qsearch pseudo-legal moves rejected as illegal
-DIAG_Q_BETA_CUT = 39        # qsearch move-loop beta cutoffs
-DIAG_SEE_CAP_SKIP = 40      # main-search capture SEE prunes
-DIAG_SEE_QUIET_SKIP = 41    # main-search quiet SEE prunes
-DIAG_CHECK_EXT = 42         # check extensions applied
-DIAG_SINGULAR_TRY = 43      # singular exclusion searches launched
-DIAG_SINGULAR_EXT = 44      # singular extensions applied
-DIAG_DOUBLE_EXT = 45        # double singular extensions applied
-DIAG_Q_SEE_TRY = 46         # qsearch SEE calls
-DIAG_PICKER_SEE_TRY = 47    # main MovePicker good/bad capture SEE calls
-DIAG_MAIN_CAP_SEE_TRY = 48  # shallow capture-pruning SEE calls
-DIAG_MAIN_QUIET_SEE_TRY = 49 # shallow quiet-pruning SEE calls
-DIAG_LMR_CAP_SEE_TRY = 50   # lazy capture-LMR SEE calls
-DIAG_PROBCUT_SEE_TRY = 51   # ProbCut SEE filter calls
-DIAG_CHECK_GATE_SEE_TRY = 52 # non-PV check-extension SEE calls
-DIAG_Q_CHECK_PROTECT = 53  # checking captures rescued from qsearch delta pruning
-DIAG_Q_EVASION_PREFILTER = 54 # in-check qsearch evasions rejected before make/unmake
-DIAG_MAIN_CHECK_SEE_ROUTE = 55 # quiet checks routed through capture/check SEE margin
-# P1 main quiet SEE / legality / check-geometry classification.
-DIAG_MAIN_QUIET_SEE_PRECHECK = 56       # quiet SEE candidates classified before SEE
-DIAG_MAIN_QUIET_PRE_PIN_ILLEGAL = 57    # pre-SEE pinned move is provably illegal
-DIAG_MAIN_QUIET_PRE_KING_ILLEGAL = 58   # pre-SEE king destination is attacked
-DIAG_MAIN_QUIET_SEE_PASS = 59           # quiet/checking quiet SEE passed
-DIAG_MAIN_QUIET_POST_PIN_ILLEGAL = 60   # SEE-pass candidate rejected by pin test
-DIAG_MAIN_QUIET_POST_KING_ILLEGAL = 61  # SEE-pass candidate rejected by king test
-DIAG_MAIN_QUIET_FALLBACK_TRY = 62       # SEE-pass candidate requiring make fallback
-DIAG_MAIN_QUIET_FALLBACK_REJECT = 63    # fallback candidate rejected after make
-DIAG_MAIN_GEOMETRY_NODE = 64            # main node precomputed check geometry
-DIAG_MAIN_SCORE_GEOMETRY_REBUILD = 65   # score_quiets rebuilt the same geometry
-
-# P2 aspiration-window diagnostics.  These are kept in the same opt-in
-# uint64 buffer as the hot-path counters, but use one fixed slot per search
-# depth so the Python iterative-deepening loop can expose where re-searches
-# occur.  MAX_PLY is also the legal depth bound used by the recursive search.
-DIAG_ASPIRATION_DEPTH_SLOTS = MAX_PLY + 1
-DIAG_ASPIRATION_ITERATIONS_BASE = 66       # completed aspiration iterations
-DIAG_ASPIRATION_FAIL_LOW_BASE = (
-    DIAG_ASPIRATION_ITERATIONS_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_ASPIRATION_FAIL_HIGH_BASE = (
-    DIAG_ASPIRATION_FAIL_LOW_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_ASPIRATION_RESEARCH_BASE = (
-    DIAG_ASPIRATION_FAIL_HIGH_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_ASPIRATION_MAX_DELTA_BASE = (
-    DIAG_ASPIRATION_RESEARCH_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_ASPIRATION_WASTED_NODES_BASE = (
-    DIAG_ASPIRATION_MAX_DELTA_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-
-# P3 deep-cost diagnostics.  These counters remain opt-in and deliberately
-# do not change the qsearch/main-search/TT decision path.  Q cap forcing counts
-# are pseudo-candidate upper bounds: the cap path does not pay make/unmake just
-# to prove legality.  Main in-check counters classify the picker output with
-# the same single/double-check geometry used by P0; EP/unknown geometry is a
-# conservative fallback.  TT verify ``skip`` means the existing guard could
-# not validate the move (for example pseudo-illegal/king-illegal), while the
-# legacy cutoff is preserved for A/B safety.
-DIAG_Q_CAP_NONCHECK = (
-    DIAG_ASPIRATION_WASTED_NODES_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_Q_CAP_CHECK = DIAG_Q_CAP_NONCHECK + 1
-DIAG_Q_CAP_FORCING = DIAG_Q_CAP_NONCHECK + 2
-DIAG_Q_CAP_FORCING_MOVES = DIAG_Q_CAP_NONCHECK + 3
-DIAG_MAIN_IN_CHECK_NODE = DIAG_Q_CAP_NONCHECK + 4
-DIAG_MAIN_IN_CHECK_PICK_TRY = DIAG_Q_CAP_NONCHECK + 5
-DIAG_MAIN_IN_CHECK_PRE_ILLEGAL = DIAG_Q_CAP_NONCHECK + 6
-DIAG_MAIN_IN_CHECK_PRE_PASS = DIAG_Q_CAP_NONCHECK + 7
-DIAG_MAIN_IN_CHECK_FALLBACK = DIAG_Q_CAP_NONCHECK + 8
-DIAG_TT_VERIFY_TRY = DIAG_Q_CAP_NONCHECK + 9
-DIAG_TT_VERIFY_PASS = DIAG_Q_CAP_NONCHECK + 10
-DIAG_TT_VERIFY_REJECT = DIAG_Q_CAP_NONCHECK + 11
-DIAG_TT_VERIFY_SAVED_CUT = DIAG_Q_CAP_NONCHECK + 12
-DIAG_TT_VERIFY_SKIP = DIAG_Q_CAP_NONCHECK + 13
-
-# P4 decision-quality diagnostics.  Source counters use the MovePicker stage
-# observed when a legal move is actually searched.  All writes are guarded by
-# ``diag_enabled`` and must not affect ordering, history, LMR, or re-search.
-MOVE_ORDER_SOURCE_TT = 0
-MOVE_ORDER_SOURCE_GOOD_CAPTURE = 1
-MOVE_ORDER_SOURCE_GOOD_QUIET = 2
-MOVE_ORDER_SOURCE_BAD_CAPTURE = 3
-MOVE_ORDER_SOURCE_BAD_QUIET = 4
-MOVE_ORDER_SOURCE_OTHER = 5
-DIAG_ORDER_SOURCE_COUNT = 6
-DIAG_ORDER_TRY_BASE = DIAG_TT_VERIFY_SKIP + 1
-DIAG_ORDER_CUT_BASE = DIAG_ORDER_TRY_BASE + DIAG_ORDER_SOURCE_COUNT
-DIAG_ORDER_KILLER1_TRY = DIAG_ORDER_CUT_BASE + DIAG_ORDER_SOURCE_COUNT
-DIAG_ORDER_KILLER1_CUT = DIAG_ORDER_KILLER1_TRY + 1
-DIAG_ORDER_KILLER2_TRY = DIAG_ORDER_KILLER1_TRY + 2
-DIAG_ORDER_KILLER2_CUT = DIAG_ORDER_KILLER1_TRY + 3
-DIAG_ORDER_COUNTER_TRY = DIAG_ORDER_KILLER1_TRY + 4
-DIAG_ORDER_COUNTER_CUT = DIAG_ORDER_KILLER1_TRY + 5
-DIAG_ORDER_QUIET_CUT = DIAG_ORDER_KILLER1_TRY + 6
-DIAG_ORDER_QUIET_CUT_RANK_SUM = DIAG_ORDER_KILLER1_TRY + 7
-DIAG_ORDER_NODES_BEFORE_CUT_SUM = DIAG_ORDER_KILLER1_TRY + 8
-
-DIAG_LMR_R1_TRY = DIAG_ORDER_KILLER1_TRY + 9
-DIAG_LMR_R2_TRY = DIAG_LMR_R1_TRY + 1
-DIAG_LMR_R3P_TRY = DIAG_LMR_R1_TRY + 2
-DIAG_LMR_R1_FAIL_HIGH = DIAG_LMR_R1_TRY + 3
-DIAG_LMR_R2_FAIL_HIGH = DIAG_LMR_R1_TRY + 4
-DIAG_LMR_R3P_FAIL_HIGH = DIAG_LMR_R1_TRY + 5
-DIAG_LMR_QUIET_TRY = DIAG_LMR_R1_TRY + 6
-DIAG_LMR_QUIET_FAIL_HIGH = DIAG_LMR_R1_TRY + 7
-DIAG_LMR_CAPTURE_TRY = DIAG_LMR_R1_TRY + 8
-DIAG_LMR_CAPTURE_FAIL_HIGH = DIAG_LMR_R1_TRY + 9
-DIAG_LMR_RESEARCH_KEEP = DIAG_LMR_R1_TRY + 10
-DIAG_LMR_RESEARCH_REJECT = DIAG_LMR_R1_TRY + 11
-DIAG_LMR_RESEARCH_DEEPER = DIAG_LMR_R1_TRY + 12
-DIAG_LMR_RESEARCH_SHALLOWER = DIAG_LMR_R1_TRY + 13
-DIAG_LMR_FAIL_HIGH_UNVERIFIED = DIAG_LMR_R1_TRY + 14
-
-# Counterfactual SF11-style post-LMR continuation-history samples.  These do
-# not update a table: bonus/malus mean the verified result that a future
-# experiment would have learned from.  Sign counters compare the current LMR
-# statScore with the missing move-specific butterfly signal.
-DIAG_POST_LMR_BONUS_SAMPLE = DIAG_LMR_R1_TRY + 15
-DIAG_POST_LMR_MALUS_SAMPLE = DIAG_LMR_R1_TRY + 16
-DIAG_POST_LMR_UNVERIFIED_SAMPLE = DIAG_LMR_R1_TRY + 17
-DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG = DIAG_LMR_R1_TRY + 18
-DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG = DIAG_LMR_R1_TRY + 19
-DIAG_POST_LMR_BONUS_STAT_NONNEG = DIAG_LMR_R1_TRY + 20
-DIAG_POST_LMR_MALUS_STAT_NONNEG = DIAG_LMR_R1_TRY + 21
-
-# P5 history-prune attribution.  Layer order is deliberately stable because
-# reports persist the numeric counters: piece-to, butterfly, pawn, then
-# continuation offsets 1/2/3/4/6 ply.  Attribution is shadow-only and runs
-# only after the production prune predicate has already evaluated true.
-HIST_PRUNE_LAYER_MAIN = 0
-HIST_PRUNE_LAYER_BUTTERFLY = 1
-HIST_PRUNE_LAYER_PAWN = 2
-HIST_PRUNE_LAYER_CONT_1 = 3
-HIST_PRUNE_LAYER_CONT_2 = 4
-HIST_PRUNE_LAYER_CONT_3 = 5
-HIST_PRUNE_LAYER_CONT_4 = 6
-HIST_PRUNE_LAYER_CONT_6 = 7
-HIST_PRUNE_LAYER_COUNT = 8
-DIAG_HP_NEG_COUNT_BASE = DIAG_POST_LMR_MALUS_STAT_NONNEG + 1
-DIAG_HP_NEG_ABS_SUM_BASE = DIAG_HP_NEG_COUNT_BASE + HIST_PRUNE_LAYER_COUNT
-DIAG_HP_DECISIVE_BASE = DIAG_HP_NEG_ABS_SUM_BASE + HIST_PRUNE_LAYER_COUNT
-DIAG_HP_DOMINANT_BASE = DIAG_HP_DECISIVE_BASE + HIST_PRUNE_LAYER_COUNT
-DIAG_HP_CONT_COALITION_DECISIVE = DIAG_HP_DOMINANT_BASE + HIST_PRUNE_LAYER_COUNT
-DIAG_HP_NONCONT_ALREADY_PRUNES = DIAG_HP_CONT_COALITION_DECISIVE + 1
-DIAG_HP_LMR_ELIGIBLE = DIAG_HP_CONT_COALITION_DECISIVE + 2
-DIAG_HP_MAIN_GATE_NEAR_ZERO = DIAG_HP_CONT_COALITION_DECISIVE + 3
-DIAG_HP_MARGIN_NEAR = DIAG_HP_CONT_COALITION_DECISIVE + 4
-DIAG_HP_MARGIN_MID = DIAG_HP_CONT_COALITION_DECISIVE + 5
-DIAG_HP_MARGIN_FAR = DIAG_HP_CONT_COALITION_DECISIVE + 6
-DIAG_HP_MARGIN_SUM = DIAG_HP_CONT_COALITION_DECISIVE + 7
-DIAG_HP_DEPTH_SUM = DIAG_HP_CONT_COALITION_DECISIVE + 8
-DIAG_HP_MOVE_INDEX_SUM = DIAG_HP_CONT_COALITION_DECISIVE + 9
-DIAG_HP_CONT1_CAP_HIT = DIAG_HP_MOVE_INDEX_SUM + 1
-DIAG_HP_CONT1_CAP_RELIEF_SUM = DIAG_HP_MOVE_INDEX_SUM + 2
-DIAG_HP_CONT1_CAP_RESCUE = DIAG_HP_MOVE_INDEX_SUM + 3
-DIAG_SIZE = DIAG_HP_CONT1_CAP_RESCUE + 1
-
 # Move Ordering Bonuses
 SCORE_TT_MOVE = 100000
 GOOD_QUIET_THRESHOLD = -1200
@@ -826,77 +624,19 @@ ASPIRATION_EMA_MIN_WEIGHT = 12     # 37.5% min weight for latest iteration score
 ASPIRATION_EMA_MAX_WEIGHT = 24     # 75.0% max weight for latest iteration score
 
 # --- Pruning Techniques / 剪枝技術 ---
-# Master switches for new pruning techniques / 新剪枝技術的總開關
-ENABLE_LMP = True           # Late Move Pruning
-ENABLE_PROBCUT = True       # default on; runtime knob / sweep may disable via SearchContext
-ENABLE_DELTA_PRUNING = True # Delta Pruning in Quiescence Search
-
-# --- Runtime tune indices (SearchContext.tune[int32]) for one-compile sweeps ---
-# Values initialized from the scalar constants below; scripts mutate ctx.tune in Python.
-TUNE_RFP_MULT = 0
-TUNE_RAZOR_COEFF = 1
-TUNE_FP_BASE = 2
-TUNE_FP_MULT = 3
-TUNE_SEE_CAP_MARGIN = 4
-TUNE_SEE_QUIET_MARGIN = 5
-TUNE_LMR_BASE_OFFSET = 6
-TUNE_LMR_HIST_SCALE = 7
-TUNE_DELTA_MARGIN = 8
-TUNE_PROBCUT_MARGIN = 9
-TUNE_BAD_CAP_BONUS = 10
-TUNE_GOOD_CAP_RELIEF = 11
-TUNE_LMP_SCALE = 12          # percent: 100 = SF11-table limit; lower → prune earlier
-TUNE_KILLER_RELIEF = 13      # LMR r subtract for killer/counter (1024 scale)
-TUNE_QS_SEE = 14             # QS SEE threshold (more negative = prune more losing caps)
-# Round-3 structural LMR (previously hard-coded; still SF11-capped in grids)
-TUNE_LMR_CUTNODE = 15        # +r on cut nodes (default LMR_CUTNODE_BONUS)
-TUNE_LMR_NO_TTMOVE = 16      # +r on cut when no TT move
-TUNE_LMR_TTCAP = 17          # +r when TT move is capture
-TUNE_LMR_MC_FACTOR = 18      # r -= mc * factor (higher → softer LMR)
-TUNE_LMR_TTMOVE_RED = 19     # r subtract for researching TT move
-# Structural experiment modes (runtime; see NMP_* production defaults below)
-# NMP Phase 8 continuous parameters & reserved slots
-TUNE_NMP_EVAL_DIV = 20       # dynamic R eval excess divisor
-TUNE_SINGULAR_MARGIN_BASE = 21  # Singular extension base margin (rescaled to 100cp)
-TUNE_SINGULAR_TTPV_BONUS = 22   # Singular extension tt_pv bonus
-TUNE_PROBCUT_STYLE = 23
-TUNE_LMR_TABLE_SCALE = 24    # percent on REDUCTIONS[d]*REDUCTIONS[mc]
-TUNE_LMR_NOT_IMP = 25        # not-improving numerator (higher → more reduction)
-TUNE_NMP_BASE = 26           # continuous gate base threshold
-TUNE_NMP_DEPTH_COEF = 27     # continuous gate depth coefficient
-TUNE_NMP_IMP_COEF = 28       # continuous gate improving coefficient
-TUNE_RFP_BLEND_BETA = 29     # Fail-soft RFP beta weight
-TUNE_NMP_R_BASE = 30         # dynamic R base (NMP_R_BASE, default 7)
-TUNE_NMP_R_DIV = 31          # dynamic R depth divisor (NMP_R_DIV, default 3)
-TUNE_NMP_VERIFY_DEPTH = 32   # verification search min depth threshold
-TUNE_CONT_PRUNE_THR = 33     # Continuation history pruning threshold
-# Phase 4 History & Move Ordering runtime slots
-TUNE_HIST_BONUS_SCALE = 34  # stat bonus linear slope (HISTORY_BONUS_SCALE)
-TUNE_HIST_BONUS_CAP = 35    # stat bonus cap (HISTORY_BONUS_CAP)
-TUNE_HIST_MALUS_CAP = 36    # stat malus cap (HISTORY_MALUS_CAP)
-TUNE_ORDER_KILLER_1 = 37    # quiet move ordering killer 1 bonus (QUIET_ORDER_KILLER_1)
-TUNE_ORDER_COUNTER = 38     # quiet move ordering counter move bonus (QUIET_ORDER_COUNTER)
-# Phase 7 History damping runtime slots
-TUNE_HIST_MALUS_DECAY = 39  # failed-quiet geometric decay numerator (HISTORY_QUIET_MALUS_DECAY_NUM / 1024)
-TUNE_LMR_DIV_STEP = 40      # LMR stat-score divisor growth per ply above MIN_DEPTH (LMR_DIVISOR_DEPTH_STEP)
-TUNE_HIST_MALUS_SCALE = 41  # failed-quiet initial malus multiplier numerator (HISTORY_QUIET_MALUS_SCALE_NUM / 1024)
-TUNE_CHECK_SEE_THR = 42     # quiet check ordering SEE gate threshold (CHECK_SEE_THRESHOLD)
-TUNE_CAP_SEE_HIST_NUM = 43  # capture SEE history relief numerator (CAP_SEE_CAPTHIST_NUM / 1024)
-TUNE_SIZE = 44
+ENABLE_DELTA_PRUNING = True  # Delta Pruning in Quiescence Search
 # E59/E97 tuned: 113 confirmed optimal vs 108 and 118 (both regressed vs 113).
 LMR_TABLE_SCALE_PERCENT = 113  # Production baseline (113 confirmed optimal; E134 116 rejected -29.3 Elo at 400k)
 LMR_NOT_IMP_NUM = 205  # Alpha 0.40 candidate (was 208 in 0.50)
 ENABLE_IIR = True           # Internal Iterative Reduction (Replaces old IID)
 ENABLE_SINGULAR_EXTENSIONS = True # Singular Extensions
 ENABLE_MATE_DISTANCE_PRUNING = True # Mate Distance Pruning
-ENABLE_MULTICUT = True  # Multi-Cut Pruning (Phase 2: Enabled with corrected exclusion_score >= beta)
 
 # Singular Extension Parameters
 MIN_SINGULAR_DEPTH = 9
 SINGULAR_DOUBLE_EXT_MULTIPLIER = 2     # Double margin = 2 * depth (total offset 4 * depth for double ext check)
 
-# NEW: Pruning Switches (based on Stockfish Analysis)
-ENABLE_SHALLOW_SEE_PRUNING = True  # Enable SEE pruning for captures/quiets at shallow depth
+# Pruning Switches
 ENABLE_HISTORY_PRUNING = True      # Enable pruning based on History Score
 
 # Pruning parameters — SF11 is a *reference*, not a hard aggression ceiling
@@ -906,14 +646,6 @@ PRUNING_SHALLOW_DEPTH = 12
 PRUNING_CAPTURE_SEE_MARGIN = -97  # Rescaled x1.134 for MG_MATERIAL_VALUES SEE (was -102 in E64)
 PRUNING_QUIET_SEE_MARGIN = -36     # E129 (was -33; 1D tune 840@300k +9.9 Elo, net +24 games, beat -26 in decider)
 
-# Master switches for existing pruning techniques / 現有剪枝技術的總開關
-ENABLE_NMP = True           # Null Move Pruning
-ENABLE_RAZORING = True      # Razoring
-ENABLE_FP = True            # Futility Pruning
-ENABLE_RFP = True           # Reverse Futility Pruning
-ENABLE_LMR = True           # Late Move Reductions
-ENABLE_ALPHA_RAISE_DEPTH_REDUCTION = False  # rejected 2026-07-20: δ1≈0 Elo, δ2≈−30 @n30k
-ENABLE_FOLLOW_PV = False  # E27 rejected mid-match (unstable / not clearly +); re-test later if needed
 # SF-style: quiet FP / quiet SEE use history-adjusted lmrDepth instead of raw depth
 ENABLE_HIST_LMR_DEPTH_PRUNING = True  # E28 adopted (≈50% @n30k; keep; production ON)
 # SF18 capture futility + captHist term on capture SEE margin (Phase 4 refactored)
@@ -929,13 +661,6 @@ CAP_FP_CAPTHIST_DEN = 1024
 # (good/high captHist → more negative threshold → harder to prune; matches SF sign)
 CAP_SEE_CAPTHIST_NUM = 37  # Rescaled x1.134 for MG_MATERIAL_VALUES SEE (was 34)
 CAP_SEE_CAPTHIST_DEN = 1024
-
-# Alpha-raise depth reduction (kept for re-enable experiments; production OFF).
-# SF18: depth>2 && depth<13 && depth-=2. HCE A/B: band 5–12, ply>0; δ1 neutral, δ2 negative.
-ALPHA_RAISE_DEPTH_LO = 4
-ALPHA_RAISE_DEPTH_HI = 13
-ALPHA_RAISE_DEPTH_DELTA = 1
-ALPHA_RAISE_MIN_IMPROVEMENT = 0
 
 MAX_QUIESCENCE_DEPTH = 5
 

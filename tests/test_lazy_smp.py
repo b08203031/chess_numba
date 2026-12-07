@@ -135,9 +135,7 @@ class TestLazySMP(unittest.TestCase):
 
     def test_create_smp_helper_context_shares_tt_and_stop_flag_via_frombuffer(self):
         main_ctx = _make_main_context(tt_mb=1)
-        main_ctx.tune[0] = 777
         main_ctx.eval_weights[0] = 888
-        main_ctx.enable_multicut = True
 
         helper_ctx = create_smp_helper_context(main_ctx)
 
@@ -223,10 +221,7 @@ class TestLazySMP(unittest.TestCase):
         self.assertEqual(int(main_ctx.history_table[0, 0]), 0)
 
         # Synced configuration & reset_search_context check
-        self.assertEqual(int(helper_ctx.tune[0]), 777)
         self.assertEqual(int(helper_ctx.eval_weights[0]), 888)
-        self.assertTrue(bool(helper_ctx.enable_multicut))
-        self.assertFalse(bool(helper_ctx.diag_enabled))
 
         reset_search_context(helper_ctx)
         self.assertEqual(int(helper_ctx.history_table[0, 0]), 0)

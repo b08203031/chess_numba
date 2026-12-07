@@ -584,13 +584,15 @@ def _reset_context(
         "capture_history", "pawn_correction_history", "minor_correction_history",
         "non_pawn_correction_history_white", "non_pawn_correction_history_black",
         "continuation_correction_history", "killer_moves", "counter_moves",
-        "low_ply_history", "pv_table", "diag_stats",
+        "low_ply_history", "pv_table",
     ):
         getattr(ctx, field)[:] = 0
     ctx.pawn_history[:] = -1238
     ctx.pawn_table_keys[:] = np.uint64(0xFFFFFFFFFFFFFFFF)
     ctx.pawn_table_w_king_sq[:] = -1
     ctx.pawn_table_b_king_sq[:] = -1
+    if hasattr(ctx, "diag_stats"):
+        ctx.diag_stats[:] = 0
     if hasattr(ctx, "material_table"):
         ctx.material_table["key"][:] = np.uint64(0xFFFFFFFFFFFFFFFF)
     if hasattr(ctx, "captured_piece_stack"):

@@ -6,41 +6,8 @@ from numba import types
 from numba.experimental import structref
 from chess_engine.classical.transposition_table import tt_entry_dtype, numba_tt_entry_type
 from chess_engine.classical.constants import (
-    MAX_PLY, CORRECTION_HISTORY_SIZE, CORRECTION_COLOR_SIZE, DIAG_SIZE, TUNE_SIZE, MATERIAL_TABLE_SIZE,
+    MAX_PLY, CORRECTION_HISTORY_SIZE, CORRECTION_COLOR_SIZE, MATERIAL_TABLE_SIZE,
     LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS,
-    ENABLE_NMP, ENABLE_RFP, ENABLE_RAZORING,
-    ENABLE_LMR, ENABLE_SHALLOW_SEE_PRUNING, ENABLE_LMP, ENABLE_FP,
-    ENABLE_PROBCUT, ENABLE_MULTICUT,
-    RFP_BASE_MULT, RAZORING_COEFF, FP_BASE, FP_MULTIPLIER,
-    PRUNING_CAPTURE_SEE_MARGIN, PRUNING_QUIET_SEE_MARGIN,
-    LMR_BASE_OFFSET, LMR_HISTORY_SCALE, DELTA_PRUNING_MARGIN, PROBCUT_MARGIN,
-    LMR_BAD_CAPTURE_BONUS, LMR_GOOD_CAPTURE_RELIEF, LMR_KILLER_COUNTER_RELIEF, LMP_SCALE_PERCENT,
-    QS_SEE_THRESHOLD,
-    LMR_CUTNODE_BONUS, LMR_NO_TTMOVE_BONUS, LMR_TTCAPTURE_BONUS,
-    LMR_MOVECOUNT_FACTOR, LMR_TTMOVE_REDUCTION,
-    TUNE_RFP_MULT, TUNE_RAZOR_COEFF, TUNE_FP_BASE, TUNE_FP_MULT,
-    TUNE_SEE_CAP_MARGIN, TUNE_SEE_QUIET_MARGIN, TUNE_LMR_BASE_OFFSET,
-    TUNE_LMR_HIST_SCALE, TUNE_DELTA_MARGIN, TUNE_PROBCUT_MARGIN,
-    TUNE_BAD_CAP_BONUS, TUNE_GOOD_CAP_RELIEF, TUNE_LMP_SCALE, TUNE_KILLER_RELIEF, TUNE_QS_SEE,
-    TUNE_LMR_CUTNODE, TUNE_LMR_NO_TTMOVE, TUNE_LMR_TTCAP, TUNE_LMR_MC_FACTOR, TUNE_LMR_TTMOVE_RED,
-    TUNE_PROBCUT_STYLE,
-    TUNE_LMR_TABLE_SCALE, TUNE_LMR_NOT_IMP,
-    TUNE_NMP_EVAL_DIV, TUNE_NMP_BASE, TUNE_NMP_DEPTH_COEF, TUNE_NMP_IMP_COEF,
-    TUNE_NMP_R_BASE, TUNE_NMP_R_DIV, TUNE_NMP_VERIFY_DEPTH,
-    TUNE_SINGULAR_MARGIN_BASE, TUNE_SINGULAR_TTPV_BONUS, SINGULAR_MARGIN_BASE, SINGULAR_TTPV_BONUS,
-    TUNE_RFP_BLEND_BETA, TUNE_CONT_PRUNE_THR, RFP_SCORE_BETA_WEIGHT, PRUNING_CONTINUATION_THRESHOLD,
-    TUNE_HIST_BONUS_SCALE, TUNE_HIST_BONUS_CAP, TUNE_HIST_MALUS_CAP,
-    TUNE_ORDER_KILLER_1, TUNE_ORDER_COUNTER,
-    TUNE_HIST_MALUS_DECAY, TUNE_LMR_DIV_STEP, TUNE_HIST_MALUS_SCALE,
-    TUNE_CHECK_SEE_THR, TUNE_CAP_SEE_HIST_NUM,
-    CHECK_SEE_THRESHOLD, CAP_SEE_CAPTHIST_NUM,
-    HISTORY_QUIET_MALUS_DECAY_NUM, LMR_DIVISOR_DEPTH_STEP, HISTORY_QUIET_MALUS_SCALE_NUM,
-    HISTORY_BONUS_SCALE, HISTORY_BONUS_CAP, HISTORY_MALUS_CAP,
-    QUIET_ORDER_KILLER_1, QUIET_ORDER_COUNTER,
-    LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM,
-    NMP_BASE, NMP_DEPTH_COEF, NMP_IMP_COEF, NMP_EVAL_MARGIN_DIV,
-    NMP_R_BASE, NMP_R_DIV, NMP_VERIFICATION_DEPTH,
-    PROBCUT_STYLE_MODE,
 )
 
 """
@@ -145,16 +112,7 @@ search_context_spec = [
     ('capture_aggressor_tried', numba.int8[:, ::1]),
     ('capture_victim_tried', numba.int8[:, ::1]),
     ('capture_tosq_tried', numba.int8[:, ::1]),
-    ('enable_nmp', numba.boolean),
     ('nmp_min_ply', numba.int32),
-    ('enable_rfp', numba.boolean),
-    ('enable_razoring', numba.boolean),
-    ('enable_lmr', numba.boolean),
-    ('enable_see_pruning', numba.boolean),
-    ('enable_lmp', numba.boolean),
-    ('enable_fp', numba.boolean),
-    ('enable_probcut', numba.boolean),
-    ('enable_multicut', numba.boolean),
     ('cutoff_cnt', numba.int32[::1]),
     ('move_count_stack', numba.int32[::1]),
     ('tt_hit_stack', numba.boolean[::1]),
@@ -162,18 +120,12 @@ search_context_spec = [
     ('captured_piece_stack', numba.int8[::1]),
     ('reduction_stack', numba.int32[::1]),
     ('tt_pv_stack', numba.boolean[::1]),
-    # SF followPV: previous iterative-deepening PV path for IIR / quiet-prune exemption
-    ('follow_pv_stack', numba.boolean[::1]),
     ('last_iteration_pv', numba.uint16[::1]),
     ('last_iteration_pv_len', numba.int32),
     ('pawn_table', numba.types.Array(numba_pawn_table_entry_type, 1, 'C')),
     ('material_table', numba.types.Array(numba_material_table_entry_type, 1, 'C')),
-    ('diag_stats', numba.uint64[::1]),
-    ('tune', numba.int32[::1]),
     # Runtime HCE weights for match-SPSA (live under Numba when mutated in-place)
     ('eval_weights', numba.int32[::1]),
-    # Opt-in: production searches avoid diagnostic hot-path memory writes.
-    ('diag_enabled', numba.boolean),
 ]
 
 _SEARCH_CONTEXT_FIELD_NAMES = [name for name, _ in search_context_spec]
@@ -218,12 +170,10 @@ def _construct_search_context_proxy(
     non_pawn_correction_history_white, non_pawn_correction_history_black,
     continuation_correction_history, butterfly_history, capture_history,
     capture_moves_tried, capture_aggressor_tried, capture_victim_tried,
-    capture_tosq_tried, enable_nmp, nmp_min_ply, enable_rfp, enable_razoring,
-    enable_lmr, enable_see_pruning, enable_lmp, enable_fp, enable_probcut,
-    enable_multicut, cutoff_cnt, move_count_stack, tt_hit_stack,
-    move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
+    capture_tosq_tried, nmp_min_ply, cutoff_cnt, move_count_stack, tt_hit_stack,
+    move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack,
     last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
-    diag_stats, tune, eval_weights, diag_enabled,
+    eval_weights,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
     return SearchContextProxy(
@@ -238,12 +188,10 @@ def _construct_search_context_proxy(
         non_pawn_correction_history_white, non_pawn_correction_history_black,
         continuation_correction_history, butterfly_history, capture_history,
         capture_moves_tried, capture_aggressor_tried, capture_victim_tried,
-        capture_tosq_tried, enable_nmp, nmp_min_ply, enable_rfp, enable_razoring,
-        enable_lmr, enable_see_pruning, enable_lmp, enable_fp, enable_probcut,
-        enable_multicut, cutoff_cnt, move_count_stack, tt_hit_stack,
-        move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
+        capture_tosq_tried, nmp_min_ply, cutoff_cnt, move_count_stack, tt_hit_stack,
+        move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack,
         last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
-        diag_stats, tune, eval_weights, diag_enabled,
+        eval_weights,
     )
 
 
@@ -251,11 +199,8 @@ def _construct_search_context_proxy(
 # Static typed getters/setters grouped by Numba field type keep real source
 # locators for disk caching (cache=True) while avoiding 96 separate .nbc blobs.
 _SCALAR_FIELDS = {
-    "nodes_searched", "end_time", "game_history_count", "tt_generation", "diag_enabled",
-    "enable_nmp", "nmp_min_ply", "enable_rfp", "enable_razoring", "enable_lmr",
-    "enable_see_pruning", "enable_lmp", "enable_fp", "enable_probcut",
-    "enable_multicut",
-    "last_iteration_pv_len",
+    "nodes_searched", "end_time", "game_history_count", "tt_generation",
+    "nmp_min_ply", "last_iteration_pv_len",
 }
 
 
@@ -307,54 +252,6 @@ def _sc_set_i32(self, idx, value):
         self.nmp_min_ply = value
     else:
         self.last_iteration_pv_len = value
-
-
-@numba.njit(cache=True, nogil=True)
-def _sc_get_bool(self, idx):
-    if idx == 0:
-        return self.enable_nmp
-    elif idx == 1:
-        return self.enable_rfp
-    elif idx == 2:
-        return self.enable_razoring
-    elif idx == 3:
-        return self.enable_lmr
-    elif idx == 4:
-        return self.enable_see_pruning
-    elif idx == 5:
-        return self.enable_lmp
-    elif idx == 6:
-        return self.enable_fp
-    elif idx == 7:
-        return self.enable_probcut
-    elif idx == 8:
-        return self.enable_multicut
-    else:
-        return self.diag_enabled
-
-
-@numba.njit(cache=True, nogil=True)
-def _sc_set_bool(self, idx, value):
-    if idx == 0:
-        self.enable_nmp = value
-    elif idx == 1:
-        self.enable_rfp = value
-    elif idx == 2:
-        self.enable_razoring = value
-    elif idx == 3:
-        self.enable_lmr = value
-    elif idx == 4:
-        self.enable_see_pruning = value
-    elif idx == 5:
-        self.enable_lmp = value
-    elif idx == 6:
-        self.enable_fp = value
-    elif idx == 7:
-        self.enable_probcut = value
-    elif idx == 8:
-        self.enable_multicut = value
-    else:
-        self.diag_enabled = value
 
 
 @numba.njit(cache=True, nogil=True)
@@ -472,8 +369,6 @@ def _sc_get_i32_1d(self, idx):
         return self.move_count_stack
     elif idx == 9:
         return self.reduction_stack
-    elif idx == 10:
-        return self.tune
     else:
         return self.eval_weights
 
@@ -499,10 +394,8 @@ def _sc_get_u64_1d(self, idx):
         return self.nodes_searched_array
     elif idx == 1:
         return self.game_history
-    elif idx == 2:
-        return self.ply_path_stack
     else:
-        return self.diag_stats
+        return self.ply_path_stack
 
 
 @numba.njit(cache=True, nogil=True)
@@ -513,10 +406,8 @@ def _sc_get_bool_1d(self, idx):
         return self.tt_hit_stack
     elif idx == 2:
         return self.move_is_capture_stack
-    elif idx == 3:
-        return self.tt_pv_stack
     else:
-        return self.follow_pv_stack
+        return self.tt_pv_stack
 
 
 def _coerce_u64(value):
@@ -537,25 +428,11 @@ def _coerce_u8(value):
     return value if type(value) is np.uint8 else np.uint8(int(value) & 0xFF)
 
 
-def _coerce_bool(value):
-    return value if type(value) is bool else bool(value)
-
-
 _SCALAR_ACCESSOR_GROUPS = (
     (_sc_get_u64, _sc_set_u64, _coerce_u64, ("nodes_searched",)),
     (_sc_get_f64, _sc_set_f64, _coerce_f64, ("end_time",)),
     (_sc_get_u8, _sc_set_u8, _coerce_u8, ("tt_generation",)),
     (_sc_get_i32, _sc_set_i32, _coerce_i32, ("game_history_count", "nmp_min_ply", "last_iteration_pv_len")),
-    (
-        _sc_get_bool,
-        _sc_set_bool,
-        _coerce_bool,
-        (
-            "enable_nmp", "enable_rfp", "enable_razoring", "enable_lmr",
-            "enable_see_pruning", "enable_lmp", "enable_fp", "enable_probcut",
-            "enable_multicut", "diag_enabled",
-        ),
-    ),
 )
 
 _ARRAY_ACCESSOR_GROUPS = (
@@ -595,18 +472,18 @@ _ARRAY_ACCESSOR_GROUPS = (
             "static_eval_stack", "mp_stage", "mp_current_idx", "mp_captures_end",
             "mp_quiets_end", "mp_bad_captures_count", "mp_bad_captures_idx",
             "cutoff_cnt", "move_count_stack", "reduction_stack",
-            "tune", "eval_weights",
+            "eval_weights",
         ),
     ),
     (_sc_get_i32_2d, ("history_table", "move_scores", "butterfly_history")),
     (_sc_get_i32_3d, ("capture_history",)),
     (
         _sc_get_u64_1d,
-        ("nodes_searched_array", "game_history", "ply_path_stack", "diag_stats"),
+        ("nodes_searched_array", "game_history", "ply_path_stack"),
     ),
     (
         _sc_get_bool_1d,
-        ("stop_flag", "tt_hit_stack", "move_is_capture_stack", "tt_pv_stack", "follow_pv_stack"),
+        ("stop_flag", "tt_hit_stack", "move_is_capture_stack", "tt_pv_stack"),
     ),
 )
 
@@ -682,7 +559,7 @@ def SearchContext(
     transposition_table, killer_moves, pv_table, history_table, butterfly_history,
     continuation_history, capture_history, pawn_history, pawn_correction_history,
     minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black,
-    continuation_correction_history=None, enable_diagnostics=False, stop_flag=None
+    continuation_correction_history=None, stop_flag=None
 ):
     """
     Build a SearchContext StructRef. Allocation stays in pure Python so construction
@@ -767,7 +644,6 @@ def SearchContext(
     captured_piece_stack = np.full(MAX_PLY, -1, dtype=np.int8)
     reduction_stack = np.zeros(MAX_PLY, dtype=np.int32)
     tt_pv_stack = np.zeros(MAX_PLY, dtype=np.bool_)
-    follow_pv_stack = np.zeros(MAX_PLY, dtype=np.bool_)
     last_iteration_pv = np.zeros(MAX_PLY, dtype=np.uint16)
     last_iteration_pv_len = np.int32(0)
 
@@ -779,9 +655,6 @@ def SearchContext(
     material_table = np.zeros(MATERIAL_TABLE_SIZE, dtype=material_table_entry_dtype)
     material_table['key'].fill(np.uint64(0xFFFFFFFFFFFFFFFF))
 
-    diag_stats = np.zeros(DIAG_SIZE, dtype=np.uint64)
-    diag_enabled = bool(enable_diagnostics)
-    tune = np.zeros(TUNE_SIZE, dtype=np.int32)
     # Bug #17: never silently degrade to a short/zero weight table. evaluation.py reads indices up
     # to 98 under boundscheck=False, so a 64-long (or all-zero) fallback means out-of-bounds reads
     # and a meaningless evaluation. Fail loudly instead.
@@ -799,59 +672,6 @@ def SearchContext(
             f"eval_weights table too short ({eval_weights.shape[0]} < 128); "
             "evaluation.py indexes up to slot 98 with bounds checking disabled."
         )
-    tune[TUNE_RFP_MULT] = RFP_BASE_MULT
-    tune[TUNE_RAZOR_COEFF] = RAZORING_COEFF
-    tune[TUNE_FP_BASE] = FP_BASE
-    tune[TUNE_FP_MULT] = FP_MULTIPLIER
-    tune[TUNE_SEE_CAP_MARGIN] = PRUNING_CAPTURE_SEE_MARGIN
-    tune[TUNE_SEE_QUIET_MARGIN] = PRUNING_QUIET_SEE_MARGIN
-    tune[TUNE_LMR_BASE_OFFSET] = LMR_BASE_OFFSET
-    tune[TUNE_LMR_HIST_SCALE] = LMR_HISTORY_SCALE
-    tune[TUNE_DELTA_MARGIN] = DELTA_PRUNING_MARGIN
-    tune[TUNE_PROBCUT_MARGIN] = PROBCUT_MARGIN
-    tune[TUNE_BAD_CAP_BONUS] = LMR_BAD_CAPTURE_BONUS
-    tune[TUNE_GOOD_CAP_RELIEF] = LMR_GOOD_CAPTURE_RELIEF
-    tune[TUNE_LMP_SCALE] = LMP_SCALE_PERCENT
-    tune[TUNE_KILLER_RELIEF] = LMR_KILLER_COUNTER_RELIEF
-    tune[TUNE_QS_SEE] = QS_SEE_THRESHOLD
-    tune[TUNE_LMR_CUTNODE] = LMR_CUTNODE_BONUS
-    tune[TUNE_LMR_NO_TTMOVE] = LMR_NO_TTMOVE_BONUS
-    tune[TUNE_LMR_TTCAP] = LMR_TTCAPTURE_BONUS
-    tune[TUNE_LMR_MC_FACTOR] = LMR_MOVECOUNT_FACTOR
-    tune[TUNE_LMR_TTMOVE_RED] = LMR_TTMOVE_REDUCTION
-    tune[TUNE_NMP_EVAL_DIV] = NMP_EVAL_MARGIN_DIV
-    tune[TUNE_SINGULAR_MARGIN_BASE] = SINGULAR_MARGIN_BASE
-    tune[TUNE_SINGULAR_TTPV_BONUS] = SINGULAR_TTPV_BONUS
-    tune[TUNE_PROBCUT_STYLE] = PROBCUT_STYLE_MODE
-    tune[TUNE_LMR_TABLE_SCALE] = LMR_TABLE_SCALE_PERCENT
-    tune[TUNE_LMR_NOT_IMP] = LMR_NOT_IMP_NUM
-    tune[TUNE_NMP_BASE] = NMP_BASE
-    tune[TUNE_NMP_DEPTH_COEF] = NMP_DEPTH_COEF
-    tune[TUNE_NMP_IMP_COEF] = NMP_IMP_COEF
-    tune[TUNE_RFP_BLEND_BETA] = RFP_SCORE_BETA_WEIGHT
-    tune[TUNE_NMP_R_BASE] = NMP_R_BASE
-    tune[TUNE_NMP_R_DIV] = NMP_R_DIV
-    tune[TUNE_NMP_VERIFY_DEPTH] = NMP_VERIFICATION_DEPTH
-    tune[TUNE_CONT_PRUNE_THR] = PRUNING_CONTINUATION_THRESHOLD
-    tune[TUNE_HIST_BONUS_SCALE] = HISTORY_BONUS_SCALE
-    tune[TUNE_HIST_BONUS_CAP] = HISTORY_BONUS_CAP
-    tune[TUNE_HIST_MALUS_CAP] = HISTORY_MALUS_CAP
-    tune[TUNE_ORDER_KILLER_1] = QUIET_ORDER_KILLER_1
-    tune[TUNE_ORDER_COUNTER] = QUIET_ORDER_COUNTER
-    tune[TUNE_HIST_MALUS_DECAY] = HISTORY_QUIET_MALUS_DECAY_NUM
-    tune[TUNE_LMR_DIV_STEP] = LMR_DIVISOR_DEPTH_STEP
-    tune[TUNE_HIST_MALUS_SCALE] = HISTORY_QUIET_MALUS_SCALE_NUM
-    tune[TUNE_CHECK_SEE_THR] = CHECK_SEE_THRESHOLD
-    tune[TUNE_CAP_SEE_HIST_NUM] = CAP_SEE_CAPTHIST_NUM
-
-    # Optional runtime override for match A/B (does not re-JIT search).
-    import os
-    env_scale = os.environ.get("CHESS_LMR_TABLE_SCALE")
-    if env_scale is not None and str(env_scale).strip() != "":
-        try:
-            tune[TUNE_LMR_TABLE_SCALE] = int(env_scale)
-        except ValueError:
-            pass
 
     # Positional args MUST match search_context_spec order.
     ctx = SearchContextProxy(
@@ -896,16 +716,7 @@ def SearchContext(
         capture_aggressor_tried,
         capture_victim_tried,
         capture_tosq_tried,
-        bool(ENABLE_NMP),
         np.int32(0),
-        bool(ENABLE_RFP),
-        bool(ENABLE_RAZORING),
-        bool(ENABLE_LMR),
-        bool(ENABLE_SHALLOW_SEE_PRUNING),
-        bool(ENABLE_LMP),
-        bool(ENABLE_FP),
-        bool(ENABLE_PROBCUT),
-        bool(ENABLE_MULTICUT),
         cutoff_cnt,
         move_count_stack,
         tt_hit_stack,
@@ -913,15 +724,11 @@ def SearchContext(
         captured_piece_stack,
         reduction_stack,
         tt_pv_stack,
-        follow_pv_stack,
         last_iteration_pv,
         last_iteration_pv_len,
         pawn_table,
         material_table,
-        diag_stats,
-        tune,
         eval_weights,
-        diag_enabled,
     )
     return ctx
 
@@ -982,21 +789,9 @@ def create_smp_helper_context(main_context):
         shared_np_corr_w,
         shared_np_corr_b,
         continuation_correction_history,
-        enable_diagnostics=False,
         stop_flag=shared_stop_flag,
     )
-    helper_ctx.tune[:] = main_context.tune[:]
     helper_ctx.eval_weights[:] = main_context.eval_weights[:]
-    helper_ctx.enable_nmp = bool(main_context.enable_nmp)
-    helper_ctx.enable_rfp = bool(main_context.enable_rfp)
-    helper_ctx.enable_razoring = bool(main_context.enable_razoring)
-    helper_ctx.enable_lmr = bool(main_context.enable_lmr)
-    helper_ctx.enable_see_pruning = bool(main_context.enable_see_pruning)
-    helper_ctx.enable_lmp = bool(main_context.enable_lmp)
-    helper_ctx.enable_fp = bool(main_context.enable_fp)
-    helper_ctx.enable_probcut = bool(main_context.enable_probcut)
-    helper_ctx.enable_multicut = bool(main_context.enable_multicut)
-    helper_ctx.diag_enabled = False
     return helper_ctx
 
 
@@ -1026,7 +821,6 @@ def reset_search_context(ctx, reset_shared=True):
     ctx.static_eval_stack.fill(0)
     ctx.reduction_stack.fill(0)
     ctx.tt_pv_stack.fill(False)
-    ctx.follow_pv_stack.fill(False)
     ctx.last_iteration_pv.fill(0)
     ctx.last_iteration_pv_len = np.int32(0)
     ctx.nodes_searched = np.uint64(0)
@@ -1036,7 +830,6 @@ def reset_search_context(ctx, reset_shared=True):
     ctx.game_history_count = np.int32(0)
     ctx.tt_generation = np.uint8(0)
     ctx.nmp_min_ply = np.int32(0)
-    ctx.diag_stats.fill(0)
     ctx.cutoff_cnt.fill(0)
     ctx.move_count_stack.fill(0)
     ctx.tt_hit_stack.fill(False)
@@ -1050,3 +843,23 @@ def reset_search_context(ctx, reset_shared=True):
     search_mod = sys.modules.get(__package__ + ".search")
     if search_mod is not None and hasattr(search_mod, "_reset_cached_helper_contexts"):
         search_mod._reset_cached_helper_contexts(ctx)
+
+
+def create_default_search_context(tt_mb: int = 1):
+    """Allocate default buffers and build a SearchContext (convenience factory for eval/tests)."""
+    from chess_engine.classical.transposition_table import create_transposition_table
+
+    return SearchContext(
+        create_transposition_table(tt_mb),
+        np.zeros(MAX_PLY * 2, dtype=np.uint16),
+        np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
+        np.zeros((12, 64), dtype=np.int32),
+        np.zeros((64, 64), dtype=np.int32),
+        np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
+        np.zeros((12, 64, 6), dtype=np.int32),
+        np.full((8192, 12, 64), -1238, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+    )

@@ -60,11 +60,10 @@ from chess_engine.classical.constants import (
     STAGE_GOOD_CAPTURES,
     TT_CUT_PRIOR_QUIET_MALUS,
     TT_CUT_PRIOR_QUIET_MAX_MC,
-    TUNE_DELTA_MARGIN,
     VALUE_KNOWN_WIN,
 )
 from chess_engine.classical.core import generate_legal_moves
-from chess_engine.classical.engine_types import SearchContext, reset_search_context
+from chess_engine.classical.engine_types import SearchContext, create_default_search_context, reset_search_context
 from chess_engine.classical.fen_parser import parse_fen
 from chess_engine.classical.move import (
     PROMO_BISHOP,
@@ -91,7 +90,6 @@ from chess_engine.classical.search import (
     _u16,
     _update_aspiration_average_score,
     _value_from_tt,
-    collect_hist_diag_dict,
     get_next_move,
     iterative_deepening_search,
     quiescence_search,
@@ -216,10 +214,9 @@ class TestWave3S10AspirationAverageScore(unittest.TestCase):
     def test_aspiration_search_single_and_smp_smoke(self):
         tt, ctx = _make_context(tt_mb=4)
 
-        # Startpos 1T with diagnostics enabled
+        # Startpos 1T smoke
         clear_transposition_table(tt)
         reset_search_context(ctx)
-        ctx.diag_enabled = True
         pb, ob, gs = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
         move1, score1, ns1, qs1, _th1, d1 = iterative_deepening_search(
             pb, ob, gs, 7, {"optimum_time": 0, "maximum_time": 0},
@@ -229,9 +226,6 @@ class TestWave3S10AspirationAverageScore(unittest.TestCase):
         self.assertEqual(int(d1), 7)
         legal1 = [int(m) for m in generate_legal_moves(pb, ob, gs)]
         self.assertIn(int(move1), legal1)
-        diag = collect_hist_diag_dict(ctx, int(ns1) + int(qs1))
-        self.assertGreaterEqual(diag["aspiration_iterations"], 6)
-        self.assertGreaterEqual(diag["aspiration_max_delta"], ASPIRATION_WINDOW_MIN)
 
         # Startpos 2T Lazy SMP helper loop compiles and chooses a legal move
         clear_transposition_table(tt)
@@ -374,8 +368,6 @@ class TestWave3S5QSearchRefinement(unittest.TestCase):
         # Position with > 2 non-check captures (White pawns/bishops can capture on multiple squares)
         # Verify S-5 produces valid search and respects recapture prev_sq & check protection
         pb, ob, gs = parse_fen("r3k2r/pppq1ppp/2n1bn2/3pp3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w kq - 0 8")
-        ctx.diag_enabled = True
-        ctx.tune[TUNE_DELTA_MARGIN] = DELTA_PRUNING_MARGIN
         # Smoke 1T + 2T Lazy SMP
         for n_thr in (1, 2):
             clear_transposition_table(tt)
@@ -390,9 +382,6 @@ class TestWave3S5QSearchRefinement(unittest.TestCase):
             self.assertIn(int(mv), [int(m) for m in generate_legal_moves(pb, ob, gs)])
             self.assertGreater(int(ns) + int(qs), 0)
             self.assertLess(abs(int(sc)), VALUE_KNOWN_WIN)
-
-        diag = collect_hist_diag_dict(ctx, 1000)
-        self.assertGreaterEqual(diag.get("q_moves", 0), 0)
 
 
 def _oracle_has_upcoming_repetition(pb, ob, gs, ctx, ply: int) -> bool:
@@ -614,8 +603,9 @@ class TestWave3S2CaptureOrderingAndUnderpromotions(unittest.TestCase):
         self.assertIn("CAPTURE_ORDER_VICTIM_MULT * MG_MATERIAL_VALUES", heur_src)
         self.assertIn("see_thr = np.int32(-trunc_div(np.int32(candidate_score), CAPTURE_GOOD_SEE_DIV))", search_src)
         self.assertIn("if (see_thr <= 0", search_src)
-        self.assertIn("quiet_underpromos = single_pushes & RANK_8", mg_src)
-        self.assertIn("quiet_underpromos = single_pushes & RANK_1", mg_src)
+        self.assertIn("promo_rank = RANK_8", mg_src)
+        self.assertIn("promo_rank = RANK_1", mg_src)
+        self.assertIn("_emit_pawn_underpromos(single_pushes & promo_rank,", mg_src)
 
     def test_capture_ordering_scale_and_evasion_bounds(self):
         _, ctx = _make_context(tt_mb=1)
@@ -697,7 +687,7 @@ class TestWave3S2CaptureOrderingAndUnderpromotions(unittest.TestCase):
         ctx.mp_stage[0] = STAGE_GEN_CAPTURES
         m_rxb_pick = get_next_move(
             pb, ob, gs, ctx, 0, NO_MOVE, NO_MOVE, NO_MOVE, NO_MOVE, NO_MOVE,
-            np.uint64(0), np.uint64(0), 0, False, 4, np.uint64(1 << 4), 1, np.uint64(0), 0, np.uint64(0),
+            np.uint64(0), np.uint64(0), 0, False, 0, np.uint64(0),
         )
         # With cap_hist = 0: score = 14*366 = 5124 -> see_thr = -102 -> SEE(-196) < -102 -> BAD_CAPTURES
         self.assertEqual(int(m_rxb_pick), int(m_rxb))
@@ -709,7 +699,7 @@ class TestWave3S2CaptureOrderingAndUnderpromotions(unittest.TestCase):
         ctx.mp_stage[0] = STAGE_GEN_CAPTURES
         m_rxb_promoted = get_next_move(
             pb, ob, gs, ctx, 0, NO_MOVE, NO_MOVE, NO_MOVE, NO_MOVE, NO_MOVE,
-            np.uint64(0), np.uint64(0), 0, False, 4, np.uint64(1 << 4), 1, np.uint64(0), 0, np.uint64(0),
+            np.uint64(0), np.uint64(0), 0, False, 0, np.uint64(0),
         )
         self.assertEqual(int(m_rxb_promoted), int(m_rxb))
         self.assertEqual(int(ctx.mp_stage[0]), int(STAGE_GOOD_CAPTURES))
@@ -723,7 +713,7 @@ class TestWave3S2CaptureOrderingAndUnderpromotions(unittest.TestCase):
         ctx.mp_stage[0] = STAGE_GEN_CAPTURES
         m_pxp_demoted = get_next_move(
             pb2, ob2, gs2, ctx, 0, NO_MOVE, NO_MOVE, NO_MOVE, NO_MOVE, NO_MOVE,
-            np.uint64(0), np.uint64(0), 0, False, 4, np.uint64(1 << 4), 1, np.uint64(0), 0, np.uint64(0),
+            np.uint64(0), np.uint64(0), 0, False, 0, np.uint64(0),
         )
         self.assertEqual(int(m_pxp_demoted), int(m_pxp))
         self.assertEqual(int(ctx.mp_stage[0]), int(STAGE_BAD_CAPTURES))
@@ -1073,26 +1063,28 @@ class TestWave3E2Rule50Damping(unittest.TestCase):
             ("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/8/PPPP1PPP/RNBQ1RK1 w kq - 0 5", -1),
             ("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/8/PPPP1PPP/RNBQ1RK1 b kq - 0 5", 1),
         ]
+        ctx = create_default_search_context(1)
         for fen, expected_sign in cases:
             pb0, ob0, gs0 = parse_fen(fen)
             gs0[3] = 0
-            v0 = int(_evaluate_position_jit(pb0, ob0, gs0, False, None)[0])
+            v0 = int(_evaluate_position_jit(pb0, ob0, gs0, False, ctx)[0])
             self.assertNotEqual(v0, 0)
             self.assertEqual(1 if v0 > 0 else -1, expected_sign)
 
             pb10, ob10, gs10 = parse_fen(fen)
             gs10[3] = 10  # <= 12 so SF11 sf decay is inactive
-            v10 = int(_evaluate_position_jit(pb10, ob10, gs10, False, None)[0])
+            v10 = int(_evaluate_position_jit(pb10, ob10, gs10, False, ctx)[0])
             trunc = (v0 * 10) // EVAL_RULE50_DAMPING_DIV if v0 >= 0 else -((-v0 * 10) // EVAL_RULE50_DAMPING_DIV)
             self.assertEqual(v10, v0 - trunc, f"Mismatch for {fen}: v0={v0}, v10={v10}")
 
     def test_specialized_endgame_not_damped(self):
         from chess_engine.classical.evaluation import _evaluate_position_jit
 
+        ctx = create_default_search_context(1)
         pb0, ob0, gs0 = parse_fen("4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1")
         pb40, ob40, gs40 = parse_fen("4k3/8/8/8/8/8/4Q3/4K3 w - - 40 21")
-        v0 = int(_evaluate_position_jit(pb0, ob0, gs0, False, None)[0])
-        v40 = int(_evaluate_position_jit(pb40, ob40, gs40, False, None)[0])
+        v0 = int(_evaluate_position_jit(pb0, ob0, gs0, False, ctx)[0])
+        v40 = int(_evaluate_position_jit(pb40, ob40, gs40, False, ctx)[0])
         self.assertNotEqual(v0, 0)
         self.assertEqual(v0, v40)
 
@@ -1112,7 +1104,7 @@ class TestWave4C1SearchEntryAndHygiene(unittest.TestCase):
         self.assertIn("_has_upcoming_repetition_jit(", qs_src)
 
         search_start = src.index("def _search(")
-        search_end = src.index("def reset_search_diagnostics(", search_start)
+        search_end = src.index("def _age_helper_private_histories_jit(", search_start)
         search_src = src[search_start:search_end]
         self.assertIn("if depth <= 0 and ply > 0:", search_src)
         self.assertLess(
@@ -1319,7 +1311,6 @@ class TestWave4C3EndgamePruningAndStalemateSee(unittest.TestCase):
         self.assertFalse(bool(_is_stalemate_last_piece_sac(_i32(-100), _i32(1), _i32(11))))
 
     def test_c3_last_piece_stalemate_sac_and_low_material_endgame_pruning(self):
-        from chess_engine.classical.constants import DIAG_RFP_CUT
         from chess_engine.classical.move import move_to_uci
 
         # 1. Stalemate last-piece capture sacrifice (SEE = -200, Re2xc2+ -> d3xc2 / Kxc2 stalemate)
@@ -1338,31 +1329,14 @@ class TestWave4C3EndgamePruningAndStalemateSee(unittest.TestCase):
         # 2. 6-piece KRPPvKR endgame (previously locked out by total_piece_count <= 7) now allows RFP
         krpp_kr_fen = "8/8/4k3/8/8/3PK3/3PR3/5r2 w - - 0 1"
         pb_e, ob_e, gs_e = parse_fen(krpp_kr_fen)
-        ctx_diag = SearchContext(
-            tt,
-            np.zeros(MAX_PLY * 2, dtype=np.uint16),
-            np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
-            np.zeros((12, 64), dtype=np.int32),
-            np.zeros((64, 64), dtype=np.int32),
-            np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
-            np.zeros((12, 64, 6), dtype=np.int32),
-            np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
-            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
-            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
-            np.zeros((12, 64, 12, 64), dtype=np.int16),
-            enable_diagnostics=True,
-        )
         clear_transposition_table(tt)
-        reset_search_context(ctx_diag)
+        reset_search_context(ctx)
         mv_e, _sc_e, n_e, _q_e, _th_e, d_e = iterative_deepening_search(
             pb_e, ob_e, gs_e, 6, {"optimum_time": 0, "maximum_time": 0},
-            ctx_diag, verbose=False, num_threads=1,
+            ctx, verbose=False, num_threads=1,
         )
         self.assertEqual(int(d_e), 6)
         self.assertGreater(int(n_e), 0)
-        self.assertGreater(int(ctx_diag.diag_stats[DIAG_RFP_CUT]), 0)
         self.assertIn(int(mv_e), [int(m) for m in generate_legal_moves(pb_e, ob_e, gs_e)])
 
         # 3. Pure pawn endgame (side_non_pawn_count == 0) + 2T SMP smoke

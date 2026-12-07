@@ -19,26 +19,24 @@ from chess_engine.classical.constants import (
     HISTORY_PAWN_BONUS_NUM, HISTORY_PAWN_MALUS_NUM, HISTORY_PAWN_SCALE_DEN,
     HISTORY_PAWN_MALUS_THRESHOLD, ENABLE_CHECK_SEE_GATE,
     LPH_ORDER_SCALE, QUIET_THREAT_BY_LESSER_MULT,
-    TUNE_ORDER_KILLER_1, TUNE_ORDER_COUNTER, TUNE_CHECK_SEE_THR,
+    QUIET_ORDER_KILLER_1, QUIET_ORDER_COUNTER, CHECK_SEE_THRESHOLD,
     LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
     HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN,
     LMR_REDUCTION_BASE_ADD, LMR_NOT_IMP_DEN, LMR_NOT_IMP_NUM,
     LMR_TABLE_SCALE_PERCENT, PAWN_KEY_INDEX, PAWN_HISTORY_MASK,
     QS_EVASION_CAPTURE_BUCKET, QS_EVASION_QUIET_CLAMP,
-    DIAG_MAIN_SCORE_GEOMETRY_REBUILD,
 )
 from chess_engine.classical.see import _see_ge_jit
 from chess_engine.classical.bitboard_utils import (
     find_piece_type_on_square_side, get_lsb_index, SQUARES_BETWEEN,
 )
 from chess_engine.classical.zobrist import CUCKOO_KEYS, CUCKOO_MOVES, SIDE_TO_MOVE_KEY
-from chess_engine.classical.engine_types import search_context_type
 from chess_engine.classical.move_generator import (
     KNIGHT_ATTACKS, get_bishop_attacks, get_rook_attacks, PAWN_ATTACKS
 )
 from chess_engine.classical.engine_types import (
     piece_bbs_signature, occupancy_bbs_signature, game_state_signature,
-    search_context_type
+    search_context_type,
 )
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
@@ -304,56 +302,6 @@ def get_continuation_pruning_score(search_context, ply, see_piece, to_sq, pawn_k
     return cont_hist
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
-def get_quiet_stat_components(search_context, ply, from_sq, to_sq, aggressor_type, pawn_key_idx):
-    """Return the exact eight additive quiet-history terms for diagnostics."""
-    main = np.int64(search_context.history_table[aggressor_type, to_sq]) * HISTORY_WEIGHT_MAIN
-    butterfly = np.int64(search_context.butterfly_history[from_sq, to_sq])
-    pawn = np.int64(search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq]) * 2
-    cont1 = np.int64(0)
-    cont2 = np.int64(0)
-    cont3 = np.int64(0)
-    cont4 = np.int64(0)
-    cont6 = np.int64(0)
-
-    if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont1 = np.int64(search_context.continuation_history[
-                0, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_1
-    if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont2 = np.int64(search_context.continuation_history[
-                1, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_2
-    if ply > 2:
-        prev_move = search_context.move_stack[ply - 3]
-        prev_piece = search_context.piece_stack[ply - 3]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont3 = np.int64(search_context.continuation_history[
-                2, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_3
-    if ply > 3:
-        prev_move = search_context.move_stack[ply - 4]
-        prev_piece = search_context.piece_stack[ply - 4]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont4 = np.int64(search_context.continuation_history[
-                3, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_4
-    if ply > 5:
-        prev_move = search_context.move_stack[ply - 6]
-        prev_piece = search_context.piece_stack[ply - 6]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont6 = np.int64(search_context.continuation_history[
-                4, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_5
-
-    return main, butterfly, pawn, cont1, cont2, cont3, cont4, cont6
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
 def score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, start_idx, end_idx, search_context, pinned_white, pinned_black, ply):
     side_to_move = game_state[0]
     opp_side = 1 - side_to_move
@@ -601,11 +549,11 @@ def score_quiets(
             score += LPH_ORDER_SCALE * lph_score // (1 + ply)
 
         if move == killer_1:
-            score += search_context.tune[TUNE_ORDER_KILLER_1]
+            score += QUIET_ORDER_KILLER_1
         elif move == killer_2:
-            score += (search_context.tune[TUNE_ORDER_KILLER_1] + search_context.tune[TUNE_ORDER_COUNTER]) // 2
+            score += (QUIET_ORDER_KILLER_1 + QUIET_ORDER_COUNTER) // 2
         elif move == counter_move:
-            score += search_context.tune[TUNE_ORDER_COUNTER]
+            score += QUIET_ORDER_COUNTER
         else:
             # Lazy Check Squares (baseline production path).
             if not check_sq_computed:
@@ -618,10 +566,6 @@ def score_quiets(
                 check_sq_queen = check_sq_bishop | check_sq_rook
                 check_sq_pawn = PAWN_ATTACKS[side_to_move, enemy_king_sq]
                 check_sq_computed = True
-                if search_context.diag_enabled:
-                    search_context.diag_stats[
-                        DIAG_MAIN_SCORE_GEOMETRY_REBUILD
-                    ] += np.uint64(1)
 
             piece_rel_type = aggressor_type % 6
             to_bb = BB_SQUARES[to_square]
@@ -642,7 +586,7 @@ def score_quiets(
             if is_check_candidate:
                 if (not ENABLE_CHECK_SEE_GATE) or _see_ge_jit(
                         piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_square),
-                        int(search_context.tune[TUNE_CHECK_SEE_THR]), pinned_white, pinned_black,
+                        int(CHECK_SEE_THRESHOLD), pinned_white, pinned_black,
                         int(aggressor_type), -2, int(QUEEN)):
                     score += CHECK_BONUS
 

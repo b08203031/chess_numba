@@ -9,7 +9,7 @@ from chess_engine.classical.evaluation import _evaluate_position_jit
 
 from chess_engine.classical.move_generator import (
     _is_in_check_jit, has_sufficient_material,
-    generate_pseudo_legal_moves_buffer, generate_pseudo_legal_captures_buffer,
+    generate_pseudo_legal_captures_buffer,
     generate_pseudo_legal_quiets_buffer, generate_legal_moves,
     generate_evasions_buffer, generate_evasion_captures_buffer,
     generate_evasion_quiets_buffer,
@@ -33,151 +33,73 @@ from chess_engine.classical.constants import (
     ASPIRATION_EMA_CHI_DEN, ASPIRATION_EMA_MIN_WEIGHT, ASPIRATION_EMA_MAX_WEIGHT,
     MAX_PLY, LMR_MIN_DEPTH, LMR_MIN_QUIET_MOVE_INDEX,
     ENABLE_SEE_IN_QUIESCENCE, MATE_SCORE, MATE_IN_MAX_PLY, VALUE_KNOWN_WIN, NO_MOVE,
-    RFP_MAX_DEPTH, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT,
-    ENABLE_DELTA_PRUNING, QS_MOVE_COUNT_LIMIT, LMP_MOVE_COUNT,
-    PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING,
-    PROBCUT_SF_BASE, PROBCUT_SF_IMPROVING,
+    RFP_MAX_DEPTH, RFP_BASE_MULT, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT,
+    ENABLE_DELTA_PRUNING, QS_MOVE_COUNT_LIMIT, LMP_MOVE_COUNT, LMP_SCALE_PERCENT,
+    PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING, PROBCUT_MARGIN,
     ENABLE_PROBCUT_TT_SHORTCUT, PROBCUT_TT_SHORTCUT_MARGIN,
     ENABLE_IIR,
-    ENABLE_ALPHA_RAISE_DEPTH_REDUCTION, ENABLE_FOLLOW_PV, ENABLE_HIST_LMR_DEPTH_PRUNING,
+    ENABLE_HIST_LMR_DEPTH_PRUNING,
     ENABLE_CAPTURE_FUTILITY,
     CAP_FP_MAX_LMR_DEPTH, CAP_FP_BASE, CAP_FP_LMR_MULT, CAP_FP_CAPTHIST_NUM, CAP_FP_CAPTHIST_DEN,
     CAP_SEE_CAPTHIST_NUM, CAP_SEE_CAPTHIST_DEN,
-    ALPHA_RAISE_DEPTH_LO, ALPHA_RAISE_DEPTH_HI, ALPHA_RAISE_DEPTH_DELTA,
-    ALPHA_RAISE_MIN_IMPROVEMENT,
     STAGE_TT_MOVE, STAGE_GEN_CAPTURES, STAGE_GOOD_CAPTURES,
     STAGE_GEN_QUIETS, STAGE_GOOD_QUIETS, STAGE_BAD_CAPTURES,
     STAGE_BAD_QUIETS, STAGE_DONE,
     ENABLE_SINGULAR_EXTENSIONS, MIN_SINGULAR_DEPTH, SINGULAR_DOUBLE_EXT_MULTIPLIER,
     NMP_MIN_SIDE_NON_PAWNS,
     ENABLE_HISTORY_PRUNING, PRUNING_SHALLOW_DEPTH, PRUNING_HISTORY_THRESHOLD,
+    PRUNING_CAPTURE_SEE_MARGIN, PRUNING_QUIET_SEE_MARGIN,
     ENABLE_CONTINUATION_HISTORY_PRUNING, PRUNING_CONTINUATION_THRESHOLD,
     WHITE, BLACK, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, PAWN_KEY_INDEX, MINOR_KEY_INDEX, NON_PAWN_KEY_WHITE_INDEX, NON_PAWN_KEY_BLACK_INDEX, CORRECTION_HISTORY_SIZE, CORRECTION_HISTORY_MASK, CORRECTION_COLOR_SIZE, CORRECTION_COLOR_MASK, CORRECTION_COLOR_SHIFT, CORRECTION_HISTORY_LIMIT, CORRECTION_HISTORY_DIVISOR,
     CORRECTION_HISTORY_PAWN_WEIGHT, CORRECTION_HISTORY_MINOR_WEIGHT, CORRECTION_HISTORY_NON_PAWN_WEIGHT, CORRECTION_HISTORY_UPDATE_DEPTH, SCORE_MIN, SCORE_MAX,
     CORRECTION_HISTORY_CNTCV_FALLBACK, CORRECTION_HISTORY_OUTER_SCALE,
-    HISTORY_MAX_CONTINUATION, HISTORY_MAX_PAWN, PAWN_HISTORY_MASK, LOW_PLY_HISTORY_SIZE,
-    LOW_PLY_HISTORY_MAX, PRIOR_CAPTURE_FAIL_LOW_BONUS,
+    PAWN_HISTORY_MASK, LOW_PLY_HISTORY_SIZE,
+    PRIOR_CAPTURE_FAIL_LOW_BONUS,
     GOOD_QUIET_THRESHOLD, CAPTURE_GOOD_SEE_DIV,
     FIFTY_MOVE_RULE_LIMIT,
     HISTORY_QUIET_MALUS_SCALE_NUM, HISTORY_QUIET_MALUS_SCALE_DEN,
     HISTORY_QUIET_MALUS_DECAY_NUM, HISTORY_QUIET_MALUS_DECAY_DEN,
-    HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN,
     HISTORY_AGE_MAIN_NUM, HISTORY_AGE_MAIN_DEN, LOW_PLY_HISTORY_AGE_RESET,
     ENABLE_MATE_DISTANCE_PRUNING,
+    LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM, LMR_BASE_OFFSET, LMR_HISTORY_SCALE,
     LMR_TTPV_INCREASE, LMR_TTPV_DECREASE_BASE, LMR_TTPV_PV_BONUS,
+    LMR_CUTNODE_BONUS, LMR_NO_TTMOVE_BONUS, LMR_TTCAPTURE_BONUS, LMR_MOVECOUNT_FACTOR,
+    LMR_BAD_CAPTURE_BONUS, LMR_GOOD_CAPTURE_RELIEF, LMR_KILLER_COUNTER_RELIEF,
     LMR_CUTOFF_CNT_BASE, LMR_CUTOFF_CNT_EXTRA, LMR_ALLNODE_EXTRA,
     LMR_CORRECTION_DIVISOR, LMR_ALLNODE_SCALE_NUM, LMR_ALLNODE_SCALE_DENOM_BASE,
     LMR_ALLNODE_SCALE_DENOM_OFFSET,
     # Search internals (margins / formula coeffs)
-    HCE_SCALE_NUM, HCE_SCALE_DEN,
     HINDSIGHT_REDUCE_MIN_PRIOR, HINDSIGHT_INCREASE_MIN_PRIOR, HINDSIGHT_EVAL_SUM_MARGIN,
     DISSONANCE_TT_DEPTH_SLACK, FP_DISSONANCE_THRESHOLD,
     RAZORING_MAX_DEPTH, RAZORING_COEFF,
-    FULL_EVAL_KNOWN_WIN_MARGIN,
     TT_CUTOFF_HALFMOVE_MAX, TT_CONSISTENCY_MIN_DEPTH, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH,
     HISTORY_BONUS_SCALE, HISTORY_BONUS_CAP, HISTORY_MALUS_CAP, HISTORY_NODE_WIDTH_DIV,
     CAPTURE_MALUS_SCALE_NUM, CAPTURE_MALUS_SCALE_DEN, FAIL_LOW_MIN_LEGAL_MOVES,
     TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC,
-    NMP_MIN_DEPTH, NMP_BETA_FLOOR,
+    NMP_MIN_DEPTH, NMP_BETA_FLOOR, NMP_BASE, NMP_DEPTH_COEF, NMP_IMP_COEF,
+    NMP_R_BASE, NMP_R_DIV, NMP_VERIFICATION_DEPTH,
     NMP_EVAL_MARGIN_DIV, NMP_EVAL_MARGIN_MAX,
-    IIR_MIN_DEPTH, FP_MAX_DEPTH, LMP_MIN_LIMIT, STOP_CHECK_MASK,
+    IIR_MIN_DEPTH, FP_MAX_DEPTH, FP_BASE, FP_MULTIPLIER, LMP_MIN_LIMIT, STOP_CHECK_MASK,
+    DELTA_PRUNING_MARGIN, QS_SEE_THRESHOLD,
     SINGULAR_TT_DEPTH_SLACK, SINGULAR_MARGIN_BASE, SINGULAR_TTPV_BONUS, SINGULAR_MARGIN_DIV,
     SINGULAR_DOUBLE_EXT_MIN_DEPTH,
     LMR_TT_SCORE_GT_ALPHA, LMR_TT_DEPTH_GE, LMR_TT_DEPTH_GE_CUT,
     LMR_ADVANCED_PAWN_RELIEF, LMR_ADVANCED_PAWN_WHITE_RANK, LMR_ADVANCED_PAWN_BLACK_RANK,
-    LMR_TTMOVE_CUTNODE_EXTRA,
-    LMR_R_FLOOR, LMR_D_MAX_EXTRA, LMR_CAPTURE_VICTIM_SCALE, LMR_CAPTURE_VICTIM_DIV,
+    LMR_D_MAX_EXTRA, LMR_CAPTURE_VICTIM_SCALE, LMR_CAPTURE_VICTIM_DIV,
     LMR_STAT_SCORE_DIV, LMR_DIVISOR_MIN_DEPTH, LMR_DIVISOR_DEPTH_STEP,
     LMR_RESEARCH_DEEPER_MARGIN, LMR_RESEARCH_SHALLOWER_MARGIN,
     QS_STANDPAT_SMOOTH_A, QS_STANDPAT_SMOOTH_B, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B, QS_SMOOTH_DIV,
     CORRECTION_CNTCV_WEIGHT, CORRECTION_BONUS_HAS_MOVE_DIV, CORRECTION_BONUS_NO_MOVE_DIV,
     CORRECTION_MINOR_SCALE_NUM, CORRECTION_MINOR_SCALE_DEN, CORRECTION_NP_SCALE_NUM, CORRECTION_NP_SCALE_DEN,
     CORRECTION_CONT_2PLY_NUM, CORRECTION_CONT_4PLY_NUM, CORRECTION_CONT_SCALE_DEN,
-    DIAG_CUT_NODES, DIAG_CUT_FIRST, DIAG_CUT_MOVE_SUM, DIAG_LMR_TRY, DIAG_LMR_RESEARCH,
-    DIAG_TT_CUT, DIAG_NMP_CUT, DIAG_RFP_CUT, DIAG_RAZOR_CUT, DIAG_LMP_SKIP, DIAG_FP_SKIP, DIAG_PROBCUT,
-    DIAG_NMP_ELIGIBLE, DIAG_NMP_GATE_PASS, DIAG_NMP_NULL_TRY, DIAG_NMP_NULL_FH,
-    DIAG_NMP_VERIFY_TRY, DIAG_NMP_VERIFY_FAIL,
-    DIAG_HIST_QUIET_BONUS, DIAG_HIST_QUIET_MALUS, DIAG_HIST_CAP_BONUS, DIAG_HIST_CAP_MALUS,
-    DIAG_HIST_CONT_UPD, DIAG_HIST_FAIL_LOW, DIAG_HIST_TT_HIT,
-    DIAG_HIST_PRUNE, DIAG_HIST_AGE, DIAG_HIST_PIECE_TO_UPD,
-    DIAG_HIST_PAWN_UPD, DIAG_HIST_LPH_UPD,
-    DIAG_Q_TT_CUT, DIAG_Q_STANDPAT_CUT, DIAG_Q_IN_CHECK, DIAG_Q_MOVES,
-    DIAG_Q_DELTA_SKIP, DIAG_Q_SEE_SKIP, DIAG_Q_ILLEGAL_SKIP, DIAG_Q_BETA_CUT,
-    DIAG_SEE_CAP_SKIP, DIAG_SEE_QUIET_SKIP, DIAG_CHECK_EXT,
-    DIAG_SINGULAR_TRY, DIAG_SINGULAR_EXT, DIAG_DOUBLE_EXT,
-    DIAG_Q_SEE_TRY, DIAG_PICKER_SEE_TRY, DIAG_MAIN_CAP_SEE_TRY,
-    DIAG_MAIN_QUIET_SEE_TRY, DIAG_LMR_CAP_SEE_TRY,
-    DIAG_PROBCUT_SEE_TRY, DIAG_CHECK_GATE_SEE_TRY, DIAG_Q_CHECK_PROTECT,
-    DIAG_Q_EVASION_PREFILTER, DIAG_MAIN_CHECK_SEE_ROUTE,
-    DIAG_MAIN_QUIET_SEE_PRECHECK, DIAG_MAIN_QUIET_PRE_PIN_ILLEGAL,
-    DIAG_MAIN_QUIET_PRE_KING_ILLEGAL, DIAG_MAIN_QUIET_SEE_PASS,
-    DIAG_MAIN_QUIET_POST_PIN_ILLEGAL, DIAG_MAIN_QUIET_POST_KING_ILLEGAL,
-    DIAG_MAIN_QUIET_FALLBACK_TRY, DIAG_MAIN_QUIET_FALLBACK_REJECT,
-    DIAG_MAIN_GEOMETRY_NODE, DIAG_MAIN_SCORE_GEOMETRY_REBUILD,
-    DIAG_ASPIRATION_DEPTH_SLOTS, DIAG_ASPIRATION_ITERATIONS_BASE,
-    DIAG_ASPIRATION_FAIL_LOW_BASE, DIAG_ASPIRATION_FAIL_HIGH_BASE,
-    DIAG_ASPIRATION_RESEARCH_BASE, DIAG_ASPIRATION_MAX_DELTA_BASE,
-    DIAG_ASPIRATION_WASTED_NODES_BASE,
-    DIAG_Q_CAP_NONCHECK, DIAG_Q_CAP_CHECK, DIAG_Q_CAP_FORCING,
-    DIAG_Q_CAP_FORCING_MOVES, DIAG_MAIN_IN_CHECK_NODE,
-    DIAG_MAIN_IN_CHECK_PICK_TRY, DIAG_MAIN_IN_CHECK_PRE_ILLEGAL,
-    DIAG_MAIN_IN_CHECK_PRE_PASS, DIAG_MAIN_IN_CHECK_FALLBACK,
-    DIAG_TT_VERIFY_TRY, DIAG_TT_VERIFY_PASS, DIAG_TT_VERIFY_REJECT,
-    DIAG_TT_VERIFY_SAVED_CUT, DIAG_TT_VERIFY_SKIP,
-    MOVE_ORDER_SOURCE_TT, MOVE_ORDER_SOURCE_GOOD_CAPTURE,
-    MOVE_ORDER_SOURCE_GOOD_QUIET, MOVE_ORDER_SOURCE_BAD_CAPTURE,
-    MOVE_ORDER_SOURCE_BAD_QUIET, MOVE_ORDER_SOURCE_OTHER,
-    DIAG_ORDER_SOURCE_COUNT, DIAG_ORDER_TRY_BASE, DIAG_ORDER_CUT_BASE,
-    DIAG_ORDER_KILLER1_TRY, DIAG_ORDER_KILLER1_CUT,
-    DIAG_ORDER_KILLER2_TRY, DIAG_ORDER_KILLER2_CUT,
-    DIAG_ORDER_COUNTER_TRY, DIAG_ORDER_COUNTER_CUT,
-    DIAG_ORDER_QUIET_CUT, DIAG_ORDER_QUIET_CUT_RANK_SUM,
-    DIAG_ORDER_NODES_BEFORE_CUT_SUM,
-    DIAG_LMR_R1_TRY, DIAG_LMR_R2_TRY, DIAG_LMR_R3P_TRY,
-    DIAG_LMR_R1_FAIL_HIGH, DIAG_LMR_R2_FAIL_HIGH,
-    DIAG_LMR_R3P_FAIL_HIGH, DIAG_LMR_QUIET_TRY,
-    DIAG_LMR_QUIET_FAIL_HIGH, DIAG_LMR_CAPTURE_TRY,
-    DIAG_LMR_CAPTURE_FAIL_HIGH, DIAG_LMR_RESEARCH_KEEP,
-    DIAG_LMR_RESEARCH_REJECT, DIAG_LMR_RESEARCH_DEEPER,
-    DIAG_LMR_RESEARCH_SHALLOWER, DIAG_LMR_FAIL_HIGH_UNVERIFIED,
-    DIAG_POST_LMR_BONUS_SAMPLE, DIAG_POST_LMR_MALUS_SAMPLE,
-    DIAG_POST_LMR_UNVERIFIED_SAMPLE,
-    DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG,
-    DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG,
-    DIAG_POST_LMR_BONUS_STAT_NONNEG,
-    DIAG_POST_LMR_MALUS_STAT_NONNEG,
-    HIST_PRUNE_LAYER_COUNT,
-    DIAG_HP_NEG_COUNT_BASE, DIAG_HP_NEG_ABS_SUM_BASE,
-    DIAG_HP_DECISIVE_BASE, DIAG_HP_DOMINANT_BASE,
-    DIAG_HP_CONT_COALITION_DECISIVE, DIAG_HP_NONCONT_ALREADY_PRUNES,
-    DIAG_HP_LMR_ELIGIBLE, DIAG_HP_MAIN_GATE_NEAR_ZERO,
-    DIAG_HP_MARGIN_NEAR, DIAG_HP_MARGIN_MID, DIAG_HP_MARGIN_FAR,
-    DIAG_HP_MARGIN_SUM, DIAG_HP_DEPTH_SUM, DIAG_HP_MOVE_INDEX_SUM,
-    DIAG_HP_CONT1_CAP_HIT, DIAG_HP_CONT1_CAP_RELIEF_SUM,
-    DIAG_HP_CONT1_CAP_RESCUE, HISTORY_PRUNE_CONT1_FLOOR,
-    HISTORY_MAX_MAIN, HISTORY_MAX_BUTTERFLY, HISTORY_MAX_CAPTURE, HISTORY_MAX_CONTINUATION,
-    HISTORY_MAX_PAWN,
-    TUNE_RFP_MULT, TUNE_RAZOR_COEFF, TUNE_FP_BASE, TUNE_FP_MULT,
-    TUNE_SEE_CAP_MARGIN, TUNE_SEE_QUIET_MARGIN, TUNE_LMR_BASE_OFFSET, TUNE_LMR_HIST_SCALE,
-    TUNE_DELTA_MARGIN, TUNE_PROBCUT_MARGIN, TUNE_BAD_CAP_BONUS, TUNE_GOOD_CAP_RELIEF,
-    TUNE_LMP_SCALE, TUNE_KILLER_RELIEF, TUNE_QS_SEE,
-    TUNE_LMR_CUTNODE, TUNE_LMR_NO_TTMOVE, TUNE_LMR_TTCAP, TUNE_LMR_MC_FACTOR,
-    TUNE_SINGULAR_MARGIN_BASE, TUNE_SINGULAR_TTPV_BONUS,
-    TUNE_PROBCUT_STYLE,
-    TUNE_LMR_TABLE_SCALE, TUNE_LMR_NOT_IMP,
-    TUNE_NMP_BASE, TUNE_NMP_DEPTH_COEF, TUNE_NMP_IMP_COEF, TUNE_NMP_EVAL_DIV,
-    TUNE_NMP_R_BASE, TUNE_NMP_R_DIV, TUNE_NMP_VERIFY_DEPTH,
-    TUNE_HIST_BONUS_SCALE, TUNE_HIST_BONUS_CAP, TUNE_HIST_MALUS_CAP,
-    TUNE_HIST_MALUS_DECAY, TUNE_LMR_DIV_STEP, TUNE_HIST_MALUS_SCALE,
-    TUNE_CAP_SEE_HIST_NUM,
-    TUNE_RFP_BLEND_BETA, TUNE_CONT_PRUNE_THR,
+    HISTORY_PRUNE_CONT1_FLOOR,
     PINNED_UNCOMPUTED_SENTINEL,
 )
 from chess_engine.classical.bitboard_utils import find_piece_type_on_square_side
 from chess_engine.classical.debug_utils import log_info
 from chess_engine.classical.see import _see_ge_jit, get_pinned_pieces, SEE_PIECE_VALUES
 from chess_engine.classical.transposition_table import (
-    probe_tt, probe_tt_snapshot, probe_tt_best_move, store_tt,
+    probe_tt_snapshot, probe_tt_best_move, store_tt,
     TT_FLAG_NONE, TT_FLAG_EXACT, TT_FLAG_ALPHA, TT_FLAG_BETA,
     hashfull, penalize_tt
 )
@@ -191,10 +113,10 @@ from chess_engine.classical.move import move_to_uci
 from chess_engine.classical.search_heuristics import (
     trunc_div,
     update_history, update_butterfly_history, update_capture_history,
-    update_continuation_history, update_continuation_histories_all, update_pawn_history,
+    update_continuation_histories_all, update_pawn_history,
     score_captures_lazy, score_captures_with_tt_lazy,
     score_quiets, update_quiet_stats_on_tt_hit, update_low_ply_history, partial_insertion_sort_moves,
-    get_quiet_stat_score, get_quiet_stat_components,
+    get_quiet_stat_score,
     get_continuation_pruning_score,
     compute_lmr_reduction_1024, get_lmr_stat_score,
     _is_repetition_jit, _has_upcoming_repetition_jit,
@@ -258,13 +180,13 @@ def compute_quiet_pruning_lmr_depth(
         depth,
         mc,
         improving,
-        search_context.tune[TUNE_LMR_TABLE_SCALE],
-        search_context.tune[TUNE_LMR_NOT_IMP],
+        LMR_TABLE_SCALE_PERCENT,
+        LMR_NOT_IMP_NUM,
     )
-    r += search_context.tune[TUNE_LMR_BASE_OFFSET]
+    r += LMR_BASE_OFFSET
     hist = get_lmr_stat_score(search_context, ply, from_sq, to_sq, piece_type)
-    dyn_div = LMR_STAT_SCORE_DIV + (max(0, depth - LMR_DIVISOR_MIN_DEPTH) * search_context.tune[TUNE_LMR_DIV_STEP])
-    r -= trunc_div(hist * search_context.tune[TUNE_LMR_HIST_SCALE], dyn_div)
+    dyn_div = LMR_STAT_SCORE_DIV + (max(0, depth - LMR_DIVISOR_MIN_DEPTH) * LMR_DIVISOR_DEPTH_STEP)
+    r -= trunc_div(hist * LMR_HISTORY_SCALE, dyn_div)
     if r < 0:
         r = 0
     lmr_d = new_depth - trunc_div(r, 1024)
@@ -381,29 +303,6 @@ def _u16(x):
     return np.uint16(x)
 
 
-@numba.njit(cache=True, inline='always')
-def _diag_add(search_context, index, value=1):
-    """Increment an opt-in search diagnostic without taxing production writes."""
-    if search_context.diag_enabled:
-        search_context.diag_stats[index] += np.uint64(value)
-
-
-@numba.njit(cache=True, inline='always')
-def _diag_move_source(move, tt_move, picker_stage):
-    """Map the returned picker state to a stable P4 diagnostic source."""
-    if move == tt_move:
-        return np.int32(MOVE_ORDER_SOURCE_TT)
-    if picker_stage == STAGE_GOOD_CAPTURES:
-        return np.int32(MOVE_ORDER_SOURCE_GOOD_CAPTURE)
-    if picker_stage == STAGE_GOOD_QUIETS:
-        return np.int32(MOVE_ORDER_SOURCE_GOOD_QUIET)
-    if picker_stage == STAGE_BAD_CAPTURES:
-        return np.int32(MOVE_ORDER_SOURCE_BAD_CAPTURE)
-    if picker_stage == STAGE_BAD_QUIETS:
-        return np.int32(MOVE_ORDER_SOURCE_BAD_QUIET)
-    return np.int32(MOVE_ORDER_SOURCE_OTHER)
-
-
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _qsearch_ordinary_move_gives_check(
     piece_bbs, move, side_to_move, their_king_bb,
@@ -443,76 +342,6 @@ def _qsearch_ordinary_move_gives_check(
         if not (LINE_BB[from_sq, to_sq] & their_king_bb):
             return True
     return False
-
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
-def _classify_main_in_check_move(
-    piece_bbs, occupancy_bbs, move, our_king_sq, our_king_bb,
-    opponent_side, pinned_us, checker_count, evasion_targets,
-):
-    """Classify a main-search in-check picker candidate without make/unmake.
-
-    Return values are intentionally small and stable for opt-in diagnostics:
-      0 = conservative fallback (EP or unavailable checker geometry),
-      1 = provably illegal from king/check-ray geometry,
-      2 = passes the same pre-make geometry used by P0.
-
-    P3 now uses this classifier only for opt-in shadow diagnostics.  The
-    classification is deliberately conservative: EP/unknown geometry returns
-    fallback, while production keeps the baseline picker and legality path.
-    """
-    from_sq = get_from_square(move)
-    to_sq = get_to_square(move)
-    special_flag = get_special_move_flag(move)
-
-    if from_sq == our_king_sq:
-        # Castling cannot evade an already active check.
-        if special_flag == SPECIAL_MOVE_FLAG_CASTLING:
-            return 1
-        occ_without_king = occupancy_bbs[2] ^ our_king_bb
-        if is_square_attacked_with_occ(
-                piece_bbs, to_sq, occ_without_king, opponent_side):
-            return 1
-        return 2
-
-    # EP changes the captured square and can reveal a discovered check.
-    if special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-        return 0
-
-    # A stale/ambiguous checker set is conservatively left for post-make.
-    if checker_count <= 0:
-        return 0
-    # Double check permits king moves only.
-    if checker_count > 1:
-        return 1
-
-    # A single-check evasion must capture the checker or interpose on its ray.
-    if not (evasion_targets & BB_SQUARES[to_sq]):
-        return 1
-    from_bb = BB_SQUARES[from_sq]
-    if (pinned_us & from_bb) and not (LINE_BB[from_sq, to_sq] & our_king_bb):
-        return 1
-    return 2
-
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
-def _classify_and_diag_main_in_check_move(
-    piece_bbs, occupancy_bbs, move, our_king_sq, our_king_bb,
-    opponent_side, pinned_us, checker_count, evasion_targets, search_context,
-):
-    """Classify one picker candidate and publish the opt-in P3 funnel."""
-    classification = _classify_main_in_check_move(
-        piece_bbs, occupancy_bbs, move, our_king_sq, our_king_bb,
-        opponent_side, pinned_us, checker_count, evasion_targets,
-    )
-    _diag_add(search_context, DIAG_MAIN_IN_CHECK_PICK_TRY)
-    if classification == 1:
-        _diag_add(search_context, DIAG_MAIN_IN_CHECK_PRE_ILLEGAL)
-    elif classification == 2:
-        _diag_add(search_context, DIAG_MAIN_IN_CHECK_PRE_PASS)
-    else:
-        _diag_add(search_context, DIAG_MAIN_IN_CHECK_FALLBACK)
-    return classification
 
 
 # Explicit signature forces one specialization and enables safe disk caching.
@@ -641,31 +470,17 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             elif qs_tt_flag == TT_FLAG_BETA and qs_tt_score >= beta:
                 should_cutoff = True
             if should_cutoff:
-                _diag_add(search_context, DIAG_Q_TT_CUT)
                 return np.int32(qs_tt_score), q_nodes
 
     is_currently_in_check = _is_in_check_jit(piece_bbs, occupancy_bbs, game_state)
 
     move_count = 0
     if is_currently_in_check:
-        _diag_add(search_context, DIAG_Q_IN_CHECK)
         # If in check, we must evade. No stand_pat (can't stand pat in check).
         # H9 Fix: Add depth limit for check evasion in QSearch to prevent infinite loops.
         # Check evasions are very forcing, so we allow them to go deeper than normal QSearch.
         # (e.g., 2x MAX_QUIESCENCE_DEPTH)
         if q_ply >= MAX_QUIESCENCE_DEPTH * 2:
-            if search_context.diag_enabled:
-                _diag_add(search_context, DIAG_Q_CAP_CHECK)
-                # The cap currently returns before normal move generation.
-                # Probe only in diagnostic mode so we can tell whether the
-                # bound is truncating any pseudo evasion candidates.
-                cap_probe_count = generate_pseudo_legal_moves_buffer(
-                    piece_bbs, occupancy_bbs, game_state,
-                    search_context.moves_buffer, ply,
-                )
-                if cap_probe_count > 0:
-                    _diag_add(search_context, DIAG_Q_CAP_FORCING)
-                    _diag_add(search_context, DIAG_Q_CAP_FORCING_MOVES, cap_probe_count)
             eval_score, _, _ = _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, False, search_context)
             return np.int32(eval_score), q_nodes
 
@@ -677,17 +492,6 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
     else:
         # If not in check, we can stand pat (static evaluation)
         if q_ply >= MAX_QUIESCENCE_DEPTH:
-            if search_context.diag_enabled:
-                _diag_add(search_context, DIAG_Q_CAP_NONCHECK)
-                # The cap currently returns before normal move generation.
-                # This is a pseudo-capture upper bound, not a legality claim.
-                cap_probe_count = generate_pseudo_legal_captures_buffer(
-                    piece_bbs, occupancy_bbs, game_state,
-                    search_context.moves_buffer, ply,
-                )
-                if cap_probe_count > 0:
-                    _diag_add(search_context, DIAG_Q_CAP_FORCING)
-                    _diag_add(search_context, DIAG_Q_CAP_FORCING_MOVES, cap_probe_count)
             eval_score, _, _ = _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, False, search_context)
             return np.int32(eval_score), q_nodes
 
@@ -702,7 +506,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                 pinned_black = p_b
                 pinned_computed = True
 
-        futility_base = np.int32(stand_pat + search_context.tune[TUNE_DELTA_MARGIN])
+        futility_base = np.int32(stand_pat + DELTA_PRUNING_MARGIN)
         best_eval = stand_pat
         if qs_tt_flag != TT_FLAG_NONE and not is_win(qs_tt_score) and not is_loss(qs_tt_score):
             if qs_tt_flag == TT_FLAG_EXACT:
@@ -713,7 +517,6 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                 best_eval = qs_tt_score
 
         if best_eval >= beta:
-            _diag_add(search_context, DIAG_Q_STANDPAT_CUT)
             # B1: QSearch Stand-pat smoothing
             val = best_eval
             if abs(val) < MATE_IN_MAX_PLY and abs(beta) < MATE_IN_MAX_PLY:
@@ -745,82 +548,12 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             )
             return np.int32(best_eval), q_nodes
 
-    _diag_add(search_context, DIAG_Q_MOVES, move_count)
-
     # --- Sort moves in QSearch ---
     moves = search_context.moves_buffer[ply]
     scores = search_context.move_scores[ply]
 
     # B1: Use TT best move for QSearch ordering (since we already probe TT above)
     qs_tt_move = qs_tt_best_move if qs_tt_flag != TT_FLAG_NONE else NO_MOVE
-
-    # P0 shadow diagnostics: classify the full pseudo-evasion set before
-    # scoring, but never compact or reorder the production buffer.
-    if is_currently_in_check and search_context.diag_enabled:
-        shadow_side_qs = game_state[0]
-        shadow_opponent_qs = np.uint8(1 - shadow_side_qs)
-        shadow_king_bb_qs = (
-            piece_bbs[5] if shadow_side_qs == WHITE else piece_bbs[11]
-        )
-        shadow_king_sq_qs = (
-            get_lsb_index(shadow_king_bb_qs)
-            if shadow_king_bb_qs else np.int8(0)
-        )
-        if not pinned_computed:
-            pinned_white = get_pinned_pieces(
-                piece_bbs, occupancy_bbs, WHITE
-            )
-            pinned_black = get_pinned_pieces(
-                piece_bbs, occupancy_bbs, BLACK
-            )
-            pinned_computed = True
-        shadow_pinned_qs = (
-            pinned_white if shadow_side_qs == WHITE else pinned_black
-        )
-        shadow_offset_qs = 6 if shadow_opponent_qs == BLACK else 0
-        shadow_occ_qs = occupancy_bbs[2]
-        shadow_checkers_qs = np.uint64(0)
-        shadow_checkers_qs |= (
-            piece_bbs[shadow_offset_qs + PAWN]
-            & PAWN_ATTACKS[shadow_opponent_qs, shadow_king_sq_qs]
-        )
-        shadow_checkers_qs |= (
-            piece_bbs[shadow_offset_qs + KNIGHT]
-            & KNIGHT_ATTACKS[shadow_king_sq_qs]
-        )
-        shadow_checkers_qs |= (
-            (piece_bbs[shadow_offset_qs + BISHOP]
-             | piece_bbs[shadow_offset_qs + QUEEN])
-            & get_bishop_attacks(shadow_king_sq_qs, shadow_occ_qs)
-        )
-        shadow_checkers_qs |= (
-            (piece_bbs[shadow_offset_qs + ROOK]
-             | piece_bbs[shadow_offset_qs + QUEEN])
-            & get_rook_attacks(shadow_king_sq_qs, shadow_occ_qs)
-        )
-        shadow_checkers_qs |= (
-            piece_bbs[shadow_offset_qs + KING]
-            & KING_ATTACKS[shadow_king_sq_qs]
-        )
-        shadow_checker_count_qs = count_bits(shadow_checkers_qs)
-        shadow_targets_qs = np.uint64(0)
-        if shadow_checker_count_qs == 1:
-            shadow_checker_sq_qs = get_lsb_index(shadow_checkers_qs)
-            shadow_targets_qs = (
-                shadow_checkers_qs
-                | SQUARES_BETWEEN[
-                    shadow_king_sq_qs, shadow_checker_sq_qs
-                ]
-            )
-        for shadow_idx_qs in range(move_count):
-            shadow_class_qs = _classify_main_in_check_move(
-                piece_bbs, occupancy_bbs, moves[shadow_idx_qs],
-                shadow_king_sq_qs, shadow_king_bb_qs,
-                shadow_opponent_qs, shadow_pinned_qs,
-                shadow_checker_count_qs, shadow_targets_qs,
-            )
-            if shadow_class_qs == 1:
-                _diag_add(search_context, DIAG_Q_EVASION_PREFILTER)
 
     # Delay and conditionally compute pinned pieces for non-evasion qsearch
     # nodes (only if we have moves that need SEE/history scoring).
@@ -927,23 +660,19 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
         if is_currently_in_check:
             if qs_from_sq == our_king_sq_qs:
                 if qs_special_flag == SPECIAL_MOVE_FLAG_CASTLING:
-                    _diag_add(search_context, DIAG_Q_ILLEGAL_SKIP)
                     continue
                 occ_without_king = occupancy_bbs[2] ^ our_king_bb_qs
                 if is_square_attacked_with_occ(
                     piece_bbs, qs_to_sq, occ_without_king, opponent_side_qs,
                 ):
-                    _diag_add(search_context, DIAG_Q_ILLEGAL_SKIP)
                     continue
             elif qs_special_flag != SPECIAL_MOVE_FLAG_EN_PASSANT and qs_checker_count > 0:
                 to_bb = BB_SQUARES[qs_to_sq]
                 if qs_checker_count > 1 or not (qs_evasion_targets & to_bb):
-                    _diag_add(search_context, DIAG_Q_ILLEGAL_SKIP)
                     continue
                 from_bb = BB_SQUARES[qs_from_sq]
                 if ((pinned_us_qs & from_bb)
                         and not (LINE_BB[qs_from_sq, qs_to_sq] & our_king_bb_qs)):
-                    _diag_add(search_context, DIAG_Q_ILLEGAL_SKIP)
                     continue
             else:
                 ep_leg_unmake = make_move(piece_bbs, occupancy_bbs, game_state, move)
@@ -954,7 +683,6 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                 )
                 unmake_move(piece_bbs, occupancy_bbs, game_state, move, ep_leg_unmake)
                 if ep_illegal:
-                    _diag_add(search_context, DIAG_Q_ILLEGAL_SKIP)
                     continue
         else:
             if qs_from_sq != our_king_sq_qs and qs_special_flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
@@ -966,18 +694,15 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                 from_bb = BB_SQUARES[qs_from_sq]
                 if ((pinned_us_qs & from_bb)
                         and not (LINE_BB[qs_from_sq, qs_to_sq] & our_king_bb_qs)):
-                    _diag_add(search_context, DIAG_Q_ILLEGAL_SKIP)
                     continue
             elif qs_from_sq == our_king_sq_qs:
                 occ_without_king = occupancy_bbs[2] ^ our_king_bb_qs
                 if is_square_attacked_with_occ(piece_bbs, qs_to_sq, occ_without_king, opponent_side_qs):
-                    _diag_add(search_context, DIAG_Q_ILLEGAL_SKIP)
                     continue
             else:
                 ep_cap_sq = (qs_from_sq & 56) | (qs_to_sq & 7)
                 occ_ep = (occupancy_bbs[2] ^ BB_SQUARES[qs_from_sq] ^ BB_SQUARES[ep_cap_sq]) | BB_SQUARES[qs_to_sq]
                 if is_square_attacked_with_occ(piece_bbs, our_king_sq_qs, occ_ep, opponent_side_qs):
-                    _diag_add(search_context, DIAG_Q_ILLEGAL_SKIP)
                     continue
 
         qs_legal_moves_seen += 1
@@ -1014,7 +739,7 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                         delta_failsoft_val = futility_value
                     else:
                         see_alpha_thr = np.int32(alpha - futility_base)
-                        if see_alpha_thr > search_context.tune[TUNE_QS_SEE]:
+                        if see_alpha_thr > QS_SEE_THRESHOLD:
                             if qs_att_type < 0:
                                 qs_att_type = find_piece_type_on_square_side(piece_bbs, qs_from_sq, qs_side)
                             if not pinned_computed:
@@ -1088,15 +813,12 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                 if not gives_check:
                     if delta_failsoft_val > best_eval:
                         best_eval = delta_failsoft_val
-                    _diag_add(search_context, DIAG_Q_DELTA_SKIP)
                     continue
-                _diag_add(search_context, DIAG_Q_CHECK_PROTECT)
 
             if not is_capture_or_promo:
                 continue
 
             if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
-                _diag_add(search_context, DIAG_Q_SEE_TRY)
                 if qs_att_type < 0:
                     qs_att_type = find_piece_type_on_square_side(piece_bbs, qs_from_sq, qs_side)
                 if not pinned_computed:
@@ -1106,10 +828,9 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                     pinned_computed = True
                 if not _see_ge_jit(
                     piece_bbs, occupancy_bbs, int(qs_side), int(qs_from_sq), int(qs_to_sq),
-                    int(_i32(search_context.tune[TUNE_QS_SEE])), pinned_white, pinned_black,
+                    int(_i32(QS_SEE_THRESHOLD)), pinned_white, pinned_black,
                     int(_i32(qs_att_type)), int(_i32(qs_vic_type)), int(_i32(get_promotion_piece(move) + 1)),
                 ):
-                    _diag_add(search_context, DIAG_Q_SEE_SKIP)
                     continue
 
         unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, move)
@@ -1146,7 +867,6 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             if score > alpha:
                 best_move = move
                 if score >= beta:
-                    _diag_add(search_context, DIAG_Q_BETA_CUT)
                     break
                 alpha = score
 
@@ -1185,9 +905,7 @@ def get_next_move(
     piece_bbs, occupancy_bbs, game_state, search_context, ply, tt_move,
     excluded_move, killer_1, killer_2, counter_move, pinned_white,
     pinned_black, pawn_key_idx,
-    is_in_check, in_check_our_king_sq, in_check_our_king_bb,
-    in_check_opponent_side, in_check_pinned_us, in_check_checker_count,
-    in_check_evasion_targets,
+    is_in_check, in_check_checker_count, in_check_evasion_targets,
     check_sq_knight=np.uint64(0), check_sq_bishop=np.uint64(0),
     check_sq_rook=np.uint64(0), check_sq_queen=np.uint64(0),
     check_sq_pawn=np.uint64(0),
@@ -1206,14 +924,6 @@ def get_next_move(
                     move = tt_move
             search_context.mp_stage[ply] = STAGE_GEN_CAPTURES
             if move != NO_MOVE:
-                if is_in_check and search_context.diag_enabled:
-                    _classify_and_diag_main_in_check_move(
-                        piece_bbs, occupancy_bbs, move,
-                        in_check_our_king_sq, in_check_our_king_bb,
-                        in_check_opponent_side, in_check_pinned_us,
-                        in_check_checker_count, in_check_evasion_targets,
-                        search_context,
-                    )
                 return move
             
         elif mp_stage == STAGE_GEN_CAPTURES:
@@ -1226,17 +936,6 @@ def get_next_move(
                 search_context.mp_captures_end[ply] = generate_pseudo_legal_captures_buffer(
                     piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply
                 )
-            if is_in_check and search_context.diag_enabled:
-                generated_captures = search_context.mp_captures_end[ply]
-                for capture_idx in range(generated_captures):
-                    candidate_capture = moves[capture_idx]
-                    _classify_and_diag_main_in_check_move(
-                        piece_bbs, occupancy_bbs, candidate_capture,
-                        in_check_our_king_sq, in_check_our_king_bb,
-                        in_check_opponent_side, in_check_pinned_us,
-                        in_check_checker_count, in_check_evasion_targets,
-                        search_context,
-                    )
             score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, 0, search_context.mp_captures_end[ply], search_context, pinned_white, pinned_black, ply)
             partial_insertion_sort_moves(moves, scores, 0, search_context.mp_captures_end[ply], -1000000)
             search_context.mp_current_idx[ply] = 0
@@ -1267,7 +966,6 @@ def get_next_move(
 
                 see_thr = np.int32(-trunc_div(np.int32(candidate_score), CAPTURE_GOOD_SEE_DIV))
 
-                _diag_add(search_context, DIAG_PICKER_SEE_TRY)
                 # Fast path: non-promotion captures where victim SEE value >= attacker SEE value always pass SEE >= 0 (only valid when see_thr <= 0)
                 if (see_thr <= 0
                         and sp_flag != SPECIAL_MOVE_FLAG_PROMOTION
@@ -1303,17 +1001,6 @@ def get_next_move(
                 search_context.mp_quiets_end[ply] = generate_pseudo_legal_quiets_buffer(
                     piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply, captures_end
                 )
-            if is_in_check and search_context.diag_enabled:
-                generated_quiets = search_context.mp_quiets_end[ply]
-                for quiet_idx in range(captures_end, generated_quiets):
-                    candidate_quiet = moves[quiet_idx]
-                    _classify_and_diag_main_in_check_move(
-                        piece_bbs, occupancy_bbs, candidate_quiet,
-                        in_check_our_king_sq, in_check_our_king_bb,
-                        in_check_opponent_side, in_check_pinned_us,
-                        in_check_checker_count, in_check_evasion_targets,
-                        search_context,
-                    )
             score_quiets(
                 piece_bbs, occupancy_bbs, game_state, moves, scores,
                 captures_end, search_context.mp_quiets_end[ply], search_context,
@@ -1405,7 +1092,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     tt_hits = np.uint64(0)
     is_exclusion_search = excluded_move != NO_MOVE
 
-    # Bug #4: per-ply stack buffers (follow_pv/reduction/cutoff_cnt/...) have length MAX_PLY and
+    # Bug #4: per-ply stack buffers (reduction/cutoff_cnt/...) have length MAX_PLY and
     # this function also touches [ply + 1] / [ply + 2]; boundscheck=False turns those into silent
     # OOB writes. Guard BEFORE any per-ply stack access; MAX_PLY - 1 keeps every child index valid.
     if ply >= MAX_PLY - 1:
@@ -1418,24 +1105,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
     if ply + 2 < MAX_PLY:
         search_context.cutoff_cnt[ply + 2] = 0
-
-    # SF followPV: root always follows; deeper nodes follow if parent followed and
-    # the move that led here matches last iteration's PV at this ply.
-    if ENABLE_FOLLOW_PV:
-        if ply == 0:
-            follow_pv = True
-        else:
-            parent_follow = search_context.follow_pv_stack[ply - 1]
-            prev_move = search_context.move_stack[ply - 1]
-            lpv_len = search_context.last_iteration_pv_len
-            follow_pv = (
-                parent_follow
-                and (ply - 1) < lpv_len
-                and prev_move == search_context.last_iteration_pv[ply - 1]
-            )
-    else:
-        follow_pv = False
-    search_context.follow_pv_stack[ply] = follow_pv
 
     # Publish progress and observe timer/node-limit stops at a bounded cadence.
     if ply == 0 and search_context.stop_flag[0]:
@@ -1574,12 +1243,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     if should_cutoff:
                         # Align with SF18 Step 4 (Deep Move Verification)
                         run_cutoff = True
-                        tt_verify_attempted = False
-                        tt_verify_rejected = False
-                        tt_verify_skipped = False
                         if depth >= TT_DEEP_VERIFY_DEPTH and tt_move != NO_MOVE and abs(tt_score) < MATE_IN_MAX_PLY:
-                            tt_verify_attempted = True
-                            _diag_add(search_context, DIAG_TT_VERIFY_TRY)
                             if is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, tt_move):
                                 unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, tt_move)
                                 king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
@@ -1592,60 +1256,34 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                         search_context.transposition_table, child_tt_key
                                     )
                                     unmake_move(piece_bbs, occupancy_bbs, game_state, tt_move, unmake_info)
-                                    
+
                                     if child_tt_flag != TT_FLAG_NONE:
                                         child_score = _value_from_tt(child_tt_score_raw, ply + 1, child_halfmove_clock)
-                                        
+
                                         if tt_score_ge_beta != (-child_score >= beta):
                                             run_cutoff = False
-                                            tt_verify_rejected = True
-                                    # A missing child entry is a valid
-                                    # non-contradictory verification result.
                                 else:
                                     unmake_move(piece_bbs, occupancy_bbs, game_state, tt_move, unmake_info)
-                                    tt_verify_skipped = True
-                            else:
-                                # Preserve the legacy cutoff behavior, but
-                                # record that deep verification could not
-                                # validate its TT move.
-                                tt_verify_skipped = True
-
-                            if search_context.diag_enabled:
-                                if tt_verify_rejected:
-                                    _diag_add(search_context, DIAG_TT_VERIFY_REJECT)
-                                elif tt_verify_skipped:
-                                    _diag_add(search_context, DIAG_TT_VERIFY_SKIP)
-                                else:
-                                    _diag_add(search_context, DIAG_TT_VERIFY_PASS)
 
                         if run_cutoff:
-                            if tt_verify_attempted:
-                                _diag_add(search_context, DIAG_TT_VERIFY_SAVED_CUT)
                             tt_hits += np.uint64(1)
                             # --- P3-C: History Update on TT Fail-High ---
                             if tt_flag == TT_FLAG_BETA and tt_score >= beta and tt_move != NO_MOVE:
                                 tt_from = get_from_square(tt_move)
                                 tt_to = get_to_square(tt_move)
                                 tt_flag_special = get_special_move_flag(tt_move)
-                                
+
                                 our_side = game_state[0]
                                 enemy_side = 1 - our_side
-                                
+
                                 tt_is_capture = ((occupancy_bbs[enemy_side] & BB_SQUARES[tt_to]) != 0) or (tt_flag_special == SPECIAL_MOVE_FLAG_EN_PASSANT)
                                 tt_is_promotion = tt_flag_special == SPECIAL_MOVE_FLAG_PROMOTION
 
                                 if not tt_is_capture and not tt_is_promotion:
                                     tt_aggressor = find_piece_type_on_square_side(piece_bbs, tt_from, our_side)
                                     if tt_aggressor != -1 and ((occupancy_bbs[our_side] & BB_SQUARES[tt_to]) == 0):
-                                        tt_bonus = min(search_context.tune[TUNE_HIST_BONUS_SCALE] * depth, search_context.tune[TUNE_HIST_BONUS_CAP])
+                                        tt_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
                                         update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply)
-                                        _diag_add(search_context, DIAG_HIST_TT_HIT)
-                                        _diag_add(search_context, DIAG_HIST_QUIET_BONUS)
-                                        _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
-                                        _diag_add(search_context, DIAG_HIST_PAWN_UPD)
-                                        _diag_add(search_context, DIAG_HIST_CONT_UPD)
-                                        if ply < LOW_PLY_HISTORY_SIZE:
-                                            _diag_add(search_context, DIAG_HIST_LPH_UPD)
 
                                 # Wave 3-6 (S-7a): SF19 search.cpp:886-888 extra continuation penalty for early prior quiet move
                                 if ply > 0:
@@ -1660,7 +1298,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                         )
 
                             search_context.pv_table[ply, ply] = NO_MOVE
-                            _diag_add(search_context, DIAG_TT_CUT)
                             return (np.int32(tt_score), tt_move, nodes_searched, quiescence_nodes, tt_hits)
                 
                 # Penalize TT depth if a window-bound mismatch is the only reason cutoff failed
@@ -1777,27 +1414,26 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # =====================================================================
     if not is_currently_in_check and not is_pv and not is_exclusion_search:
         # --- Step 8: Razoring (SF19 Step 8: eval < alpha - 482 * depth * depth) ---
-        if (search_context.enable_razoring and depth <= RAZORING_MAX_DEPTH
+        if (depth <= RAZORING_MAX_DEPTH
                 and not is_win(tt_refined_eval) and not is_loss(alpha)
                 and abs(alpha) < VALUE_KNOWN_WIN):
-            razor_margin = search_context.tune[TUNE_RAZOR_COEFF] * depth * depth
+            razor_margin = RAZORING_COEFF * depth * depth
             if tt_refined_eval < alpha - razor_margin:
                 search_context.pv_table[ply, ply] = NO_MOVE
                 razor_score, child_q_nodes = quiescence_search(
                     piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, search_context, _i32(0), _b_false(),
                 )
                 quiescence_nodes += child_q_nodes
-                _diag_add(search_context, DIAG_RAZOR_CUT)
                 return (np.int32(razor_score), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
         # --- Step 9: Reverse Futility Pruning (SF19 Step 9: !tt_pv, !tt_move or tt_capture) ---
         # P2: never return known-win / loss-band static as a proven cutoff (SF11/18/19).
-        if (search_context.enable_rfp and depth <= RFP_MAX_DEPTH
+        if (depth <= RFP_MAX_DEPTH
                 and not tt_pv and (tt_move == NO_MOVE or tt_capture)
                 and not is_win(tt_refined_eval) and not is_loss(beta)):
             # SF11: futility_margin = 217 * (depth - improving)
             # Larger margin when NOT improving → harder to RFP (safer). Do not invert this.
-            rfp_multiplier = search_context.tune[TUNE_RFP_MULT]
+            rfp_multiplier = RFP_BASE_MULT
             if not tt_hit:
                 rfp_multiplier += RFP_NO_TT_PENALTY  # small safety when no TT
             rfp_depth_factor = depth - (1 if improving else 0)
@@ -1806,9 +1442,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             rfp_margin = rfp_multiplier * rfp_depth_factor
 
             if tt_refined_eval - rfp_margin >= beta:
-                _diag_add(search_context, DIAG_RFP_CUT)
-                # SF19 Step 9: Fail-soft score blending via TUNE_RFP_BLEND_BETA
-                w_beta = np.int64(search_context.tune[TUNE_RFP_BLEND_BETA])
+                # SF19 Step 9: Fail-soft score blending via RFP_SCORE_BETA_WEIGHT
+                w_beta = np.int64(RFP_SCORE_BETA_WEIGHT)
                 w_stat = np.int64(1024) - w_beta
                 rfp_score = np.int32(trunc_div(
                     w_beta * np.int64(beta) + w_stat * np.int64(tt_refined_eval),
@@ -1818,32 +1453,21 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
     # =========================================================================
     # Step 10. Null move search with verification search (aligned to SF19 Step 10)
-    # SF19: cutNode && staticEval >= beta - 13*d - 47*imp + 365 && !excludedMove
-    #       && non_pawn_material(us) && ply >= nmpMinPly && beta >= -2000
-    # HCE deviations kept on purpose:
-    #   * in-check / previous-null guards: SF reaches Step 10 only when not in
-    #     check and asserts prev move != null; we keep them as explicit guards.
-    #   * NMP_MIN_DEPTH = 1 and NMP_MIN_SIDE_NON_PAWNS = 1 (== SF semantics).
-    #   * NMP_BETA_FLOOR: SF -2000 (NNUE units) scaled to HCE centipawns.
     # =========================================================================
-    if (search_context.enable_nmp and cut_node and not is_exclusion_search
+    if (cut_node and not is_exclusion_search
             and depth >= NMP_MIN_DEPTH and not is_currently_in_check
             and not (ply > 0 and search_context.move_stack[ply - 1] == NO_MOVE)
             and side_non_pawn_count >= NMP_MIN_SIDE_NON_PAWNS
             and ply >= search_context.nmp_min_ply
             and beta >= NMP_BETA_FLOOR):
 
-        _diag_add(search_context, DIAG_NMP_ELIGIBLE)
-
         # 1. Linear gate (uses max(static_score, tt_refined_eval) for outer gate to detect positional advantage)
-        nmp_threshold = (beta - search_context.tune[TUNE_NMP_DEPTH_COEF] * depth
-                              - search_context.tune[TUNE_NMP_IMP_COEF] * (1 if improving else 0)
-                              + search_context.tune[TUNE_NMP_BASE])
+        nmp_threshold = (beta - NMP_DEPTH_COEF * depth
+                              - NMP_IMP_COEF * (1 if improving else 0)
+                              + NMP_BASE)
 
         if max(static_score, tt_refined_eval) >= nmp_threshold:
             if static_score >= nmp_threshold and not is_win(static_score):
-                _diag_add(search_context, DIAG_NMP_GATE_PASS)
-
                 nmp_saved_side = game_state[0]
                 nmp_saved_ep   = game_state[2]
                 nmp_saved_hmc  = game_state[3]
@@ -1854,16 +1478,11 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 search_context.captured_piece_stack[ply] = -1
 
                 make_null_move(game_state)
-                _diag_add(search_context, DIAG_NMP_NULL_TRY)
 
                 # 2. 動態減深 R (SF19: R_BASE + d//R_DIV + max(0, (static - beta)//EVAL_DIV))
-                _eval_div = max(1, search_context.tune[TUNE_NMP_EVAL_DIV])
-                _r_div = max(1, search_context.tune[TUNE_NMP_R_DIV])
-                eval_margin = min(NMP_EVAL_MARGIN_MAX, max(0, (static_score - beta) // _eval_div))
+                eval_margin = min(NMP_EVAL_MARGIN_MAX, max(0, (static_score - beta) // NMP_EVAL_MARGIN_DIV))
 
-                nmp_reduction = (search_context.tune[TUNE_NMP_R_BASE]
-                                 + depth // _r_div
-                                 + eval_margin)
+                nmp_reduction = (NMP_R_BASE + depth // NMP_R_DIV + eval_margin)
                 search_depth = max(0, depth - nmp_reduction)
                 search_context.reduction_stack[ply + 1] = 0
 
@@ -1884,15 +1503,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
                 # 3. SF19: Do not return unproven mate or TB scores (!is_win).
-                #    HCE is_win also covers the KNOWN_WIN band (superset of mate).
                 if null_move_score >= beta and not is_win(null_move_score):
-                    _diag_add(search_context, DIAG_NMP_NULL_FH)
-
                     # 4. SF19: Verification search at high depths
-                    _verify_threshold = search_context.tune[TUNE_NMP_VERIFY_DEPTH]
-                    if search_context.nmp_min_ply == 0 and depth >= _verify_threshold:
-                        _diag_add(search_context, DIAG_NMP_VERIFY_TRY)
-
+                    if search_context.nmp_min_ply == 0 and depth >= NMP_VERIFICATION_DEPTH:
                         # Save ply state to avoid polluting search context on verify fail
                         saved_v_reduction = search_context.reduction_stack[ply]
                         saved_v_cutoff_cnt = search_context.cutoff_cnt[ply]
@@ -1901,7 +1514,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         saved_v_static_eval = search_context.static_eval_stack[ply]
                         saved_v_tt_hit = search_context.tt_hit_stack[ply]
                         saved_v_tt_pv = search_context.tt_pv_stack[ply]
-                        saved_v_follow_pv = search_context.follow_pv_stack[ply]
 
                         search_context.nmp_min_ply = max(1, ply + trunc_div(3 * max(1, depth - nmp_reduction), 4))
                         verification_depth = max(1, depth - nmp_reduction)
@@ -1924,7 +1536,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         search_context.static_eval_stack[ply] = saved_v_static_eval
                         search_context.tt_hit_stack[ply] = saved_v_tt_hit
                         search_context.tt_pv_stack[ply] = saved_v_tt_pv
-                        search_context.follow_pv_stack[ply] = saved_v_follow_pv
                         search_context.pv_table[ply, ply] = NO_MOVE
 
                         verify_score = res_verify[0]
@@ -1934,12 +1545,10 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             return (np.int32(0), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
                         if verify_score < beta:
-                            _diag_add(search_context, DIAG_NMP_VERIFY_FAIL)
                             null_move_score = verify_score
 
                     if null_move_score >= beta:
                         search_context.pv_table[ply, ply] = NO_MOVE
-                        _diag_add(search_context, DIAG_NMP_CUT)
                         return (np.int32(null_move_score), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
     # Wave 3-9 S-12a: SF19 Step 10 improving |= staticEval >= beta
@@ -1949,26 +1558,20 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # =========================================================================
     # Step 11. Internal Iterative Reduction (IIR) (SF19 Step 11)
     # =========================================================================
-    if (tt_move == NO_MOVE and ENABLE_IIR and not is_exclusion_search
-            and not is_currently_in_check and not follow_pv):
+    if tt_move == NO_MOVE and ENABLE_IIR and not is_exclusion_search and not is_currently_in_check:
         if depth >= IIR_MIN_DEPTH:
             depth -= 1
 
     # =========================================================================
     # Step 12. ProbCut (aligned to SF19 Step 12: after NMP and IIR)
     # =========================================================================
-    # PR-B: SF18 !is_decisive(beta); also skip known-win band (VALUE_KNOWN_WIN).
-    # TUNE_PROBCUT_STYLE: 0=flat margin, 1=SF11-ish, 2=force off
-    _pc_style = search_context.tune[TUNE_PROBCUT_STYLE]
     probcut_r = PROBCUT_R_IMPROVING if improving else PROBCUT_R_NOT_IMPROVING
     probcut_min_depth = probcut_r + 1
-    if (search_context.enable_probcut and _pc_style != 2 and not is_pv and ply > 0
+    if (not is_pv and ply > 0
             and not is_exclusion_search and depth >= probcut_min_depth
             and abs(beta) < MATE_IN_MAX_PLY and abs(beta) < VALUE_KNOWN_WIN
             and not is_currently_in_check and not is_win(static_score) and not is_loss(beta)):
         # --- TT-based ProbCut Shortcut (SF 18 Step 12) ---
-        # If a previous search at depth >= depth - 4 proved a lower bound >= probcut_beta,
-        # we can prune immediately without capture generation, SEE, or recursive sub-search.
         if ENABLE_PROBCUT_TT_SHORTCUT and ply > 0:
             probcut_beta_s12 = beta + PROBCUT_TT_SHORTCUT_MARGIN
             if tt_flag == TT_FLAG_BETA or tt_flag == TT_FLAG_EXACT:
@@ -1978,18 +1581,10 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     if (tt_score_s12 >= probcut_beta_s12
                             and not is_decisive(tt_score_s12) and not is_win(tt_score_s12)):
                         search_context.pv_table[ply, ply] = NO_MOVE
-                        _diag_add(search_context, DIAG_PROBCUT)
                         tt_hits += np.uint64(1)
                         return (np.int32(probcut_beta_s12), tt_move, nodes_searched, quiescence_nodes, tt_hits)
 
-        if _pc_style == 1:
-            # SF11-ish raisedBeta; margins scaled by HCE_SCALE for our eval
-            _pc_add = (PROBCUT_SF_BASE - PROBCUT_SF_IMPROVING * (1 if improving else 0)) * HCE_SCALE_NUM // HCE_SCALE_DEN
-            if _pc_add < 1:
-                _pc_add = 1
-            probcut_beta = beta + _pc_add
-        else:
-            probcut_beta = beta + search_context.tune[TUNE_PROBCUT_MARGIN]
+        probcut_beta = beta + PROBCUT_MARGIN
         
         # --- NEW: ProbCut TT Defense ---
         # If TT bound is UPPER (Alpha) or EXACT at sufficient depth and TT score is less than probcut_beta,
@@ -2044,7 +1639,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     
                 # SEE filter: only try captures whose SEE >= probcut_beta - static_eval
                 see_threshold_pc = probcut_beta - static_score if static_score != -INFINITY else 0
-                _diag_add(search_context, DIAG_PROBCUT_SEE_TRY)
                 if not _see_ge_jit(
                     piece_bbs, occupancy_bbs, int(game_state[0]), int(pc_from), int(pc_to),
                     int(_i32(see_threshold_pc)), pc_pinned_w, pc_pinned_b,
@@ -2121,7 +1715,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         int(tt_store_score_pc), np.int16(32767), int(_i32(TT_FLAG_BETA)),
                         np.uint16(pc_move), search_context.tt_generation, bool(tt_pv),
                     )
-                    _diag_add(search_context, DIAG_PROBCUT)
                     return (np.int32(probcut_return_score), pc_move, nodes_searched, quiescence_nodes, tt_hits)
 
     # --- Move Ordering ---
@@ -2161,21 +1754,17 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         their_pin_ready = False
 
     # --- Phase 2: Pre-compute our king info now; defer opponent check info past Move 1 ---
-    _diag_add(search_context, DIAG_MAIN_GEOMETRY_NODE)
-    
     # Our king info (for pre-make legality)
     our_king_bb_s = piece_bbs[5] if side_to_move_s == WHITE else piece_bbs[11]
     our_king_sq_s = get_lsb_index(our_king_bb_s) if our_king_bb_s else np.int8(0)
     pinned_us_s = pinned_white if side_to_move_s == WHITE else pinned_black
     all_occ_s = occupancy_bbs[2]
 
-    # Compute checker/evasion geometry whenever in check (used by T-2 staged evasion
-    # generators and P3 shadow diagnostics).
+    # Compute checker/evasion geometry whenever in check (used by T-2 staged evasion generators).
     main_checkers_s = np.uint64(0)
     main_evasion_targets_s = np.uint64(0)
     main_checker_count_s = np.int32(0)
     if is_currently_in_check:
-        _diag_add(search_context, DIAG_MAIN_IN_CHECK_NODE)
         opponent_offset_s = 6 if opponent_side_s == BLACK else 0
         main_checkers_s |= (
             piece_bbs[opponent_offset_s + PAWN]
@@ -2261,14 +1850,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 if is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, tt_move):
                     move = tt_move
             search_context.mp_stage[ply] = STAGE_GEN_CAPTURES
-            if move != NO_MOVE and is_currently_in_check and search_context.diag_enabled:
-                _classify_and_diag_main_in_check_move(
-                    piece_bbs, occupancy_bbs, move,
-                    our_king_sq_s, our_king_bb_s,
-                    opponent_side_s, pinned_us_s,
-                    main_checker_count_s, main_evasion_targets_s,
-                    search_context,
-                )
         if move == NO_MOVE:
             if not their_pin_ready:
                 if side_to_move_s == WHITE:
@@ -2290,23 +1871,13 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 piece_bbs, occupancy_bbs, game_state, search_context, ply,
                 tt_move, excluded_move, killer_1, killer_2, counter_move,
                 pinned_white, pinned_black, pawn_key_idx,
-                is_currently_in_check, our_king_sq_s, our_king_bb_s,
-                opponent_side_s, pinned_us_s, main_checker_count_s,
+                is_currently_in_check, main_checker_count_s,
                 main_evasion_targets_s,
                 check_sq_knight_s, check_sq_bishop_s, check_sq_rook_s,
                 check_sq_queen_s, check_sq_pawn_s,
             )
         if move == NO_MOVE:
             break
-        diag_picker_source_s = np.int32(MOVE_ORDER_SOURCE_OTHER)
-        diag_nodes_before_move_s = np.uint64(0)
-        if search_context.diag_enabled:
-            diag_picker_source_s = _diag_move_source(
-                move, tt_move, search_context.mp_stage[ply],
-            )
-            # Node-local work already spent before this candidate's child.
-            # It is only an ordering-cost proxy; it never enters search logic.
-            diag_nodes_before_move_s = nodes_searched + quiescence_nodes
         # --- Pre-move checks for extensions and move type ---
         original_side = game_state[0]
         from_sq = get_from_square(move)
@@ -2316,32 +1887,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         is_promotion = flag == SPECIAL_MOVE_FLAG_PROMOTION
         is_pseudo_quiet = not is_capture and not is_promotion
         is_bad_capture = False
-        # P1 diagnostics: remember whether this quiet candidate passed the
-        # shallow SEE gate before the legality fast path below.
-        quiet_see_passed_s = False
         skip_post_legality_s = False
         quiet_counted = False
         singular_extension = 0
-
-        # P1 shadow diagnostics: classify before SEE, but never reject or
-        # reorder a production candidate here.  Baseline legality remains
-        # after the shallow SEE gate below.
-        if (ply > 0 and move != tt_move and search_context.enable_see_pruning and not is_loss(max_eval)
-                and depth <= PRUNING_SHALLOW_DEPTH and not is_currently_in_check
-                and not is_pv and is_pseudo_quiet
-                and side_non_pawn_count > 0 and not follow_pv):
-            if search_context.diag_enabled:
-                _diag_add(search_context, DIAG_MAIN_QUIET_SEE_PRECHECK)
-                if from_sq != our_king_sq_s and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
-                    if ((pinned_us_s & BB_SQUARES[from_sq])
-                            and not (LINE_BB[from_sq, to_sq] & our_king_bb_s)):
-                        _diag_add(search_context, DIAG_MAIN_QUIET_PRE_PIN_ILLEGAL)
-                elif from_sq == our_king_sq_s and flag != SPECIAL_MOVE_FLAG_CASTLING:
-                    occ_without_king_diag = occupancy_bbs[2] ^ our_king_bb_s
-                    if is_square_attacked_with_occ(
-                            piece_bbs, to_sq, occ_without_king_diag,
-                            opponent_side_s):
-                        _diag_add(search_context, DIAG_MAIN_QUIET_PRE_KING_ILLEGAL)
 
         # --- NEW: Shallow Depth Pruning (Stockfish Step 14/15: guard with side_non_pawn_count > 0) ---
         if (ply > 0 and move != tt_move and side_non_pawn_count > 0 and not is_loss(max_eval)
@@ -2405,8 +1953,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             depth,
                             searched_legal_moves + 1,
                             improving,
-                            search_context.tune[TUNE_LMR_TABLE_SCALE],
-                            search_context.tune[TUNE_LMR_NOT_IMP],
+                            LMR_TABLE_SCALE_PERCENT,
+                            LMR_NOT_IMP_NUM,
                         )
                         cap_lmr_d = (depth - 1) - (lmr_r // 1024)
                         if cap_lmr_d < 0:
@@ -2422,17 +1970,14 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             )
                             if futility_value <= alpha:
                                 pruned_moves += 1
-                                _diag_add(search_context, DIAG_SEE_CAP_SKIP)
                                 continue
 
                 # --- Capture SEE Pruning ---
                 # SF19: avoid pruning sacrifices of our last non-pawn piece for stalemate (alpha < 0)
-                if (search_context.enable_see_pruning
-                        and not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, cap_piece)):
-                    threshold = search_context.tune[TUNE_SEE_CAP_MARGIN] * depth
+                if not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, cap_piece):
+                    threshold = PRUNING_CAPTURE_SEE_MARGIN * depth
                     if ENABLE_CAPTURE_FUTILITY and cap_piece >= 0 and cap_victim >= 0:
-                        threshold = threshold - cap_hist * search_context.tune[TUNE_CAP_SEE_HIST_NUM] // CAP_SEE_CAPTHIST_DEN
-                    _diag_add(search_context, DIAG_MAIN_CAP_SEE_TRY)
+                        threshold = threshold - cap_hist * CAP_SEE_CAPTHIST_NUM // CAP_SEE_CAPTHIST_DEN
                     cap_victim_see = -2 if flag == SPECIAL_MOVE_FLAG_EN_PASSANT else cap_victim
                     if not _see_ge_jit(
                         piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_sq),
@@ -2440,10 +1985,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         int(_i32(cap_piece)), int(_i32(cap_victim_see)), int(_i32(get_promotion_piece(move) + 1)),
                     ):
                         pruned_moves += 1
-                        _diag_add(search_context, DIAG_SEE_CAP_SKIP)
                         continue
-            # Quiet SEE skip: also respect followPV (do not prune last-iter PV path)
-            elif is_pseudo_quiet and not follow_pv:
+            elif is_pseudo_quiet:
                 see_piece = int(find_piece_type_on_square_side(
                     piece_bbs, from_sq, side_to_move,
                 ))
@@ -2465,10 +2008,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
                 can_prune_quiet = not pre_move_gives_check
                 if pre_move_gives_check:
-                    if (search_context.enable_see_pruning
-                            and not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, see_piece)):
-                        threshold = search_context.tune[TUNE_SEE_CAP_MARGIN] * depth
-                        _diag_add(search_context, DIAG_MAIN_CHECK_SEE_ROUTE)
+                    if not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, see_piece):
+                        threshold = PRUNING_CAPTURE_SEE_MARGIN * depth
                         if flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_jit(
                             piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_sq),
                             int(_i32(threshold)), pinned_white, pinned_black,
@@ -2481,15 +2022,13 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     quiet_counted = True
 
                     # --- Step 14a: Late Move Pruning (LMP) ---
-                    if search_context.enable_lmp:
-                        limit = LMP_MOVE_COUNT[min(depth, MAX_PLY - 1)] // (2 - (1 if improving else 0))
-                        limit = (limit * search_context.tune[TUNE_LMP_SCALE]) // 100
-                        limit = max(limit, LMP_MIN_LIMIT)
+                    limit = LMP_MOVE_COUNT[min(depth, MAX_PLY - 1)] // (2 - (1 if improving else 0))
+                    limit = (limit * LMP_SCALE_PERCENT) // 100
+                    limit = max(limit, LMP_MIN_LIMIT)
 
-                        if quiet_move_counter >= limit:
-                            _diag_add(search_context, DIAG_LMP_SKIP)
-                            pruned_moves += 1
-                            continue
+                    if quiet_move_counter >= limit:
+                        pruned_moves += 1
+                        continue
 
                     # --- Step 14b: History Pruning ---
                     prune_quiet_move = False
@@ -2501,143 +2040,56 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             cont_prune_score = get_continuation_pruning_score(
                                 search_context, ply, see_piece, to_sq, pawn_key_idx
                             )
-                            if cont_prune_score < search_context.tune[TUNE_CONT_PRUNE_THR] * depth:
+                            if cont_prune_score < PRUNING_CONTINUATION_THRESHOLD * depth:
                                 prune_quiet_move = True
 
-                        if (not prune_quiet_move) or search_context.diag_enabled:
+                        if not prune_quiet_move:
                             history_score = get_quiet_stat_score(
                                 search_context, ply, from_sq, to_sq,
                                 see_piece, pawn_key_idx,
                                 HISTORY_PRUNE_CONT1_FLOOR,
                             )
                             main_history_score = search_context.history_table[see_piece, to_sq]
-                        if search_context.diag_enabled:
-                            hp_raw_terms = get_quiet_stat_components(
-                                search_context, ply, from_sq, to_sq,
-                                see_piece, pawn_key_idx,
-                            )
-                            hp_raw_cont1 = hp_raw_terms[3]
-                            if hp_raw_cont1 < HISTORY_PRUNE_CONT1_FLOOR:
-                                hp_raw_score = np.int64(0)
-                                for hp_raw_i in range(HIST_PRUNE_LAYER_COUNT):
-                                    hp_raw_score += hp_raw_terms[hp_raw_i]
-                                _diag_add(search_context, DIAG_HP_CONT1_CAP_HIT)
-                                _diag_add(
-                                    search_context,
-                                    DIAG_HP_CONT1_CAP_RELIEF_SUM,
-                                    HISTORY_PRUNE_CONT1_FLOOR - hp_raw_cont1,
-                                )
-                                hp_threshold = PRUNING_HISTORY_THRESHOLD * depth
-                                if (main_history_score < 0
-                                        and hp_raw_score < hp_threshold
-                                        and history_score >= hp_threshold):
-                                    _diag_add(search_context, DIAG_HP_CONT1_CAP_RESCUE)
                         if not prune_quiet_move:
                             if history_score < PRUNING_HISTORY_THRESHOLD * depth and main_history_score < 0:
                                 prune_quiet_move = True
 
                     if prune_quiet_move:
                         pruned_moves += 1
-                        _diag_add(search_context, DIAG_HIST_PRUNE)
-                        if search_context.diag_enabled:
-                            # P5/P6 attribution: reconstruct the production pruning
-                            hp_terms = get_quiet_stat_components(
-                                search_context, ply, from_sq, to_sq,
-                                see_piece, pawn_key_idx,
-                            )
-                            hp_threshold = PRUNING_HISTORY_THRESHOLD * depth
-                            hp_dominant_idx = 0
-                            hp_dominant_value = hp_terms[0]
-                            hp_cont_sum = np.int64(0)
-                            for hp_i in range(HIST_PRUNE_LAYER_COUNT):
-                                hp_value = hp_terms[hp_i]
-                                if hp_i == 3 and hp_value < HISTORY_PRUNE_CONT1_FLOOR:
-                                    hp_value = HISTORY_PRUNE_CONT1_FLOOR
-                                if hp_i >= 3:
-                                    hp_cont_sum += hp_value
-                                if hp_value < 0:
-                                    _diag_add(search_context, DIAG_HP_NEG_COUNT_BASE + hp_i)
-                                    _diag_add(
-                                        search_context,
-                                        DIAG_HP_NEG_ABS_SUM_BASE + hp_i,
-                                        -hp_value,
-                                    )
-                                    if history_score - hp_value >= hp_threshold:
-                                        _diag_add(search_context, DIAG_HP_DECISIVE_BASE + hp_i)
-                                if hp_value < hp_dominant_value:
-                                    hp_dominant_value = hp_value
-                                    hp_dominant_idx = hp_i
-                            _diag_add(search_context, DIAG_HP_DOMINANT_BASE + hp_dominant_idx)
-
-                            if history_score - hp_cont_sum >= hp_threshold:
-                                _diag_add(search_context, DIAG_HP_CONT_COALITION_DECISIVE)
-                            if history_score - hp_cont_sum < hp_threshold:
-                                _diag_add(search_context, DIAG_HP_NONCONT_ALREADY_PRUNES)
-                            if (depth >= LMR_MIN_DEPTH
-                                    and quiet_move_counter >= LMR_MIN_QUIET_MOVE_INDEX):
-                                _diag_add(search_context, DIAG_HP_LMR_ELIGIBLE)
-                            if main_history_score >= -512:
-                                _diag_add(search_context, DIAG_HP_MAIN_GATE_NEAR_ZERO)
-
-                            hp_margin = hp_threshold - history_score
-                            if hp_margin > 0:
-                                if hp_margin <= 1024:
-                                    _diag_add(search_context, DIAG_HP_MARGIN_NEAR)
-                                elif hp_margin <= 4096:
-                                    _diag_add(search_context, DIAG_HP_MARGIN_MID)
-                                else:
-                                    _diag_add(search_context, DIAG_HP_MARGIN_FAR)
-                                _diag_add(search_context, DIAG_HP_MARGIN_SUM, hp_margin)
-                            _diag_add(search_context, DIAG_HP_DEPTH_SUM, depth)
-                            _diag_add(
-                                search_context,
-                                DIAG_HP_MOVE_INDEX_SUM,
-                                quiet_move_counter,
-                            )
                         continue
 
                     # --- Step 14c: Futility Pruning (FP) ---
                     fp_lmr_d = np.int32(-1)
-                    if (search_context.enable_fp and depth <= FP_MAX_DEPTH
-                            and tt_refined_eval != -INFINITY):
+                    if depth <= FP_MAX_DEPTH and tt_refined_eval != -INFINITY:
                         fp_lmr_d = compute_quiet_pruning_lmr_depth(
                             depth, quiet_move_counter, improving, search_context, ply,
                             from_sq, to_sq, see_piece,
                         )
-                        margin = search_context.tune[TUNE_FP_BASE] + search_context.tune[TUNE_FP_MULT] * fp_lmr_d
+                        margin = FP_BASE + FP_MULTIPLIER * fp_lmr_d
                         if dissonance > FP_DISSONANCE_THRESHOLD:
                             margin += dissonance // 2
 
                         if margin > 0 and tt_refined_eval + margin < alpha:
-                            _diag_add(search_context, DIAG_FP_SKIP)
                             pruned_moves += 1
                             continue
 
                     # --- Step 14d: Quiet SEE Pruning ---
-                    if search_context.enable_see_pruning:
-                        see_lmr_d = (
-                            fp_lmr_d
-                            if fp_lmr_d >= 0
-                            else compute_quiet_pruning_lmr_depth(
-                                depth, quiet_move_counter, improving, search_context, ply,
-                                from_sq, to_sq, see_piece,
-                            )
+                    see_lmr_d = (
+                        fp_lmr_d
+                        if fp_lmr_d >= 0
+                        else compute_quiet_pruning_lmr_depth(
+                            depth, quiet_move_counter, improving, search_context, ply,
+                            from_sq, to_sq, see_piece,
                         )
-                        threshold = (
-                            search_context.tune[TUNE_SEE_QUIET_MARGIN]
-                            * see_lmr_d * see_lmr_d
-                        )
-                        _diag_add(search_context, DIAG_MAIN_QUIET_SEE_TRY)
-                        if flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_jit(
-                            piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_sq),
-                            int(_i32(threshold)), pinned_white, pinned_black,
-                            int(_i32(see_piece)), int(_i32(-2)), int(_i32(QUEEN)),
-                        ):
-                            pruned_moves += 1
-                            _diag_add(search_context, DIAG_SEE_QUIET_SKIP)
-                            continue
-                quiet_see_passed_s = True
-                _diag_add(search_context, DIAG_MAIN_QUIET_SEE_PASS)
+                    )
+                    threshold = PRUNING_QUIET_SEE_MARGIN * see_lmr_d * see_lmr_d
+                    if flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_jit(
+                        piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_sq),
+                        int(_i32(threshold)), pinned_white, pinned_black,
+                        int(_i32(see_piece)), int(_i32(-2)), int(_i32(QUEEN)),
+                    ):
+                        pruned_moves += 1
+                        continue
                   
         # --- Pre-make Legality Fast Path (SF18-style Phase 2) ---
         if not skip_post_legality_s and not is_currently_in_check:
@@ -2652,15 +2104,11 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     skip_post_legality_s = True
                 else:
                     # Pinned and moving off pin ray → illegal, skip make/unmake entirely
-                    if quiet_see_passed_s:
-                        _diag_add(search_context, DIAG_MAIN_QUIET_POST_PIN_ILLEGAL)
                     continue
             elif from_sq == our_king_sq_s and flag != SPECIAL_MOVE_FLAG_CASTLING:
                 # King move (non-castling): check destination with king removed from occupancy
                 occ_without_king_s = occupancy_bbs[2] ^ our_king_bb_s
                 if is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king_s, opponent_side_s):
-                    if quiet_see_passed_s:
-                        _diag_add(search_context, DIAG_MAIN_QUIET_POST_KING_ILLEGAL)
                     continue  # King walks into attack
                 skip_post_legality_s = True
             elif flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
@@ -2676,17 +2124,12 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     continue
                 skip_post_legality_s = True
 
-        if quiet_see_passed_s and not skip_post_legality_s:
-            _diag_add(search_context, DIAG_MAIN_QUIET_FALLBACK_TRY)
-
         # Capture LMR consumes SEE(0), but SEE must inspect the parent board.
         # Avoid the old unconditional call for shallow/first captures that can
         # never enter LMR, while keeping the result available after make_move.
         # MovePicker has already partitioned non-TT captures via SEE(0).
-        if (is_capture and search_context.enable_lmr and depth >= LMR_MIN_DEPTH
-                and searched_legal_moves >= 1):
+        if is_capture and depth >= LMR_MIN_DEPTH and searched_legal_moves >= 1:
             if move == tt_move:
-                _diag_add(search_context, DIAG_LMR_CAP_SEE_TRY)
                 is_bad_capture = not _see_ge_jit(
                     piece_bbs, occupancy_bbs, int(original_side),
                     int(from_sq), int(to_sq), int(_i32(0)), pinned_white, pinned_black,
@@ -2703,8 +2146,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     and tt_depth >= depth - SINGULAR_TT_DEPTH_SLACK):
                 se_tt_score = _value_from_tt(tt_score_raw, ply, halfmove_clock)
                 if abs(se_tt_score) < VALUE_KNOWN_WIN:
-                    se_tt_pv_bonus = search_context.tune[TUNE_SINGULAR_TTPV_BONUS] if (tt_pv and not is_pv) else 0
-                    singular_margin = (search_context.tune[TUNE_SINGULAR_MARGIN_BASE] + se_tt_pv_bonus) * depth // SINGULAR_MARGIN_DIV
+                    se_tt_pv_bonus = SINGULAR_TTPV_BONUS if (tt_pv and not is_pv) else 0
+                    singular_margin = (SINGULAR_MARGIN_BASE + se_tt_pv_bonus) * depth // SINGULAR_MARGIN_DIV
                     exclusion_beta = se_tt_score - singular_margin
 
                     # Save MovePicker & Search Context State to prevent Singular Extension from clobbering the parent
@@ -2714,7 +2157,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     saved_mp_quiets = search_context.mp_quiets_end[ply]
                     saved_mp_bad_cap = search_context.mp_bad_captures_count[ply]
                     saved_mp_bad_idx = search_context.mp_bad_captures_idx[ply]
-                    saved_follow_pv = search_context.follow_pv_stack[ply]
                     saved_static_eval = search_context.static_eval_stack[ply]
                     saved_tt_hit = search_context.tt_hit_stack[ply]
                     saved_tt_pv = search_context.tt_pv_stack[ply]
@@ -2724,7 +2166,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     saved_grandchild_cutoff_cnt = search_context.cutoff_cnt[ply + 2] if (ply + 2 < MAX_PLY) else np.int32(0)
 
                     search_context.reduction_stack[ply] = 0
-                    _diag_add(search_context, DIAG_SINGULAR_TRY)
                     res_ex = _search(
                         piece_bbs, occupancy_bbs, game_state, _i32((depth - 1) // 2),
                         _i32(exclusion_beta - 1), _i32(exclusion_beta), search_context, _i32(ply),
@@ -2742,7 +2183,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     search_context.mp_quiets_end[ply] = saved_mp_quiets
                     search_context.mp_bad_captures_count[ply] = saved_mp_bad_cap
                     search_context.mp_bad_captures_idx[ply] = saved_mp_bad_idx
-                    search_context.follow_pv_stack[ply] = saved_follow_pv
                     search_context.static_eval_stack[ply] = saved_static_eval
                     search_context.tt_hit_stack[ply] = saved_tt_hit
                     search_context.tt_pv_stack[ply] = saved_tt_pv
@@ -2760,19 +2200,17 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
                     # 15b. Multi-cut pruning (SF19 Step 16: value >= beta && !is_decisive(value))
                     # If without ttMove another move still achieves score >= beta, prune immediately (zero make/unmake!)
-                    if (search_context.enable_multicut and exclusion_score >= beta
+                    if (exclusion_score >= beta
                             and not is_win(exclusion_score) and not is_decisive(exclusion_score)):
                         return (np.int32(exclusion_score), NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
 
                     # 15c. Extension calculation
                     if exclusion_score < exclusion_beta:
                         singular_extension = 1
-                        _diag_add(search_context, DIAG_SINGULAR_EXT)
                         double_margin = SINGULAR_DOUBLE_EXT_MULTIPLIER * depth
                         if (not is_pv and depth >= SINGULAR_DOUBLE_EXT_MIN_DEPTH
                                 and exclusion_score < exclusion_beta - double_margin):
                             singular_extension = 2
-                            _diag_add(search_context, DIAG_DOUBLE_EXT)
                     elif not is_pv:
                         # Negative extensions when not singular (SF18/19 Step 16: check se_tt_score >= beta)
                         if se_tt_score >= beta:
@@ -2793,8 +2231,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             post_king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
             post_king_sq = get_lsb_index(post_king_bb) if post_king_bb else 0
             if is_square_attacked(piece_bbs, occupancy_bbs, int(post_king_sq), int(game_state[0])):
-                if quiet_see_passed_s:
-                    _diag_add(search_context, DIAG_MAIN_QUIET_FALLBACK_REJECT)
                 unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
                 continue
             
@@ -2816,18 +2252,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         searched_legal_moves += 1
         search_context.move_count_stack[ply] = searched_legal_moves
         search_context.move_is_capture_stack[ply] = is_capture
-        if search_context.diag_enabled:
-            _diag_add(
-                search_context,
-                DIAG_ORDER_TRY_BASE + diag_picker_source_s,
-            )
-            if is_quiet_move:
-                if move == killer_1:
-                    _diag_add(search_context, DIAG_ORDER_KILLER1_TRY)
-                elif move == killer_2:
-                    _diag_add(search_context, DIAG_ORDER_KILLER2_TRY)
-                elif move == counter_move:
-                    _diag_add(search_context, DIAG_ORDER_COUNTER_TRY)
 
         if is_quiet_move:
             if quiet_moves_tried_count < 64:
@@ -2858,7 +2282,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             # --- 1024-scale LMR (Phase B) ---
             lmr = 0
             lmr_stat_score = 0
-            if search_context.enable_lmr and depth >= LMR_MIN_DEPTH:
+            if depth >= LMR_MIN_DEPTH:
                 is_eligible = False
                 if is_quiet_move and quiet_move_counter >= LMR_MIN_QUIET_MOVE_INDEX and moved_piece_type != -1:
                     is_eligible = True
@@ -2871,8 +2295,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         depth,
                         searched_legal_moves,
                         improving,
-                        search_context.tune[TUNE_LMR_TABLE_SCALE],
-                        search_context.tune[TUNE_LMR_NOT_IMP],
+                        LMR_TABLE_SCALE_PERCENT,
+                        LMR_NOT_IMP_NUM,
                     )
 
                     if tt_pv:
@@ -2887,27 +2311,27 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             if tt_depth >= depth:
                                 r -= (LMR_TT_DEPTH_GE + (LMR_TT_DEPTH_GE_CUT if cut_node else 0))
 
-                    r += search_context.tune[TUNE_LMR_BASE_OFFSET]  # Base offset (SF: 714)
-                    # Linear damping to log-scale LMR growth (SF: -mc*62); runtime-tunable
-                    r -= searched_legal_moves * search_context.tune[TUNE_LMR_MC_FACTOR]
+                    r += LMR_BASE_OFFSET  # Base offset (SF: 714)
+                    # Linear damping to log-scale LMR growth (SF: -mc*62)
+                    r -= searched_legal_moves * LMR_MOVECOUNT_FACTOR
 
                     # Scale centipawn difference back to raw correction scale before dividing by LMR_CORRECTION_DIVISOR
                     correction_mag = abs(static_score - raw_static_eval)
                     r -= (correction_mag * CORRECTION_HISTORY_DIVISOR) // LMR_CORRECTION_DIVISOR
 
                     if cut_node:
-                        r += search_context.tune[TUNE_LMR_CUTNODE]  # Cut node bonus (SF ~3995; default 2048)
+                        r += LMR_CUTNODE_BONUS  # Cut node bonus (SF ~3995; default 2048)
                         if tt_move == NO_MOVE:
-                            r += search_context.tune[TUNE_LMR_NO_TTMOVE]  # No TT move (SF: 1059)
+                            r += LMR_NO_TTMOVE_BONUS  # No TT move (SF: 1059)
 
                     if tt_capture:
-                        r += search_context.tune[TUNE_LMR_TTCAP]  # TT capture bonus (SF: 1039)
+                        r += LMR_TTCAPTURE_BONUS  # TT capture bonus (SF: 1039)
 
                     if is_capture:
                         if not is_bad_capture:
-                            r -= search_context.tune[TUNE_GOOD_CAP_RELIEF]
+                            r -= LMR_GOOD_CAPTURE_RELIEF
                         else:
-                            r += search_context.tune[TUNE_BAD_CAP_BONUS]
+                            r += LMR_BAD_CAPTURE_BONUS
 
                     is_pawn = (moved_piece_type % 6) == PAWN
                     if is_pawn:
@@ -2917,7 +2341,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                             r -= LMR_ADVANCED_PAWN_RELIEF
 
                     if move == killer_1 or move == killer_2 or move == counter_move:
-                        r -= search_context.tune[TUNE_KILLER_RELIEF]
+                        r -= LMR_KILLER_COUNTER_RELIEF
 
                     child_cutoff_cnt = search_context.cutoff_cnt[ply + 1]
                     if child_cutoff_cnt > 1:
@@ -2946,9 +2370,9 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         )
 
                     # SF19 Dynamic Depth Protection: scale up divisor at deeper plies to mitigate over-reduction
-                    dyn_div = LMR_STAT_SCORE_DIV + (max(0, depth - LMR_DIVISOR_MIN_DEPTH) * search_context.tune[TUNE_LMR_DIV_STEP])
+                    dyn_div = LMR_STAT_SCORE_DIV + (max(0, depth - LMR_DIVISOR_MIN_DEPTH) * LMR_DIVISOR_DEPTH_STEP)
                     r -= trunc_div(
-                        lmr_stat_score * search_context.tune[TUNE_LMR_HIST_SCALE], dyn_div
+                        lmr_stat_score * LMR_HISTORY_SCALE, dyn_div
                     )
 
                     # Scale up reductions for expected ALL nodes
@@ -3025,19 +2449,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     lmr = max(0, min(lmr, search_depth - 1))
 
             search_context.reduction_stack[ply + 1] = lmr
-            if lmr > 0:
-                _diag_add(search_context, DIAG_LMR_TRY)
-                if search_context.diag_enabled:
-                    if lmr == 1:
-                        _diag_add(search_context, DIAG_LMR_R1_TRY)
-                    elif lmr == 2:
-                        _diag_add(search_context, DIAG_LMR_R2_TRY)
-                    else:
-                        _diag_add(search_context, DIAG_LMR_R3P_TRY)
-                    if is_quiet_move:
-                        _diag_add(search_context, DIAG_LMR_QUIET_TRY)
-                    else:
-                        _diag_add(search_context, DIAG_LMR_CAPTURE_TRY)
             child_cut_node = _b_true() if lmr > 0 else (not cut_node)
             res = _search(
                 piece_bbs, occupancy_bbs, game_state, _i32(search_depth - lmr),
@@ -3046,18 +2457,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             )
             evaluation = -res[0]
             child_nodes = res[2]; child_q_nodes = res[3]; child_tt_hits = res[4]
-
-            if lmr > 0 and evaluation > alpha and search_context.diag_enabled:
-                if lmr == 1:
-                    _diag_add(search_context, DIAG_LMR_R1_FAIL_HIGH)
-                elif lmr == 2:
-                    _diag_add(search_context, DIAG_LMR_R2_FAIL_HIGH)
-                else:
-                    _diag_add(search_context, DIAG_LMR_R3P_FAIL_HIGH)
-                if is_quiet_move:
-                    _diag_add(search_context, DIAG_LMR_QUIET_FAIL_HIGH)
-                else:
-                    _diag_add(search_context, DIAG_LMR_CAPTURE_FAIL_HIGH)
 
             if (not search_context.stop_flag[0]) and evaluation > alpha:
                 do_full_pv_search = is_pv and evaluation < beta
@@ -3068,17 +2467,11 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     lmr_depth = search_depth - lmr
                     do_deeper = (lmr_depth < search_depth) and (evaluation > max_eval + LMR_RESEARCH_DEEPER_MARGIN)
                     do_shallower = (evaluation < max_eval + LMR_RESEARCH_SHALLOWER_MARGIN)
-                    if search_context.diag_enabled:
-                        if do_deeper:
-                            _diag_add(search_context, DIAG_LMR_RESEARCH_DEEPER)
-                        if do_shallower:
-                            _diag_add(search_context, DIAG_LMR_RESEARCH_SHALLOWER)
                     adjusted_depth = search_depth + (1 if do_deeper else 0) - (1 if do_shallower else 0)
                     adjusted_depth = max(1, min(adjusted_depth, search_depth + 1))
                     
                     if adjusted_depth > lmr_depth:
                         # 只有在調整後深度大於先前已搜尋的 LMR 深度時，才進行重新搜尋
-                        _diag_add(search_context, DIAG_LMR_RESEARCH)
                         search_context.reduction_stack[ply + 1] = 0
                         res = _search(
                             piece_bbs, occupancy_bbs, game_state, _i32(adjusted_depth),
@@ -3087,40 +2480,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         )
                         evaluation = -res[0]
                         child_nodes += res[2]; child_q_nodes += res[3]; child_tt_hits += res[4]
-                        if evaluation > alpha:
-                            if search_context.diag_enabled:
-                                _diag_add(search_context, DIAG_LMR_RESEARCH_KEEP)
-                                if is_quiet_move:
-                                    _diag_add(search_context, DIAG_POST_LMR_BONUS_SAMPLE)
-                                    if search_context.butterfly_history[from_sq, to_sq] >= 0:
-                                        _diag_add(
-                                            search_context,
-                                            DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG,
-                                        )
-                                    if lmr_stat_score >= 0:
-                                        _diag_add(
-                                            search_context,
-                                            DIAG_POST_LMR_BONUS_STAT_NONNEG,
-                                        )
-                        else:
-                            if search_context.diag_enabled:
-                                _diag_add(search_context, DIAG_LMR_RESEARCH_REJECT)
-                                if is_quiet_move:
-                                    _diag_add(search_context, DIAG_POST_LMR_MALUS_SAMPLE)
-                                    if search_context.butterfly_history[from_sq, to_sq] >= 0:
-                                        _diag_add(
-                                            search_context,
-                                            DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG,
-                                        )
-                                    if lmr_stat_score >= 0:
-                                        _diag_add(
-                                            search_context,
-                                            DIAG_POST_LMR_MALUS_STAT_NONNEG,
-                                        )
-                    elif search_context.diag_enabled:
-                        _diag_add(search_context, DIAG_LMR_FAIL_HIGH_UNVERIFIED)
-                        if is_quiet_move:
-                            _diag_add(search_context, DIAG_POST_LMR_UNVERIFIED_SAMPLE)
                     
                     if is_pv and evaluation > alpha and evaluation < beta:
                         do_full_pv_search = True
@@ -3190,51 +2549,10 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     if i < MAX_PLY:
                         search_context.pv_table[ply, i] = NO_MOVE
 
-        # Alpha-raise depth reduction (SF18 spirit): after a non-fail-high improvement,
-        # remaining siblings at this node use shallower depth. Applies on PV too
-        # (null-window non-PV almost never has alpha < score < beta). HCE: skip root
-        # (ply > 0) so bestmove ranking stays full-width; band/delta from constants.
-        if evaluation > alpha + ALPHA_RAISE_MIN_IMPROVEMENT:
-            if evaluation < beta:
-                if (ENABLE_ALPHA_RAISE_DEPTH_REDUCTION and ply > 0
-                        and depth > ALPHA_RAISE_DEPTH_LO and depth < ALPHA_RAISE_DEPTH_HI
-                        and not is_decisive(evaluation)):
-                    depth -= ALPHA_RAISE_DEPTH_DELTA
-                    if depth < 1:
-                        depth = 1
-            alpha = evaluation
-        elif evaluation > alpha:
-            # Raised alpha but below min-improvement threshold: update window only
+        if evaluation > alpha:
             alpha = evaluation
         if alpha >= beta:
             search_context.cutoff_cnt[ply] += 1
-            _diag_add(search_context, DIAG_CUT_NODES)
-            _diag_add(search_context, DIAG_CUT_MOVE_SUM, searched_legal_moves)
-            if searched_legal_moves == 1:
-                _diag_add(search_context, DIAG_CUT_FIRST)
-            if search_context.diag_enabled:
-                _diag_add(
-                    search_context,
-                    DIAG_ORDER_CUT_BASE + diag_picker_source_s,
-                )
-                _diag_add(
-                    search_context,
-                    DIAG_ORDER_NODES_BEFORE_CUT_SUM,
-                    diag_nodes_before_move_s,
-                )
-                if is_quiet_move:
-                    _diag_add(search_context, DIAG_ORDER_QUIET_CUT)
-                    _diag_add(
-                        search_context,
-                        DIAG_ORDER_QUIET_CUT_RANK_SUM,
-                        quiet_moves_tried_count,
-                    )
-                    if move == killer_1:
-                        _diag_add(search_context, DIAG_ORDER_KILLER1_CUT)
-                    elif move == killer_2:
-                        _diag_add(search_context, DIAG_ORDER_KILLER2_CUT)
-                    elif move == counter_move:
-                        _diag_add(search_context, DIAG_ORDER_COUNTER_CUT)
 
             # Update killer moves on beta cutoff for quiet moves (SF18 Step 20)
             if is_quiet_move and not is_exclusion_search:
@@ -3271,8 +2589,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # for best_move and penalize inferior searched moves with malus.
     if final_flag != TT_FLAG_ALPHA and best_move != NO_MOVE and not is_exclusion_search:
         # Phase 1a: linear bonus/malus
-        bonus = min(search_context.tune[TUNE_HIST_BONUS_SCALE] * depth, search_context.tune[TUNE_HIST_BONUS_CAP])
-        malus = min(search_context.tune[TUNE_HIST_BONUS_SCALE] * depth, search_context.tune[TUNE_HIST_MALUS_CAP])
+        bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
+        malus = min(HISTORY_BONUS_SCALE * depth, HISTORY_MALUS_CAP)
 
         # Node Width Scaling
         if not is_pv:
@@ -3300,7 +2618,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             if best_victim_type != -1:
                 best_to_sq = get_to_square(best_move)
                 update_capture_history(search_context.capture_history, best_moved_piece, best_to_sq, best_victim_type, bonus)
-                _diag_add(search_context, DIAG_HIST_CAP_BONUS)
 
         # --- Capture Malus to all previous capture moves that failed low ---
         cap_malus = malus * CAPTURE_MALUS_SCALE_NUM // CAPTURE_MALUS_SCALE_DEN
@@ -3312,7 +2629,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             bad_cap_vic = capture_victim_tried[c_idx]
             bad_cap_to = capture_tosq_tried[c_idx]
             update_capture_history(search_context.capture_history, bad_cap_agg, bad_cap_to, bad_cap_vic, -cap_malus)
-            _diag_add(search_context, DIAG_HIST_CAP_MALUS)
 
         # --- Best Move Quiet History Bonus & Malus ---
         if not best_is_capture and get_special_move_flag(best_move) != SPECIAL_MOVE_FLAG_PROMOTION and best_moved_piece != -1:
@@ -3324,10 +2640,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             update_history(search_context.history_table, aggressor_type, best_to_sq, bonus)
             update_butterfly_history(search_context.butterfly_history, best_from_sq, best_to_sq, bonus)
             update_pawn_history(search_context.pawn_history, pawn_key_idx, aggressor_type, best_to_sq, bonus)
-            _diag_add(search_context, DIAG_HIST_QUIET_BONUS)
-            _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
-            _diag_add(search_context, DIAG_HIST_PAWN_UPD)
-            _diag_add(search_context, DIAG_HIST_CONT_UPD)
 
             # Continuation History Update (Bonus)
             update_continuation_histories_all(
@@ -3336,7 +2648,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
             if ply < LOW_PLY_HISTORY_SIZE:
                 update_low_ply_history(search_context.low_ply_history, ply, best_move, bonus)
-                _diag_add(search_context, DIAG_HIST_LPH_UPD)
 
             # Update Counter Move (Phase 1a: prev_piece x prev_to)
             if ply > 0:
@@ -3346,7 +2657,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     search_context.counter_moves[prev_piece_cm, get_to_square(prev_move_played)] = best_move
 
             # Apply History Malus to all previous quiet moves that failed low
-            actual_malus = malus * search_context.tune[TUNE_HIST_MALUS_SCALE] // HISTORY_QUIET_MALUS_SCALE_DEN
+            actual_malus = malus * HISTORY_QUIET_MALUS_SCALE_NUM // HISTORY_QUIET_MALUS_SCALE_DEN
             for q_idx in range(quiet_moves_tried_count):
                 bad_move = quiet_moves_tried[q_idx]
                 if bad_move == best_move:
@@ -3359,10 +2670,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 update_history(search_context.history_table, bad_aggressor, bad_to, -actual_malus)
                 update_butterfly_history(search_context.butterfly_history, bad_from, bad_to, -actual_malus)
                 update_pawn_history(search_context.pawn_history, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
-                _diag_add(search_context, DIAG_HIST_QUIET_MALUS)
-                _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
-                _diag_add(search_context, DIAG_HIST_PAWN_UPD)
-                _diag_add(search_context, DIAG_HIST_CONT_UPD)
 
                 # Continuation History Update (Malus)
                 update_continuation_histories_all(
@@ -3371,7 +2678,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
                 update_low_ply_history(search_context.low_ply_history, ply, bad_move, -actual_malus)
 
-                actual_malus = actual_malus * search_context.tune[TUNE_HIST_MALUS_DECAY] // HISTORY_QUIET_MALUS_DECAY_DEN
+                actual_malus = actual_malus * HISTORY_QUIET_MALUS_DECAY_NUM // HISTORY_QUIET_MALUS_DECAY_DEN
 
     # --- Opponent Move Bonus (Fail-Low / Alpha Flag Bonus) ---
     elif (final_flag == TT_FLAG_ALPHA and not is_exclusion_search
@@ -3386,25 +2693,20 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                 # Bug #23 fix + SF19 search.cpp:1594-1600: allow quiet pawn moves to receive
                 # main/butterfly/continuation bonuses; only pawn_history stays gated on non-pawns.
                 prev_from = get_from_square(prev_move)
-                base_bonus = min(search_context.tune[TUNE_HIST_BONUS_SCALE] * depth, search_context.tune[TUNE_HIST_BONUS_CAP])
+                base_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
                 sub_bonus = base_bonus // 4
 
                 if (prev_piece % 6) != PAWN:
                     pawn_key_idx = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
                     update_pawn_history(search_context.pawn_history, pawn_key_idx, prev_piece, prev_to, sub_bonus)
-                    _diag_add(search_context, DIAG_HIST_PAWN_UPD)
                 update_history(search_context.history_table, prev_piece, prev_to, sub_bonus)
                 update_butterfly_history(search_context.butterfly_history, prev_from, prev_to, sub_bonus)
-                _diag_add(search_context, DIAG_HIST_FAIL_LOW)
-                _diag_add(search_context, DIAG_HIST_PIECE_TO_UPD)
-                _diag_add(search_context, DIAG_HIST_CONT_UPD)
                 update_continuation_histories_all(search_context, ply - 1, prev_move, prev_piece, sub_bonus)
             elif search_context.move_is_capture_stack[ply - 1]:
                 # SF19 search.cpp:1604-1609: bonus for prior capture countermove that caused fail-low
                 prev_victim = search_context.captured_piece_stack[ply - 1]
                 if prev_victim >= 0:
                     update_capture_history(search_context.capture_history, prev_piece, prev_to, prev_victim, PRIOR_CAPTURE_FAIL_LOW_BONUS)
-                    _diag_add(search_context, DIAG_HIST_CAP_BONUS)
 
     # --- Update Correction History ---
     if (not is_exclusion_search and depth >= CORRECTION_HISTORY_UPDATE_DEPTH
@@ -3545,697 +2847,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     ret_best_move = root_cand_move if (ply == 0 and root_cand_valid) else best_move
     return (np.int32(max_eval), np.uint16(ret_best_move), nodes_searched, quiescence_nodes, tt_hits)
 
-def reset_search_diagnostics(search_context):
-    """Zero tree-efficiency counters (safe from pure Python)."""
-    search_context.diag_stats[:] = 0
-
-
-def _table_energy_stats(arr, ceiling):
-    """Return mean|x|, p50|x|, % near ±ceiling for a history ndarray."""
-    flat = np.asarray(arr, dtype=np.int64).ravel()
-    if flat.size == 0:
-        return {"mean_abs": 0.0, "p50_abs": 0.0, "sat_pct": 0.0, "n": 0}
-    absv = np.abs(flat)
-    thr = max(1, int(0.90 * abs(ceiling)))
-    sat = float(np.mean(absv >= thr) * 100.0)
-    return {
-        "mean_abs": float(np.mean(absv)),
-        "p50_abs": float(np.median(absv)),
-        "sat_pct": sat,
-        "n": int(flat.size),
-    }
-
-
-def format_history_table_stats(search_context) -> str:
-    """Energy / saturation snapshot of history tables (Python-side)."""
-    rows = [
-        ("piece_to/history", search_context.history_table, HISTORY_MAX_MAIN),
-        ("butterfly", search_context.butterfly_history, HISTORY_MAX_BUTTERFLY),
-        ("capture", search_context.capture_history, HISTORY_MAX_CAPTURE),
-        ("continuation", search_context.continuation_history, HISTORY_MAX_CONTINUATION),
-        ("pawn", search_context.pawn_history, HISTORY_MAX_PAWN),
-        ("low_ply", search_context.low_ply_history, LOW_PLY_HISTORY_MAX),
-    ]
-    lines = ["history_tables (mean|x|, p50|x|, sat%>=0.9*ceil):"]
-    for name, arr, ceil in rows:
-        st = _table_energy_stats(arr, ceil)
-        lines.append(
-            f"  {name}: mean_abs={st['mean_abs']:.1f} p50_abs={st['p50_abs']:.1f} "
-            f"sat%={st['sat_pct']:.2f} (ceil={ceil})"
-        )
-    return "\n".join(lines)
-
-
-def _collect_aspiration_diag(search_context, total_nodes):
-    """Collect P2 aspiration counters, including a compact per-depth view.
-
-    Aspiration counters are written by the Python iterative-deepening loop, so
-    this reporting helper intentionally stays outside the Numba hot path.
-    ``wasted_nodes`` means nodes spent by windows that failed low/high and had
-    to be searched again; those searches may still warm the TT, so the label
-    describes re-search overhead rather than provably useless work.
-    """
-    d = search_context.diag_stats
-    iterations = 0
-    fail_low = 0
-    fail_high = 0
-    research = 0
-    wasted_nodes = 0
-    max_delta = 0
-    by_depth = []
-    for depth in range(2, DIAG_ASPIRATION_DEPTH_SLOTS):
-        i = int(d[DIAG_ASPIRATION_ITERATIONS_BASE + depth])
-        low = int(d[DIAG_ASPIRATION_FAIL_LOW_BASE + depth])
-        high = int(d[DIAG_ASPIRATION_FAIL_HIGH_BASE + depth])
-        re = int(d[DIAG_ASPIRATION_RESEARCH_BASE + depth])
-        delta = int(d[DIAG_ASPIRATION_MAX_DELTA_BASE + depth])
-        waste = int(d[DIAG_ASPIRATION_WASTED_NODES_BASE + depth])
-        if i or low or high or re or delta or waste:
-            by_depth.append({
-                "depth": depth,
-                "iterations": i,
-                "fail_low": low,
-                "fail_high": high,
-                "research": re,
-                "max_delta": delta,
-                "wasted_nodes": waste,
-                "research_per_iteration": (re / i) if i else 0.0,
-            })
-        iterations += i
-        fail_low += low
-        fail_high += high
-        research += re
-        wasted_nodes += waste
-        if delta > max_delta:
-            max_delta = delta
-
-    n = max(1, int(total_nodes))
-    return {
-        "aspiration_iterations": iterations,
-        "aspiration_fail_low": fail_low,
-        "aspiration_fail_high": fail_high,
-        "aspiration_research": research,
-        "aspiration_max_delta": max_delta,
-        "aspiration_wasted_nodes": wasted_nodes,
-        "aspiration_fail_low_per_iteration": (
-            fail_low / iterations if iterations else 0.0
-        ),
-        "aspiration_fail_high_per_iteration": (
-            fail_high / iterations if iterations else 0.0
-        ),
-        "aspiration_research_per_iteration": (
-            research / iterations if iterations else 0.0
-        ),
-        "aspiration_research_search_pct": (
-            100.0 * research / (iterations + research)
-            if iterations + research else 0.0
-        ),
-        "aspiration_wasted_nodes_pct": 100.0 * wasted_nodes / n,
-        "aspiration_by_depth": by_depth,
-    }
-
-
-_HIST_PRUNE_LAYER_NAMES = (
-    "main", "butterfly", "pawn", "cont1", "cont2", "cont3", "cont4", "cont6",
-)
-
-
-def _collect_history_prune_attribution(diag_stats, prune_count: int) -> dict:
-    """Decode P5 attribution counters into stable JSON-friendly fields."""
-    prune_n = max(1, int(prune_count))
-    out = {}
-    for i, name in enumerate(_HIST_PRUNE_LAYER_NAMES):
-        neg = int(diag_stats[DIAG_HP_NEG_COUNT_BASE + i])
-        neg_abs = int(diag_stats[DIAG_HP_NEG_ABS_SUM_BASE + i])
-        decisive = int(diag_stats[DIAG_HP_DECISIVE_BASE + i])
-        dominant = int(diag_stats[DIAG_HP_DOMINANT_BASE + i])
-        out[f"hist_prune_{name}_negative"] = neg
-        out[f"hist_prune_{name}_negative_pct"] = 100.0 * neg / prune_n
-        out[f"hist_prune_{name}_negative_abs_sum"] = neg_abs
-        out[f"hist_prune_{name}_negative_mean_abs"] = neg_abs / neg if neg else 0.0
-        out[f"hist_prune_{name}_decisive"] = decisive
-        out[f"hist_prune_{name}_decisive_pct"] = 100.0 * decisive / prune_n
-        out[f"hist_prune_{name}_dominant"] = dominant
-        out[f"hist_prune_{name}_dominant_pct"] = 100.0 * dominant / prune_n
-
-    cont_decisive = int(diag_stats[DIAG_HP_CONT_COALITION_DECISIVE])
-    noncont_prunes = int(diag_stats[DIAG_HP_NONCONT_ALREADY_PRUNES])
-    lmr_eligible = int(diag_stats[DIAG_HP_LMR_ELIGIBLE])
-    main_near_zero = int(diag_stats[DIAG_HP_MAIN_GATE_NEAR_ZERO])
-    near = int(diag_stats[DIAG_HP_MARGIN_NEAR])
-    mid = int(diag_stats[DIAG_HP_MARGIN_MID])
-    far = int(diag_stats[DIAG_HP_MARGIN_FAR])
-    cap_hit = int(diag_stats[DIAG_HP_CONT1_CAP_HIT])
-    cap_relief = int(diag_stats[DIAG_HP_CONT1_CAP_RELIEF_SUM])
-    cap_rescue = int(diag_stats[DIAG_HP_CONT1_CAP_RESCUE])
-    out.update({
-        "hist_prune_cont_coalition_decisive": cont_decisive,
-        "hist_prune_cont_coalition_decisive_pct": 100.0 * cont_decisive / prune_n,
-        "hist_prune_noncont_already_prunes": noncont_prunes,
-        "hist_prune_noncont_already_prunes_pct": 100.0 * noncont_prunes / prune_n,
-        "hist_prune_lmr_eligible": lmr_eligible,
-        "hist_prune_lmr_eligible_pct": 100.0 * lmr_eligible / prune_n,
-        "hist_prune_main_gate_near_zero": main_near_zero,
-        "hist_prune_main_gate_near_zero_pct": 100.0 * main_near_zero / prune_n,
-        "hist_prune_margin_near": near,
-        "hist_prune_margin_mid": mid,
-        "hist_prune_margin_far": far,
-        "hist_prune_margin_sum": int(diag_stats[DIAG_HP_MARGIN_SUM]),
-        "hist_prune_depth_sum": int(diag_stats[DIAG_HP_DEPTH_SUM]),
-        "hist_prune_move_index_sum": int(diag_stats[DIAG_HP_MOVE_INDEX_SUM]),
-        "hist_prune_cont1_cap_hit": cap_hit,
-        "hist_prune_cont1_cap_relief_sum": cap_relief,
-        "hist_prune_cont1_cap_relief_mean": cap_relief / cap_hit if cap_hit else 0.0,
-        "hist_prune_cont1_cap_rescue": cap_rescue,
-        "hist_prune_cont1_cap_rescue_pct": 100.0 * cap_rescue / cap_hit if cap_hit else 0.0,
-        "hist_prune_margin_mean": (
-            int(diag_stats[DIAG_HP_MARGIN_SUM]) / prune_count if prune_count else 0.0
-        ),
-        "hist_prune_depth_mean": (
-            int(diag_stats[DIAG_HP_DEPTH_SUM]) / prune_count if prune_count else 0.0
-        ),
-        "hist_prune_move_index_mean": (
-            int(diag_stats[DIAG_HP_MOVE_INDEX_SUM]) / prune_count if prune_count else 0.0
-        ),
-    })
-    return out
-
-
-def collect_hist_diag_dict(search_context, total_nodes=0) -> dict:
-    """Structured hist + mid/shallow prune counters for bench / experiment logs."""
-    d = search_context.diag_stats
-    n = max(1, int(total_nodes))
-    q_bonus = int(d[DIAG_HIST_QUIET_BONUS])
-    q_malus = int(d[DIAG_HIST_QUIET_MALUS])
-    prune = int(d[DIAG_HIST_PRUNE])
-    lmp_skip = int(d[DIAG_LMP_SKIP])
-    fp_skip = int(d[DIAG_FP_SKIP])
-    rfp_cut = int(d[DIAG_RFP_CUT])
-    razor_cut = int(d[DIAG_RAZOR_CUT])
-    nmp_cut = int(d[DIAG_NMP_CUT])
-    nmp_el = int(d[DIAG_NMP_ELIGIBLE])
-    nmp_gp = int(d[DIAG_NMP_GATE_PASS])
-    nmp_try = int(d[DIAG_NMP_NULL_TRY])
-    nmp_fh = int(d[DIAG_NMP_NULL_FH])
-    nmp_vt = int(d[DIAG_NMP_VERIFY_TRY])
-    nmp_vf = int(d[DIAG_NMP_VERIFY_FAIL])
-    tt_cut = int(d[DIAG_TT_CUT])
-    probcut = int(d[DIAG_PROBCUT])
-    lmr_try = int(d[DIAG_LMR_TRY])
-    lmr_re = int(d[DIAG_LMR_RESEARCH])
-    cut_nodes = int(d[DIAG_CUT_NODES])
-    cut_first = int(d[DIAG_CUT_FIRST])
-    quiet_precheck = int(d[DIAG_MAIN_QUIET_SEE_PRECHECK])
-    quiet_pre_pin = int(d[DIAG_MAIN_QUIET_PRE_PIN_ILLEGAL])
-    quiet_pre_king = int(d[DIAG_MAIN_QUIET_PRE_KING_ILLEGAL])
-    quiet_see_pass = int(d[DIAG_MAIN_QUIET_SEE_PASS])
-    quiet_post_pin = int(d[DIAG_MAIN_QUIET_POST_PIN_ILLEGAL])
-    quiet_post_king = int(d[DIAG_MAIN_QUIET_POST_KING_ILLEGAL])
-    quiet_fallback_try = int(d[DIAG_MAIN_QUIET_FALLBACK_TRY])
-    quiet_fallback_reject = int(d[DIAG_MAIN_QUIET_FALLBACK_REJECT])
-    geometry_nodes = int(d[DIAG_MAIN_GEOMETRY_NODE])
-    score_geometry_rebuild = int(d[DIAG_MAIN_SCORE_GEOMETRY_REBUILD])
-    q_cap_noncheck = int(d[DIAG_Q_CAP_NONCHECK])
-    q_cap_check = int(d[DIAG_Q_CAP_CHECK])
-    q_cap_forcing = int(d[DIAG_Q_CAP_FORCING])
-    q_cap_forcing_moves = int(d[DIAG_Q_CAP_FORCING_MOVES])
-    main_in_check_nodes = int(d[DIAG_MAIN_IN_CHECK_NODE])
-    main_in_check_pick_try = int(d[DIAG_MAIN_IN_CHECK_PICK_TRY])
-    main_in_check_pre_illegal = int(d[DIAG_MAIN_IN_CHECK_PRE_ILLEGAL])
-    main_in_check_pre_pass = int(d[DIAG_MAIN_IN_CHECK_PRE_PASS])
-    main_in_check_fallback = int(d[DIAG_MAIN_IN_CHECK_FALLBACK])
-    tt_verify_try = int(d[DIAG_TT_VERIFY_TRY])
-    tt_verify_pass = int(d[DIAG_TT_VERIFY_PASS])
-    tt_verify_reject = int(d[DIAG_TT_VERIFY_REJECT])
-    tt_verify_saved_cut = int(d[DIAG_TT_VERIFY_SAVED_CUT])
-    tt_verify_skip = int(d[DIAG_TT_VERIFY_SKIP])
-    order_tries = [
-        int(d[DIAG_ORDER_TRY_BASE + i])
-        for i in range(DIAG_ORDER_SOURCE_COUNT)
-    ]
-    order_cuts = [
-        int(d[DIAG_ORDER_CUT_BASE + i])
-        for i in range(DIAG_ORDER_SOURCE_COUNT)
-    ]
-    lmr_r_tries = [
-        int(d[DIAG_LMR_R1_TRY]),
-        int(d[DIAG_LMR_R2_TRY]),
-        int(d[DIAG_LMR_R3P_TRY]),
-    ]
-    lmr_r_fail_high = [
-        int(d[DIAG_LMR_R1_FAIL_HIGH]),
-        int(d[DIAG_LMR_R2_FAIL_HIGH]),
-        int(d[DIAG_LMR_R3P_FAIL_HIGH]),
-    ]
-    lmr_quiet_try = int(d[DIAG_LMR_QUIET_TRY])
-    lmr_quiet_fh = int(d[DIAG_LMR_QUIET_FAIL_HIGH])
-    lmr_capture_try = int(d[DIAG_LMR_CAPTURE_TRY])
-    lmr_capture_fh = int(d[DIAG_LMR_CAPTURE_FAIL_HIGH])
-    lmr_keep = int(d[DIAG_LMR_RESEARCH_KEEP])
-    lmr_reject = int(d[DIAG_LMR_RESEARCH_REJECT])
-    post_bonus = int(d[DIAG_POST_LMR_BONUS_SAMPLE])
-    post_malus = int(d[DIAG_POST_LMR_MALUS_SAMPLE])
-    result = {
-        "diagnostics_enabled": bool(search_context.diag_enabled),
-        "nodes": int(total_nodes),
-        "cut_nodes": cut_nodes,
-        "cut_first": cut_first,
-        "lmr_try": lmr_try,
-        "lmr_research": lmr_re,
-        # Mid / shallow prune family (n10k regime)
-        "tt_cut": tt_cut,
-        "lmp_skip": lmp_skip,
-        "fp_skip": fp_skip,
-        "rfp_cut": rfp_cut,
-        "razor_cut": razor_cut,
-        "nmp_cut": nmp_cut,
-        "nmp_eligible": nmp_el,
-        "nmp_gate_pass": nmp_gp,
-        "nmp_null_try": nmp_try,
-        "nmp_null_fh": nmp_fh,
-        "nmp_verify_try": nmp_vt,
-        "nmp_verify_fail": nmp_vf,
-        "probcut": probcut,
-        "lmp_skip_per_1k_nodes": 1000.0 * lmp_skip / n,
-        "fp_skip_per_1k_nodes": 1000.0 * fp_skip / n,
-        "rfp_cut_per_1k_nodes": 1000.0 * rfp_cut / n,
-        "razor_cut_per_1k_nodes": 1000.0 * razor_cut / n,
-        "nmp_cut_per_1k_nodes": 1000.0 * nmp_cut / n,
-        "tt_cut_per_1k_nodes": 1000.0 * tt_cut / n,
-        "probcut_per_1k_nodes": 1000.0 * probcut / n,
-        "nmp_gate_pct": (100.0 * nmp_gp / nmp_el) if nmp_el else 0.0,
-        "nmp_fh_pct": (100.0 * nmp_fh / nmp_try) if nmp_try else 0.0,
-        "nmp_vfail_pct": (100.0 * nmp_vf / nmp_vt) if nmp_vt else 0.0,
-        "hist_quiet_bonus": q_bonus,
-        "hist_quiet_malus": q_malus,
-        "hist_cap_bonus": int(d[DIAG_HIST_CAP_BONUS]),
-        "hist_cap_malus": int(d[DIAG_HIST_CAP_MALUS]),
-        "hist_cont_upd": int(d[DIAG_HIST_CONT_UPD]),
-        "hist_tt_hit": int(d[DIAG_HIST_TT_HIT]),
-        "hist_fail_low": int(d[DIAG_HIST_FAIL_LOW]),
-        "hist_prune": prune,
-        "hist_piece_to_upd": int(d[DIAG_HIST_PIECE_TO_UPD]),
-        "hist_pawn_upd": int(d[DIAG_HIST_PAWN_UPD]),
-        "hist_lph_upd": int(d[DIAG_HIST_LPH_UPD]),
-        "hist_age": int(d[DIAG_HIST_AGE]),
-        "hist_prune_per_1k_nodes": 1000.0 * prune / n,
-        "hist_bonus_malus_ratio": (q_bonus / q_malus) if q_malus else float("inf") if q_bonus else 0.0,
-        "lmr_research_pct": (100.0 * lmr_re / lmr_try) if lmr_try else 0.0,
-        "cut_first_pct": (100.0 * cut_first / cut_nodes) if cut_nodes else 0.0,
-        "order_quiet_cut": int(d[DIAG_ORDER_QUIET_CUT]),
-        "order_quiet_cut_rank_sum": int(d[DIAG_ORDER_QUIET_CUT_RANK_SUM]),
-        "order_nodes_before_cut_sum": int(d[DIAG_ORDER_NODES_BEFORE_CUT_SUM]),
-        "order_source_try_total": sum(order_tries),
-        "order_source_cut_total": sum(order_cuts),
-        "order_source_cut_coverage_pct": (
-            100.0 * sum(order_cuts) / cut_nodes if cut_nodes else 0.0
-        ),
-        "order_quiet_cut_avg_rank": (
-            int(d[DIAG_ORDER_QUIET_CUT_RANK_SUM])
-            / int(d[DIAG_ORDER_QUIET_CUT])
-            if d[DIAG_ORDER_QUIET_CUT] else 0.0
-        ),
-        "order_avg_nodes_before_cut": (
-            int(d[DIAG_ORDER_NODES_BEFORE_CUT_SUM]) / cut_nodes
-            if cut_nodes else 0.0
-        ),
-        "order_killer1_try": int(d[DIAG_ORDER_KILLER1_TRY]),
-        "order_killer1_cut": int(d[DIAG_ORDER_KILLER1_CUT]),
-        "order_killer1_cut_pct": (
-            100.0 * int(d[DIAG_ORDER_KILLER1_CUT])
-            / int(d[DIAG_ORDER_KILLER1_TRY])
-            if d[DIAG_ORDER_KILLER1_TRY] else 0.0
-        ),
-        "order_killer2_try": int(d[DIAG_ORDER_KILLER2_TRY]),
-        "order_killer2_cut": int(d[DIAG_ORDER_KILLER2_CUT]),
-        "order_killer2_cut_pct": (
-            100.0 * int(d[DIAG_ORDER_KILLER2_CUT])
-            / int(d[DIAG_ORDER_KILLER2_TRY])
-            if d[DIAG_ORDER_KILLER2_TRY] else 0.0
-        ),
-        "order_counter_try": int(d[DIAG_ORDER_COUNTER_TRY]),
-        "order_counter_cut": int(d[DIAG_ORDER_COUNTER_CUT]),
-        "order_counter_cut_pct": (
-            100.0 * int(d[DIAG_ORDER_COUNTER_CUT])
-            / int(d[DIAG_ORDER_COUNTER_TRY])
-            if d[DIAG_ORDER_COUNTER_TRY] else 0.0
-        ),
-        "lmr_r1_try": lmr_r_tries[0],
-        "lmr_r2_try": lmr_r_tries[1],
-        "lmr_r3p_try": lmr_r_tries[2],
-        "lmr_r1_fail_high": lmr_r_fail_high[0],
-        "lmr_r2_fail_high": lmr_r_fail_high[1],
-        "lmr_r3p_fail_high": lmr_r_fail_high[2],
-        "lmr_r1_fail_high_pct": (
-            100.0 * lmr_r_fail_high[0] / lmr_r_tries[0]
-            if lmr_r_tries[0] else 0.0
-        ),
-        "lmr_r2_fail_high_pct": (
-            100.0 * lmr_r_fail_high[1] / lmr_r_tries[1]
-            if lmr_r_tries[1] else 0.0
-        ),
-        "lmr_r3p_fail_high_pct": (
-            100.0 * lmr_r_fail_high[2] / lmr_r_tries[2]
-            if lmr_r_tries[2] else 0.0
-        ),
-        "lmr_quiet_try": lmr_quiet_try,
-        "lmr_quiet_fail_high": lmr_quiet_fh,
-        "lmr_quiet_fail_high_pct": (
-            100.0 * lmr_quiet_fh / lmr_quiet_try if lmr_quiet_try else 0.0
-        ),
-        "lmr_capture_try": lmr_capture_try,
-        "lmr_capture_fail_high": lmr_capture_fh,
-        "lmr_capture_fail_high_pct": (
-            100.0 * lmr_capture_fh / lmr_capture_try
-            if lmr_capture_try else 0.0
-        ),
-        "lmr_research_keep": lmr_keep,
-        "lmr_research_reject": lmr_reject,
-        "lmr_research_reject_pct": (
-            100.0 * lmr_reject / (lmr_keep + lmr_reject)
-            if lmr_keep + lmr_reject else 0.0
-        ),
-        "lmr_research_deeper": int(d[DIAG_LMR_RESEARCH_DEEPER]),
-        "lmr_research_shallower": int(d[DIAG_LMR_RESEARCH_SHALLOWER]),
-        "lmr_fail_high_unverified": int(d[DIAG_LMR_FAIL_HIGH_UNVERIFIED]),
-        "post_lmr_bonus_sample": post_bonus,
-        "post_lmr_malus_sample": post_malus,
-        "post_lmr_unverified_sample": int(d[DIAG_POST_LMR_UNVERIFIED_SAMPLE]),
-        "post_lmr_bonus_butterfly_nonneg": int(
-            d[DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG]
-        ),
-        "post_lmr_malus_butterfly_nonneg": int(
-            d[DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG]
-        ),
-        "post_lmr_bonus_stat_nonneg": int(d[DIAG_POST_LMR_BONUS_STAT_NONNEG]),
-        "post_lmr_malus_stat_nonneg": int(d[DIAG_POST_LMR_MALUS_STAT_NONNEG]),
-        "post_lmr_bonus_butterfly_nonneg_pct": (
-            100.0 * int(d[DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG]) / post_bonus
-            if post_bonus else 0.0
-        ),
-        "post_lmr_malus_butterfly_nonneg_pct": (
-            100.0 * int(d[DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG]) / post_malus
-            if post_malus else 0.0
-        ),
-        "post_lmr_bonus_stat_nonneg_pct": (
-            100.0 * int(d[DIAG_POST_LMR_BONUS_STAT_NONNEG]) / post_bonus
-            if post_bonus else 0.0
-        ),
-        "post_lmr_malus_stat_nonneg_pct": (
-            100.0 * int(d[DIAG_POST_LMR_MALUS_STAT_NONNEG]) / post_malus
-            if post_malus else 0.0
-        ),
-        "q_tt_cut": int(d[DIAG_Q_TT_CUT]),
-        "q_standpat_cut": int(d[DIAG_Q_STANDPAT_CUT]),
-        "q_in_check": int(d[DIAG_Q_IN_CHECK]),
-        "q_moves": int(d[DIAG_Q_MOVES]),
-        "q_delta_skip": int(d[DIAG_Q_DELTA_SKIP]),
-        "q_see_skip": int(d[DIAG_Q_SEE_SKIP]),
-        "q_illegal_skip": int(d[DIAG_Q_ILLEGAL_SKIP]),
-        "q_evasion_prefilter": int(d[DIAG_Q_EVASION_PREFILTER]),
-        "q_beta_cut": int(d[DIAG_Q_BETA_CUT]),
-        "see_capture_skip": int(d[DIAG_SEE_CAP_SKIP]),
-        "see_quiet_skip": int(d[DIAG_SEE_QUIET_SKIP]),
-        "check_extension": int(d[DIAG_CHECK_EXT]),
-        "singular_try": int(d[DIAG_SINGULAR_TRY]),
-        "singular_extension": int(d[DIAG_SINGULAR_EXT]),
-        "double_extension": int(d[DIAG_DOUBLE_EXT]),
-        "q_see_try": int(d[DIAG_Q_SEE_TRY]),
-        "picker_see_try": int(d[DIAG_PICKER_SEE_TRY]),
-        "main_capture_see_try": int(d[DIAG_MAIN_CAP_SEE_TRY]),
-        "main_quiet_see_try": int(d[DIAG_MAIN_QUIET_SEE_TRY]),
-        "lmr_capture_see_try": int(d[DIAG_LMR_CAP_SEE_TRY]),
-        "probcut_see_try": int(d[DIAG_PROBCUT_SEE_TRY]),
-        "check_gate_see_try": int(d[DIAG_CHECK_GATE_SEE_TRY]),
-        "main_check_see_route": int(d[DIAG_MAIN_CHECK_SEE_ROUTE]),
-        # P1 main quiet SEE / legality / geometry classification.
-        "main_quiet_see_precheck": quiet_precheck,
-        "main_quiet_pre_pin_illegal": quiet_pre_pin,
-        "main_quiet_pre_king_illegal": quiet_pre_king,
-        "main_quiet_see_pass": quiet_see_pass,
-        "main_quiet_post_pin_illegal": quiet_post_pin,
-        "main_quiet_post_king_illegal": quiet_post_king,
-        "main_quiet_fallback_try": quiet_fallback_try,
-        "main_quiet_fallback_reject": quiet_fallback_reject,
-        "main_geometry_node": geometry_nodes,
-        "main_score_geometry_rebuild": score_geometry_rebuild,
-        "main_quiet_pre_illegal_per_see": (
-            100.0 * (quiet_pre_pin + quiet_pre_king) / quiet_precheck
-            if quiet_precheck else 0.0
-        ),
-        "main_quiet_post_illegal_per_see_pass": (
-            100.0 * (quiet_post_pin + quiet_post_king + quiet_fallback_reject)
-            / quiet_see_pass if quiet_see_pass else 0.0
-        ),
-        "main_quiet_fallback_reject_pct": (
-            100.0 * quiet_fallback_reject / quiet_fallback_try
-            if quiet_fallback_try else 0.0
-        ),
-        "main_score_geometry_per_node": (
-            1000.0 * score_geometry_rebuild / geometry_nodes
-            if geometry_nodes else 0.0
-        ),
-        # P3 qsearch cap / main in-check / TT deep-verify funnel.
-        "q_cap_noncheck": q_cap_noncheck,
-        "q_cap_check": q_cap_check,
-        "q_cap_total": q_cap_noncheck + q_cap_check,
-        "q_cap_forcing": q_cap_forcing,
-        "q_cap_forcing_moves": q_cap_forcing_moves,
-        "q_cap_forcing_pct": (
-            100.0 * q_cap_forcing / (q_cap_noncheck + q_cap_check)
-            if q_cap_noncheck + q_cap_check else 0.0
-        ),
-        "q_cap_forcing_moves_per_hit": (
-            q_cap_forcing_moves / (q_cap_noncheck + q_cap_check)
-            if q_cap_noncheck + q_cap_check else 0.0
-        ),
-        "main_in_check_nodes": main_in_check_nodes,
-        "main_in_check_pick_try": main_in_check_pick_try,
-        "main_in_check_pre_illegal": main_in_check_pre_illegal,
-        "main_in_check_pre_pass": main_in_check_pre_pass,
-        "main_in_check_fallback": main_in_check_fallback,
-        "main_in_check_pre_illegal_pct": (
-            100.0 * main_in_check_pre_illegal / main_in_check_pick_try
-            if main_in_check_pick_try else 0.0
-        ),
-        "main_in_check_fallback_pct": (
-            100.0 * main_in_check_fallback / main_in_check_pick_try
-            if main_in_check_pick_try else 0.0
-        ),
-        "tt_verify_try": tt_verify_try,
-        "tt_verify_pass": tt_verify_pass,
-        "tt_verify_reject": tt_verify_reject,
-        "tt_verify_saved_cut": tt_verify_saved_cut,
-        "tt_verify_skip": tt_verify_skip,
-        "tt_verify_pass_pct": (
-            100.0 * tt_verify_pass / tt_verify_try if tt_verify_try else 0.0
-        ),
-        "tt_verify_reject_pct": (
-            100.0 * tt_verify_reject / tt_verify_try if tt_verify_try else 0.0
-        ),
-        "tt_verify_skip_pct": (
-            100.0 * tt_verify_skip / tt_verify_try if tt_verify_try else 0.0
-        ),
-        "tt_verify_saved_cut_pct": (
-            100.0 * tt_verify_saved_cut / tt_verify_try if tt_verify_try else 0.0
-        ),
-        "tables": {
-            "piece_to": _table_energy_stats(search_context.history_table, HISTORY_MAX_MAIN),
-            "butterfly": _table_energy_stats(search_context.butterfly_history, HISTORY_MAX_BUTTERFLY),
-            "capture": _table_energy_stats(search_context.capture_history, HISTORY_MAX_CAPTURE),
-            "continuation": _table_energy_stats(
-                search_context.continuation_history, HISTORY_MAX_CONTINUATION
-            ),
-            "pawn": _table_energy_stats(search_context.pawn_history, HISTORY_MAX_PAWN),
-        },
-    }
-    source_names = (
-        "tt", "good_capture", "good_quiet",
-        "bad_capture", "bad_quiet", "other",
-    )
-    for i, name in enumerate(source_names):
-        tries = order_tries[i]
-        cuts = order_cuts[i]
-        result[f"order_{name}_try"] = tries
-        result[f"order_{name}_cut"] = cuts
-        result[f"order_{name}_cut_pct"] = (
-            100.0 * cuts / tries if tries else 0.0
-        )
-    result.update(_collect_aspiration_diag(search_context, total_nodes))
-    result.update(_collect_history_prune_attribution(d, prune))
-    return result
-
-
-def format_search_diagnostics(search_context, total_nodes=0, q_nodes=0) -> str:
-    """Human-readable summary of diag_stats after a search."""
-    d = search_context.diag_stats
-    cuts = int(d[DIAG_CUT_NODES])
-    first = int(d[DIAG_CUT_FIRST])
-    move_sum = int(d[DIAG_CUT_MOVE_SUM])
-    lmr_try = int(d[DIAG_LMR_TRY])
-    lmr_re = int(d[DIAG_LMR_RESEARCH])
-    first_pct = (100.0 * first / cuts) if cuts else 0.0
-    avg_cut_move = (move_sum / cuts) if cuts else 0.0
-    lmr_re_pct = (100.0 * lmr_re / lmr_try) if lmr_try else 0.0
-    q_pct = (100.0 * int(q_nodes) / int(total_nodes)) if total_nodes else 0.0
-    nmp_el = int(d[DIAG_NMP_ELIGIBLE])
-    nmp_gp = int(d[DIAG_NMP_GATE_PASS])
-    nmp_try = int(d[DIAG_NMP_NULL_TRY])
-    nmp_fh = int(d[DIAG_NMP_NULL_FH])
-    nmp_vt = int(d[DIAG_NMP_VERIFY_TRY])
-    nmp_vf = int(d[DIAG_NMP_VERIFY_FAIL])
-    nmp_cut = int(d[DIAG_NMP_CUT])
-    gate_pct = (100.0 * nmp_gp / nmp_el) if nmp_el else 0.0
-    fh_pct = (100.0 * nmp_fh / nmp_try) if nmp_try else 0.0
-    vf_pct = (100.0 * nmp_vf / nmp_vt) if nmp_vt else 0.0
-    n = max(1, int(total_nodes))
-    h_bonus = int(d[DIAG_HIST_QUIET_BONUS])
-    h_malus = int(d[DIAG_HIST_QUIET_MALUS])
-    h_prune = int(d[DIAG_HIST_PRUNE])
-    bm_ratio = (h_bonus / h_malus) if h_malus else (float("inf") if h_bonus else 0.0)
-    hp_attr = _collect_history_prune_attribution(d, h_prune)
-    q_cap_nc = int(d[DIAG_Q_CAP_NONCHECK])
-    q_cap_check = int(d[DIAG_Q_CAP_CHECK])
-    q_cap_force = int(d[DIAG_Q_CAP_FORCING])
-    q_cap_force_moves = int(d[DIAG_Q_CAP_FORCING_MOVES])
-    q_cap_total = q_cap_nc + q_cap_check
-    in_check_nodes = int(d[DIAG_MAIN_IN_CHECK_NODE])
-    in_check_try = int(d[DIAG_MAIN_IN_CHECK_PICK_TRY])
-    in_check_illegal = int(d[DIAG_MAIN_IN_CHECK_PRE_ILLEGAL])
-    in_check_pass = int(d[DIAG_MAIN_IN_CHECK_PRE_PASS])
-    in_check_fallback = int(d[DIAG_MAIN_IN_CHECK_FALLBACK])
-    tt_verify_try = int(d[DIAG_TT_VERIFY_TRY])
-    tt_verify_pass = int(d[DIAG_TT_VERIFY_PASS])
-    tt_verify_reject = int(d[DIAG_TT_VERIFY_REJECT])
-    tt_verify_saved = int(d[DIAG_TT_VERIFY_SAVED_CUT])
-    tt_verify_skip = int(d[DIAG_TT_VERIFY_SKIP])
-    aspiration = _collect_aspiration_diag(search_context, total_nodes)
-    aspiration_fail_depths = " ".join(
-        f"d{row['depth']}={row['fail_low']}/{row['fail_high']}/{row['research']}"
-        for row in aspiration["aspiration_by_depth"]
-        if row["research"]
-    )
-    order_try_fmt = [
-        int(d[DIAG_ORDER_TRY_BASE + i])
-        for i in range(DIAG_ORDER_SOURCE_COUNT)
-    ]
-    order_cut_fmt = [
-        int(d[DIAG_ORDER_CUT_BASE + i])
-        for i in range(DIAG_ORDER_SOURCE_COUNT)
-    ]
-    lmr_keep_fmt = int(d[DIAG_LMR_RESEARCH_KEEP])
-    lmr_reject_fmt = int(d[DIAG_LMR_RESEARCH_REJECT])
-    post_bonus_fmt = int(d[DIAG_POST_LMR_BONUS_SAMPLE])
-    post_malus_fmt = int(d[DIAG_POST_LMR_MALUS_SAMPLE])
-    lines = [
-        f"cut_nodes={cuts}  cut_first={first} ({first_pct:.1f}%)  avg_move_at_cut={avg_cut_move:.2f}",
-        f"lmr_try={lmr_try}  lmr_research={lmr_re} ({lmr_re_pct:.1f}%)",
-        f"P4 order cut/try: tt={order_cut_fmt[0]}/{order_try_fmt[0]} "
-        f"goodcap={order_cut_fmt[1]}/{order_try_fmt[1]} "
-        f"goodquiet={order_cut_fmt[2]}/{order_try_fmt[2]} "
-        f"badcap={order_cut_fmt[3]}/{order_try_fmt[3]} "
-        f"badquiet={order_cut_fmt[4]}/{order_try_fmt[4]} "
-        f"other={order_cut_fmt[5]}/{order_try_fmt[5]}",
-        f"P4 quiet order: k1={int(d[DIAG_ORDER_KILLER1_CUT])}/"
-        f"{int(d[DIAG_ORDER_KILLER1_TRY])} "
-        f"k2={int(d[DIAG_ORDER_KILLER2_CUT])}/"
-        f"{int(d[DIAG_ORDER_KILLER2_TRY])} "
-        f"counter={int(d[DIAG_ORDER_COUNTER_CUT])}/"
-        f"{int(d[DIAG_ORDER_COUNTER_TRY])} "
-        f"avg_quiet_rank="
-        f"{int(d[DIAG_ORDER_QUIET_CUT_RANK_SUM]) / int(d[DIAG_ORDER_QUIET_CUT]) if d[DIAG_ORDER_QUIET_CUT] else 0.0:.2f}",
-        f"P4 LMR r1/r2/r3+ fh/try="
-        f"{int(d[DIAG_LMR_R1_FAIL_HIGH])}/{int(d[DIAG_LMR_R1_TRY])} "
-        f"{int(d[DIAG_LMR_R2_FAIL_HIGH])}/{int(d[DIAG_LMR_R2_TRY])} "
-        f"{int(d[DIAG_LMR_R3P_FAIL_HIGH])}/{int(d[DIAG_LMR_R3P_TRY])} "
-        f"verify keep/reject={lmr_keep_fmt}/{lmr_reject_fmt} "
-        f"unverified={int(d[DIAG_LMR_FAIL_HIGH_UNVERIFIED])}",
-        f"P4 post-LMR shadow: bonus={post_bonus_fmt} malus={post_malus_fmt} "
-        f"unverified={int(d[DIAG_POST_LMR_UNVERIFIED_SAMPLE])} "
-        f"butterfly_nonneg bonus/malus="
-        f"{100.0 * int(d[DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG]) / post_bonus_fmt if post_bonus_fmt else 0.0:.1f}%/"
-        f"{100.0 * int(d[DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG]) / post_malus_fmt if post_malus_fmt else 0.0:.1f}%",
-        f"aspiration: iter={aspiration['aspiration_iterations']} "
-        f"low={aspiration['aspiration_fail_low']} "
-        f"high={aspiration['aspiration_fail_high']} "
-        f"research={aspiration['aspiration_research']} "
-        f"research/iter={aspiration['aspiration_research_per_iteration']:.3f} "
-        f"wasted_nodes={aspiration['aspiration_wasted_nodes']} "
-        f"({aspiration['aspiration_wasted_nodes_pct']:.2f}%) "
-        f"max_delta={aspiration['aspiration_max_delta']}",
-        f"tt_cut={int(d[DIAG_TT_CUT])}  nmp_cut={nmp_cut}  rfp_cut={int(d[DIAG_RFP_CUT])}  "
-        f"razor_cut={int(d[DIAG_RAZOR_CUT])}  probcut={int(d[DIAG_PROBCUT])}",
-        f"nmp_funnel: elig={nmp_el} gate={nmp_gp} ({gate_pct:.1f}%) try={nmp_try} "
-        f"fh={nmp_fh} ({fh_pct:.1f}%) verify={nmp_vt} vfail={nmp_vf} ({vf_pct:.1f}%) cut={nmp_cut}",
-        f"lmp_skip={int(d[DIAG_LMP_SKIP])}  fp_skip={int(d[DIAG_FP_SKIP])}",
-        f"total_nodes={int(total_nodes)}  q_nodes={int(q_nodes)} ({q_pct:.1f}%)",
-        f"qsearch: tt_cut={int(d[DIAG_Q_TT_CUT])} standpat_cut={int(d[DIAG_Q_STANDPAT_CUT])} "
-        f"in_check={int(d[DIAG_Q_IN_CHECK])} moves={int(d[DIAG_Q_MOVES])} "
-        f"delta_skip={int(d[DIAG_Q_DELTA_SKIP])} see_skip={int(d[DIAG_Q_SEE_SKIP])} "
-        f"illegal={int(d[DIAG_Q_ILLEGAL_SKIP])} beta_cut={int(d[DIAG_Q_BETA_CUT])} "
-        f"check_protect={int(d[DIAG_Q_CHECK_PROTECT])} "
-        f"evasion_prefilter={int(d[DIAG_Q_EVASION_PREFILTER])}",
-        f"P3 q_cap: noncheck={q_cap_nc} check={q_cap_check} forcing={q_cap_force} "
-        f"({100.0 * q_cap_force / q_cap_total if q_cap_total else 0.0:.1f}%) "
-        f"pseudo_moves={q_cap_force_moves} "
-        f"avg_all_cap={q_cap_force_moves / q_cap_total if q_cap_total else 0.0:.2f}",
-        f"P3 main_in_check: nodes={in_check_nodes} picker_try={in_check_try} "
-        f"pre_illegal={in_check_illegal} "
-        f"({100.0 * in_check_illegal / in_check_try if in_check_try else 0.0:.1f}%) "
-        f"pre_pass={in_check_pass} fallback={in_check_fallback}",
-        f"P3 tt_verify: try={tt_verify_try} pass={tt_verify_pass} "
-        f"reject={tt_verify_reject} skip={tt_verify_skip} saved_cut={tt_verify_saved} "
-        f"saved/try={100.0 * tt_verify_saved / tt_verify_try if tt_verify_try else 0.0:.1f}%",
-        f"see/ext: cap_skip={int(d[DIAG_SEE_CAP_SKIP])} quiet_skip={int(d[DIAG_SEE_QUIET_SKIP])} "
-        f"check_ext={int(d[DIAG_CHECK_EXT])} singular={int(d[DIAG_SINGULAR_EXT])}/"
-        f"{int(d[DIAG_SINGULAR_TRY])} double={int(d[DIAG_DOUBLE_EXT])}",
-        f"see_calls: q={int(d[DIAG_Q_SEE_TRY])} picker={int(d[DIAG_PICKER_SEE_TRY])} "
-        f"main_cap={int(d[DIAG_MAIN_CAP_SEE_TRY])} main_quiet={int(d[DIAG_MAIN_QUIET_SEE_TRY])} "
-        f"lmr_cap={int(d[DIAG_LMR_CAP_SEE_TRY])} probcut={int(d[DIAG_PROBCUT_SEE_TRY])} "
-        f"check_gate={int(d[DIAG_CHECK_GATE_SEE_TRY])} "
-        f"main_check_route={int(d[DIAG_MAIN_CHECK_SEE_ROUTE])}",
-        f"P1 quiet: precheck={int(d[DIAG_MAIN_QUIET_SEE_PRECHECK])} "
-        f"pre_pin={int(d[DIAG_MAIN_QUIET_PRE_PIN_ILLEGAL])} "
-        f"pre_king={int(d[DIAG_MAIN_QUIET_PRE_KING_ILLEGAL])} "
-        f"see_pass={int(d[DIAG_MAIN_QUIET_SEE_PASS])} "
-        f"post_pin={int(d[DIAG_MAIN_QUIET_POST_PIN_ILLEGAL])} "
-        f"post_king={int(d[DIAG_MAIN_QUIET_POST_KING_ILLEGAL])} "
-        f"fallback={int(d[DIAG_MAIN_QUIET_FALLBACK_TRY])}/"
-        f"{int(d[DIAG_MAIN_QUIET_FALLBACK_REJECT])} "
-        f"geometry={int(d[DIAG_MAIN_GEOMETRY_NODE])}/"
-        f"score_rebuild={int(d[DIAG_MAIN_SCORE_GEOMETRY_REBUILD])}",
-        # History infrastructure (wired live path 2026-07-17)
-        f"hist: q_bonus={h_bonus} q_malus={h_malus} ratio={bm_ratio:.3f}  "
-        f"cap_b={int(d[DIAG_HIST_CAP_BONUS])} cap_m={int(d[DIAG_HIST_CAP_MALUS])}  "
-        f"prune={h_prune} ({1000.0 * h_prune / n:.2f}/1k nodes)  "
-        f"tt_hit={int(d[DIAG_HIST_TT_HIT])} fail_low={int(d[DIAG_HIST_FAIL_LOW])}  "
-        f"cont_upd={int(d[DIAG_HIST_CONT_UPD])} piece_to={int(d[DIAG_HIST_PIECE_TO_UPD])}  "
-        f"pawn={int(d[DIAG_HIST_PAWN_UPD])} lph={int(d[DIAG_HIST_LPH_UPD])}",
-        f"P5 hist-prune attribution: cont_required="
-        f"{hp_attr['hist_prune_cont_coalition_decisive_pct']:.1f}% "
-        f"noncont_already={hp_attr['hist_prune_noncont_already_prunes_pct']:.1f}% "
-        f"LMR_eligible={hp_attr['hist_prune_lmr_eligible_pct']:.1f}% "
-        f"margin_mean={hp_attr['hist_prune_margin_mean']:.1f} "
-        f"cont1_cap(hit/rescue/relief_mean)="
-        f"{hp_attr['hist_prune_cont1_cap_hit']}/"
-        f"{hp_attr['hist_prune_cont1_cap_rescue']}/"
-        f"{hp_attr['hist_prune_cont1_cap_relief_mean']:.1f} "
-        f"dominant(main/bf/pawn/c1/c2/c3/c4/c6)="
-        f"{hp_attr['hist_prune_main_dominant']}/"
-        f"{hp_attr['hist_prune_butterfly_dominant']}/"
-        f"{hp_attr['hist_prune_pawn_dominant']}/"
-        f"{hp_attr['hist_prune_cont1_dominant']}/"
-        f"{hp_attr['hist_prune_cont2_dominant']}/"
-        f"{hp_attr['hist_prune_cont3_dominant']}/"
-        f"{hp_attr['hist_prune_cont4_dominant']}/"
-        f"{hp_attr['hist_prune_cont6_dominant']}",
-        format_history_table_stats(search_context),
-    ]
-    if aspiration_fail_depths:
-        lines.insert(3, "aspiration_fail_depths (low/high/research): " + aspiration_fail_depths)
-    return "\n".join(lines)
-
-
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _age_helper_private_histories_jit(search_context):
     """Age helper-private histories only; shared pawn_history is aged once by Thread 0."""
@@ -4278,10 +2889,6 @@ def _age_history_tables_jit(search_context):
 def _prepare_search_context_jit(search_context, game_history_arr, game_history_count, tt_generation):
     """Prepare a thread-local SearchContext for a new root search completely inside nogil JIT."""
     _age_helper_private_histories_jit(search_context)
-
-    if search_context.diag_enabled:
-        search_context.diag_stats.fill(0)
-        search_context.diag_stats[DIAG_HIST_AGE] += np.uint64(1)
 
     limit = min(int(game_history_count), 1024)
     for i in range(limit):
@@ -4662,18 +3269,7 @@ def _get_or_create_helper_contexts(search_context, needed_count, provided_helper
 
     active_helpers = pool[:needed_count]
     for hc in active_helpers:
-        hc.tune[:] = search_context.tune[:]
         hc.eval_weights[:] = search_context.eval_weights[:]
-        hc.enable_nmp = bool(search_context.enable_nmp)
-        hc.enable_rfp = bool(search_context.enable_rfp)
-        hc.enable_razoring = bool(search_context.enable_razoring)
-        hc.enable_lmr = bool(search_context.enable_lmr)
-        hc.enable_see_pruning = bool(search_context.enable_see_pruning)
-        hc.enable_lmp = bool(search_context.enable_lmp)
-        hc.enable_fp = bool(search_context.enable_fp)
-        hc.enable_probcut = bool(search_context.enable_probcut)
-        hc.enable_multicut = bool(search_context.enable_multicut)
-        hc.diag_enabled = False
         hc.nodes_searched = np.uint64(0)
         hc.nodes_searched_array[0] = np.uint64(0)
         hc.nodes_searched_array[1] = np.uint64(0)
@@ -4965,10 +3561,6 @@ def iterative_deepening_search(
     
     # --- Age history tables (Phase 1a: ÷2 via JIT trunc_div; avoids float64 np.divide allocs) ---
     _age_history_tables_jit(search_context)
-    # Fresh diagnostics each root search (not aged)
-    if search_context.diag_enabled:
-        search_context.diag_stats[:] = 0
-        search_context.diag_stats[DIAG_HIST_AGE] += np.uint64(1)
 
     # --- Setup Game History ---
     if game_history_list is not None:
@@ -5124,7 +3716,6 @@ def iterative_deepening_search(
         alpha = -INFINITY
         beta = INFINITY
         delta = ASPIRATION_WINDOW_MIN
-        aspiration_depth_slot = min(current_depth, DIAG_ASPIRATION_DEPTH_SLOTS - 1)
         
         if current_depth > 1:
             # S-10: SF19 effort-weighted averageScore center + tightened linear delta
@@ -5136,15 +3727,6 @@ def iterative_deepening_search(
             )
             alpha = max(-INFINITY, int(center_score) - delta)
             beta = min(INFINITY, int(center_score) + delta)
-            if search_context.diag_enabled:
-                search_context.diag_stats[
-                    DIAG_ASPIRATION_ITERATIONS_BASE + aspiration_depth_slot
-                ] += np.uint64(1)
-                max_delta_idx = (
-                    DIAG_ASPIRATION_MAX_DELTA_BASE + aspiration_depth_slot
-                )
-                if delta > int(search_context.diag_stats[max_delta_idx]):
-                    search_context.diag_stats[max_delta_idx] = np.uint64(delta)
 
         search_context.nodes_searched = np.uint64(0)
         # ``total_nodes`` already contains completed iterations; the shared
@@ -5234,49 +3816,17 @@ def iterative_deepening_search(
             
             if score <= alpha:
                 # Fail-Low: Beta 鎖定至 alpha (已證偽不可能大於 alpha)，Alpha 基於回傳分數擴張 (對齊 SF17/18)
-                if search_context.diag_enabled:
-                    search_context.diag_stats[
-                        DIAG_ASPIRATION_FAIL_LOW_BASE + aspiration_depth_slot
-                    ] += np.uint64(1)
-                    search_context.diag_stats[
-                        DIAG_ASPIRATION_RESEARCH_BASE + aspiration_depth_slot
-                    ] += np.uint64(1)
-                    search_context.diag_stats[
-                        DIAG_ASPIRATION_WASTED_NODES_BASE + aspiration_depth_slot
-                    ] += np.uint64(int(res[2]) + int(res[3]))
                 beta = alpha
                 alpha = max(-INFINITY, score - delta)
                 failed_high_cnt = 0
                 delta += max(1, ASPIRATION_WINDOW_GROW_NUM * delta // 128)
-                if search_context.diag_enabled:
-                    max_delta_idx = (
-                        DIAG_ASPIRATION_MAX_DELTA_BASE + aspiration_depth_slot
-                    )
-                    if delta > int(search_context.diag_stats[max_delta_idx]):
-                        search_context.diag_stats[max_delta_idx] = np.uint64(delta)
                 # log_info(f"depth {current_depth} fail low ({score} <= {alpha}), widening to [{alpha}, {beta}]")
             elif score >= beta:
                 # Fail-High: Beta 基於回傳分數擴張，Alpha 向上拉升收窄視窗 (對齊 SF17/18)
-                if search_context.diag_enabled:
-                    search_context.diag_stats[
-                        DIAG_ASPIRATION_FAIL_HIGH_BASE + aspiration_depth_slot
-                    ] += np.uint64(1)
-                    search_context.diag_stats[
-                        DIAG_ASPIRATION_RESEARCH_BASE + aspiration_depth_slot
-                    ] += np.uint64(1)
-                    search_context.diag_stats[
-                        DIAG_ASPIRATION_WASTED_NODES_BASE + aspiration_depth_slot
-                    ] += np.uint64(int(res[2]) + int(res[3]))
                 alpha = max(beta - delta, alpha)
                 beta = min(INFINITY, score + delta)
                 failed_high_cnt += 1
                 delta += max(1, ASPIRATION_WINDOW_GROW_NUM * delta // 128)
-                if search_context.diag_enabled:
-                    max_delta_idx = (
-                        DIAG_ASPIRATION_MAX_DELTA_BASE + aspiration_depth_slot
-                    )
-                    if delta > int(search_context.diag_stats[max_delta_idx]):
-                        search_context.diag_stats[max_delta_idx] = np.uint64(delta)
                 # log_info(f"depth {current_depth} fail high ({score} >= {beta}), widening to [{alpha}, {beta}]")
             else:
                 # Score is within window, we are done with this depth
