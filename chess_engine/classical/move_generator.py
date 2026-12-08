@@ -320,7 +320,10 @@ def get_pinned_pieces(piece_bbs, occupancy_bbs, side):
 
     return pinned
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.boolean(piece_bbs_signature, numba.int64, numba.uint64, numba.int64),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def is_square_attacked_with_occ(piece_bbs, sq, occ, attacker_side):
     """
     Checks if a given square is attacked by the specified side,
@@ -422,7 +425,10 @@ def get_blockers_for_king(piece_bbs, occupancy_bbs, king_side):
 
     return blockers, pinners_bb
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.boolean(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, move):
     """
     Checks if a given move is pseudo-legal in the current position.
@@ -701,52 +707,6 @@ def _emit_king_moves(k_bb, target_mask, moves_buffer, ply, move_count):
     return move_count
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
-    """Generates all pseudo-legal moves into moves_buffer at ply; returns move count."""
-    move_count = 0
-    side_to_move = game_state[0]
-    castling_rights = game_state[1]
-    en_passant_square = game_state[2]
-    is_white = side_to_move == WHITE
-
-    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
-     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
-    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
-
-    own_pieces_bb = white_pieces_bb if is_white else black_pieces_bb
-    opponent_pieces_bb = black_pieces_bb if is_white else white_pieces_bb
-    empty_squares = ~all_pieces_bb
-
-    if is_white:
-        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb
-        single_pushes = (p_bb << 8) & empty_squares
-        double_pushes = ((single_pushes & RANK_3) << 8) & empty_squares
-        captures_west = ((p_bb & NOT_A_FILE) << 7) & opponent_pieces_bb
-        captures_east = ((p_bb & NOT_H_FILE) << 9) & opponent_pieces_bb
-        promo_rank = RANK_8
-        s_off, d_off, w_off, e_off = -8, -16, -7, -9
-    else:
-        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb
-        single_pushes = (p_bb >> 8) & empty_squares
-        double_pushes = ((single_pushes & RANK_6) >> 8) & empty_squares
-        captures_west = ((p_bb & NOT_H_FILE) >> 7) & opponent_pieces_bb
-        captures_east = ((p_bb & NOT_A_FILE) >> 9) & opponent_pieces_bb
-        promo_rank = RANK_1
-        s_off, d_off, w_off, e_off = 8, 16, 7, 9
-
-    move_count = _emit_pawn_maybe_promo(single_pushes, s_off, promo_rank, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_normal(double_pushes, d_off, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_maybe_promo(captures_west, w_off, promo_rank, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_maybe_promo(captures_east, e_off, promo_rank, moves_buffer, ply, move_count)
-    if en_passant_square != 64:
-        move_count = _emit_pawn_ep(en_passant_square, p_bb, is_white, moves_buffer, ply, move_count)
-    move_count = _emit_castling(is_white, castling_rights, all_pieces_bb, moves_buffer, ply, move_count)
-
-    non_own = ~own_pieces_bb
-    move_count = _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, non_own, moves_buffer, ply, move_count)
-    return _emit_king_moves(k_bb, non_own, moves_buffer, ply, move_count)
- 
 @numba.njit(cache=True, inline="always")
 def _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, target_mask, moves_buffer, ply, move_count):
     """Emit N/B/R/Q pseudo-legal evasion moves targeting squares in target_mask."""
@@ -804,7 +764,60 @@ def _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, target_mask, mov
     return move_count
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64),
+    cache=True, boundscheck=False, fastmath=True,
+)
+def generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
+    """Generates all pseudo-legal moves into moves_buffer at ply; returns move count."""
+    move_count = 0
+    side_to_move = game_state[0]
+    castling_rights = game_state[1]
+    en_passant_square = game_state[2]
+    is_white = side_to_move == WHITE
+
+    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
+     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
+    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
+
+    own_pieces_bb = white_pieces_bb if is_white else black_pieces_bb
+    opponent_pieces_bb = black_pieces_bb if is_white else white_pieces_bb
+    empty_squares = ~all_pieces_bb
+
+    if is_white:
+        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb
+        single_pushes = (p_bb << 8) & empty_squares
+        double_pushes = ((single_pushes & RANK_3) << 8) & empty_squares
+        captures_west = ((p_bb & NOT_A_FILE) << 7) & opponent_pieces_bb
+        captures_east = ((p_bb & NOT_H_FILE) << 9) & opponent_pieces_bb
+        promo_rank = RANK_8
+        s_off, d_off, w_off, e_off = -8, -16, -7, -9
+    else:
+        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb
+        single_pushes = (p_bb >> 8) & empty_squares
+        double_pushes = ((single_pushes & RANK_6) >> 8) & empty_squares
+        captures_west = ((p_bb & NOT_H_FILE) >> 7) & opponent_pieces_bb
+        captures_east = ((p_bb & NOT_A_FILE) >> 9) & opponent_pieces_bb
+        promo_rank = RANK_1
+        s_off, d_off, w_off, e_off = 8, 16, 7, 9
+
+    move_count = _emit_pawn_maybe_promo(single_pushes, s_off, promo_rank, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_normal(double_pushes, d_off, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_maybe_promo(captures_west, w_off, promo_rank, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_maybe_promo(captures_east, e_off, promo_rank, moves_buffer, ply, move_count)
+    if en_passant_square != 64:
+        move_count = _emit_pawn_ep(en_passant_square, p_bb, is_white, moves_buffer, ply, move_count)
+    move_count = _emit_castling(is_white, castling_rights, all_pieces_bb, moves_buffer, ply, move_count)
+
+    non_own = ~own_pieces_bb
+    move_count = _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, non_own, moves_buffer, ply, move_count)
+    return _emit_king_moves(k_bb, non_own, moves_buffer, ply, move_count)
+
+
+@numba.njit(
+    numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def generate_evasions_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
     """
     Generate pseudo-legal check evasions directly (SF19 movegen.cpp:207-240 style).
@@ -895,7 +908,10 @@ def generate_evasions_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer,
     return _emit_king_moves(king_bb, ~own_pieces_bb & ~slider_attacks, moves_buffer, ply, move_count)
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64, numba.int64, numba.uint64),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def generate_evasion_captures_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply, checker_count, evasion_targets):
     """
     Generate pseudo-legal capture/queen-promotion evasions for staged MovePicker while in check.
@@ -964,7 +980,10 @@ def generate_evasion_captures_buffer(piece_bbs, occupancy_bbs, game_state, moves
     return _emit_king_moves(king_bb, opponent_pieces_bb & ~slider_attacks, moves_buffer, ply, move_count)
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64, numba.int64, numba.int64, numba.uint64),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def generate_evasion_quiets_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply, start_idx, checker_count, evasion_targets):
     """
     Generate pseudo-legal quiet check evasions (and quiet underpromotions) starting at start_idx.
@@ -1023,7 +1042,10 @@ def generate_evasion_quiets_buffer(piece_bbs, occupancy_bbs, game_state, moves_b
     return _emit_king_moves(king_bb, empty_squares & ~slider_attacks, moves_buffer, ply, move_count)
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def generate_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
     """
     Generates all fully legal moves for the current position into the provided buffer at the given ply.
@@ -1168,7 +1190,10 @@ def has_sufficient_material(piece_bbs):
     return False
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64, numba.int64),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def generate_pseudo_legal_quiets_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply, start_idx):
     """Generates all pseudo-legal quiet moves (non-captures, non-queen-promotions) starting at start_idx."""
     move_count = start_idx
@@ -1202,7 +1227,10 @@ def generate_pseudo_legal_quiets_buffer(piece_bbs, occupancy_bbs, game_state, mo
     return _emit_king_moves(k_bb, empty_squares, moves_buffer, ply, move_count)
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def generate_pseudo_legal_captures_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
     """Generates all pseudo-legal capture and queen-promotion moves into moves_buffer at ply."""
     move_count = 0

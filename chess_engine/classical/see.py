@@ -116,8 +116,15 @@ def filter_pinned_attackers(
     return stm_attackers
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def _see_jit(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, pinned_white, pinned_black, attacker_type=-1, victim_type=-1, promo_type=QUEEN):
+@numba.njit(
+    numba.int32(
+        piece_bbs_signature, occupancy_bbs_signature,
+        numba.int64, numba.int64, numba.int64, numba.uint64, numba.uint64,
+        numba.int64, numba.int64, numba.int64,
+    ),
+    cache=True, boundscheck=False, fastmath=True,
+)
+def _see_core(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, pinned_white, pinned_black, attacker_type, victim_type, promo_type):
     """
     Static Exchange Evaluation (SEE).
     Mimics Stockfish's logic:
@@ -248,8 +255,26 @@ def _see_jit(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, pinned_whit
     return scores[0]
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def _see_ge_jit(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, threshold, pinned_white, pinned_black, attacker_type=-1, victim_type=-1, promo_type=QUEEN):
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _see_jit(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, pinned_white, pinned_black, attacker_type=-1, victim_type=-1, promo_type=QUEEN):
+    """Inline 1-overload coercion wrapper for _see_core."""
+    return _see_core(
+        piece_bbs, occupancy_bbs,
+        np.int64(side_to_move), np.int64(from_sq), np.int64(to_sq),
+        np.uint64(pinned_white), np.uint64(pinned_black),
+        np.int64(attacker_type), np.int64(victim_type), np.int64(promo_type),
+    )
+
+
+@numba.njit(
+    numba.boolean(
+        piece_bbs_signature, occupancy_bbs_signature,
+        numba.int64, numba.int64, numba.int64, numba.int64,
+        numba.uint64, numba.uint64, numba.int64, numba.int64, numba.int64,
+    ),
+    cache=True, boundscheck=False, fastmath=True,
+)
+def _see_ge_core(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, threshold, pinned_white, pinned_black, attacker_type, victim_type, promo_type):
     """
     SEE >= Threshold (Stockfish-style).
     Uses res ^= 1 toggle + swap variable for efficient early exit.
@@ -383,6 +408,17 @@ def _see_ge_jit(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, threshol
                  attackers |= (get_sliding_attacks(to_sq, occupied, False) & sliders_orth)
 
     return bool(res)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _see_ge_jit(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, threshold, pinned_white, pinned_black, attacker_type=-1, victim_type=-1, promo_type=QUEEN):
+    """Inline 1-overload coercion wrapper for _see_ge_core."""
+    return _see_ge_core(
+        piece_bbs, occupancy_bbs,
+        np.int64(side_to_move), np.int64(from_sq), np.int64(to_sq), np.int64(threshold),
+        np.uint64(pinned_white), np.uint64(pinned_black),
+        np.int64(attacker_type), np.int64(victim_type), np.int64(promo_type),
+    )
 
 
 def see(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, pinned_white, pinned_black, attacker_type=-1, victim_type=-1, promo_type=QUEEN):

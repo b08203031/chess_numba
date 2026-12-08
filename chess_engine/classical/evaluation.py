@@ -149,98 +149,7 @@ def _passed_rank_bonus(rel_rank, ew):
     return PASSED_PAWN_BONUS[rel_rank, 0], PASSED_PAWN_BONUS[rel_rank, 1]
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def _eval_side_passed_pawns(
-    is_white, passed_bb, friendly_pawns, enemy_pawns,
-    friendly_rq, enemy_rq, all_pawns, all_pieces,
-    friendly_attacks, enemy_attacks, friendly_king_sq, enemy_king_sq,
-    path_none, path_edge, path_block, path_sup,
-    dyn_mult, dyn_off, prox_en, prox_fr, file_mg, file_eg, ew,
-):
-    mg = np.int32(0)
-    eg = np.int32(0)
-    temp = passed_bb
-    while temp:
-        sq = get_lsb_index(temp)
-        rank = sq >> 3
-        rel_rank = rank if is_white else (7 - rank)
-        file_idx = sq & 7
-
-        p_bonus_mg, p_bonus_eg = _passed_rank_bonus(rel_rank, ew)
-        block_sq = (sq + 8) if is_white else (sq - 8)
-        block_mask = BB_SQUARES[block_sq]
-        is_blocked = (all_pieces & block_mask) != 0
-
-        if rel_rank > 2:
-            w = np.int32(dyn_mult * rel_rank + dyn_off)
-            dist_friendly = min(CHEBYSHEV_DISTANCE[friendly_king_sq, block_sq], KING_PROXIMITY_MAX_DIST)
-            dist_enemy = min(CHEBYSHEV_DISTANCE[enemy_king_sq, block_sq], KING_PROXIMITY_MAX_DIST)
-            proximity_bonus = ((dist_enemy * prox_en) // KING_PROX_ENEMY_DIV - dist_friendly * prox_fr) * w
-
-            stop_rank = 7 if is_white else 0
-            if (block_sq >> 3) != stop_rank:
-                block_sq_2nd = (block_sq + 8) if is_white else (block_sq - 8)
-                dist_friendly_2nd = min(CHEBYSHEV_DISTANCE[friendly_king_sq, block_sq_2nd], KING_PROXIMITY_MAX_DIST)
-                proximity_bonus -= dist_friendly_2nd * w
-
-            proximity_bonus = max(KING_PROX_MIN_BONUS, min(KING_PROX_MAX_BONUS, proximity_bonus))
-            p_bonus_eg += proximity_bonus
-
-            if not is_blocked:
-                behind_mask = BLACK_FORWARD_FILE_MASKS[sq] if is_white else WHITE_FORWARD_FILE_MASKS[sq]
-                enemy_rq_behind = (enemy_rq & behind_mask) != 0
-                unsafe_squares = WHITE_PASSED_PAWN_MASKS[sq] if is_white else BLACK_PASSED_PAWN_MASKS[sq]
-                if not enemy_rq_behind:
-                    unsafe_squares &= enemy_attacks
-
-                squares_to_queen = WHITE_FORWARD_FILE_MASKS[sq] if is_white else BLACK_FORWARD_FILE_MASKS[sq]
-                if unsafe_squares == np.uint64(0):
-                    k = path_none
-                elif (unsafe_squares & squares_to_queen) == np.uint64(0):
-                    k = path_edge
-                elif (unsafe_squares & block_mask) == np.uint64(0):
-                    k = path_block
-                else:
-                    k = np.int32(0)
-
-                our_rq_behind = (friendly_rq & behind_mask) != 0
-                block_defended = (friendly_attacks & block_mask) != 0
-                if our_rq_behind or block_defended:
-                    k += path_sup
-
-                dynamic_bonus = k * w
-                p_bonus_mg += dynamic_bonus
-                p_bonus_eg += dynamic_bonus
-
-        support_mask = WHITE_SUPPORT_MASK[sq] if is_white else BLACK_SUPPORT_MASK[sq]
-        if (friendly_pawns & PHALANX_MASK[sq]) != np.uint64(0):
-            p_bonus_mg += PASSED_PHALANX_BONUS[rel_rank]
-            p_bonus_eg += PASSED_PHALANX_BONUS[rel_rank]
-        elif (friendly_pawns & support_mask) != np.uint64(0):
-            p_bonus_mg += PASSED_CONNECTED_BONUS[rel_rank]
-            p_bonus_eg += PASSED_CONNECTED_BONUS[rel_rank]
-
-        if rel_rank < 7:
-            next_sq = block_sq
-            next_mask = WHITE_PASSED_PAWN_MASKS[next_sq] if is_white else BLACK_PASSED_PAWN_MASKS[next_sq]
-            next_passed = (enemy_pawns & next_mask) == np.uint64(0)
-            any_pawn_ahead = (all_pawns & BB_SQUARES[next_sq]) != np.uint64(0)
-            if not next_passed or any_pawn_ahead:
-                p_bonus_mg = _trunc_div(p_bonus_mg, CANDIDATE_PASSER_DIVISOR)
-                p_bonus_eg = _trunc_div(p_bonus_eg, CANDIDATE_PASSER_DIVISOR)
-
-        edge_dist = np.int32(min(file_idx, 7 - file_idx))
-        p_bonus_mg -= file_mg * edge_dist
-        p_bonus_eg -= file_eg * edge_dist
-
-        mg += p_bonus_mg
-        eg += p_bonus_eg
-        temp &= temp - np.uint64(1)
-
-    return mg, eg
-
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def evaluate_passed_pawns(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
                           w_passed, b_passed,
                           white_king_sq, black_king_sq, ew):
@@ -264,123 +173,111 @@ def evaluate_passed_pawns(piece_bbs, occupancy_bbs, white_attacks, black_attacks
     white_rq = piece_bbs[3] | piece_bbs[4]
     black_rq = piece_bbs[9] | piece_bbs[10]
 
-    w_mg, w_eg = _eval_side_passed_pawns(
-        True, w_passed, white_pawns, black_pawns, white_rq, black_rq, all_pawns, all_pieces,
-        white_attacks, black_attacks, white_king_sq, black_king_sq,
-        path_none, path_edge, path_block, path_sup, dyn_mult, dyn_off, prox_en, prox_fr,
-        file_mg, file_eg, ew,
-    )
-    b_mg, b_eg = _eval_side_passed_pawns(
-        False, b_passed, black_pawns, white_pawns, black_rq, white_rq, all_pawns, all_pieces,
-        black_attacks, white_attacks, black_king_sq, white_king_sq,
-        path_none, path_edge, path_block, path_sup, dyn_mult, dyn_off, prox_en, prox_fr,
-        file_mg, file_eg, ew,
-    )
-    return np.int32(w_mg - b_mg), np.int32(w_eg - b_eg), passed_count
+    w_mg = np.int32(0)
+    w_eg = np.int32(0)
+    b_mg = np.int32(0)
+    b_eg = np.int32(0)
 
+    for side in range(2):
+        is_white = side == 0
+        passed_bb = w_passed if is_white else b_passed
+        friendly_pawns = white_pawns if is_white else black_pawns
+        enemy_pawns = black_pawns if is_white else white_pawns
+        friendly_rq = white_rq if is_white else black_rq
+        enemy_rq = black_rq if is_white else white_rq
+        friendly_attacks = white_attacks if is_white else black_attacks
+        enemy_attacks = black_attacks if is_white else white_attacks
+        friendly_king_sq = white_king_sq if is_white else black_king_sq
+        enemy_king_sq = black_king_sq if is_white else white_king_sq
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def _evaluate_king_attackers(king_sq, color, piece_bbs, occupancy_bbs, enemy_attacks_bb, friendly_attacks_bb, king_zone,
-                             attacker_weight, attacker_count, king_attacks_count,
-                             en_n_attacks_all, en_b_attacks_all, en_r_attacks_all, en_q_attacks_all,
-                             friendly_attacks2, enemy_attacks2, friendly_queen_attacks,
-                             pinned_count,
-                             flank_attack, flank_defense, mg_mobility_diff, mg_shield,
-                             knight_defends, ew):
-    """SF11 kingDanger structure in OUR ~100cp-consistent danger space."""
-    friendly_start_idx = 0 if color == 0 else 6
-    all_pieces_occupancy = occupancy_bbs[2]
-    friendly_queen = piece_bbs[friendly_start_idx + 4]
-    occ_xray = all_pieces_occupancy ^ friendly_queen
+        mg = np.int32(0)
+        eg = np.int32(0)
+        temp = passed_bb
+        while temp:
+            sq = get_lsb_index(temp)
+            rank = sq >> 3
+            rel_rank = rank if is_white else (7 - rank)
+            file_idx = sq & 7
 
-    rook_check_rays = (
-        get_rook_attacks(king_sq, occ_xray)
-        if ((ROOK_RAYS[king_sq] & (en_r_attacks_all | en_q_attacks_all)) != np.uint64(0))
-        else np.uint64(0)
-    )
-    bishop_check_rays = (
-        get_bishop_attacks(king_sq, occ_xray)
-        if ((BISHOP_RAYS[king_sq] & (en_b_attacks_all | en_q_attacks_all)) != np.uint64(0))
-        else np.uint64(0)
-    )
+            p_bonus_mg, p_bonus_eg = _passed_rank_bonus(rel_rank, ew)
+            block_sq = (sq + 8) if is_white else (sq - 8)
+            block_mask = BB_SQUARES[block_sq]
+            is_blocked = (all_pieces & block_mask) != 0
 
-    weak = enemy_attacks_bb & ~friendly_attacks2 & (~friendly_attacks_bb | KING_ATTACKS[king_sq] | friendly_queen_attacks)
-    enemy_occupancy = occupancy_bbs[1] if color == 0 else occupancy_bbs[0]
-    safe = ~enemy_occupancy & (~friendly_attacks_bb | (weak & enemy_attacks2))
+            if rel_rank > 2:
+                w = np.int32(dyn_mult * rel_rank + dyn_off)
+                dist_friendly = min(CHEBYSHEV_DISTANCE[friendly_king_sq, block_sq], KING_PROXIMITY_MAX_DIST)
+                dist_enemy = min(CHEBYSHEV_DISTANCE[enemy_king_sq, block_sq], KING_PROXIMITY_MAX_DIST)
+                proximity_bonus = ((dist_enemy * prox_en) // KING_PROX_ENEMY_DIV - dist_friendly * prox_fr) * w
 
-    safe_check_units = np.int32(0)
-    unsafe_checks = np.uint64(0)
+                stop_rank = 7 if is_white else 0
+                if (block_sq >> 3) != stop_rank:
+                    block_sq_2nd = (block_sq + 8) if is_white else (block_sq - 8)
+                    dist_friendly_2nd = min(CHEBYSHEV_DISTANCE[friendly_king_sq, block_sq_2nd], KING_PROXIMITY_MAX_DIST)
+                    proximity_bonus -= dist_friendly_2nd * w
 
-    sc_r = ew[_EW_SC_R]
-    sc_q = ew[_EW_SC_Q]
-    sc_b = ew[_EW_SC_B]
-    sc_n = ew[_EW_SC_N]
-    kd_weak = ew[_EW_KD_WEAK]
-    kd_unsafe = ew[_EW_KD_UNSAFE]
-    kd_att = ew[_EW_KD_ATT]
-    kd_block = ew[_EW_KD_BLOCK]
-    kd_off = ew[_EW_KD_OFF]
-    kd_ndef = ew[_EW_KD_NDEF]
-    kd_noq = ew[_EW_KD_NOQ]
+                proximity_bonus = max(KING_PROX_MIN_BONUS, min(KING_PROX_MAX_BONUS, proximity_bonus))
+                p_bonus_eg += proximity_bonus
 
-    rook_safe_checks = rook_check_rays & safe & en_r_attacks_all
-    if rook_safe_checks != np.uint64(0):
-        safe_check_units += sc_r
-    else:
-        unsafe_checks |= rook_check_rays & en_r_attacks_all
+                if not is_blocked:
+                    behind_mask = BLACK_FORWARD_FILE_MASKS[sq] if is_white else WHITE_FORWARD_FILE_MASKS[sq]
+                    enemy_rq_behind = (enemy_rq & behind_mask) != 0
+                    unsafe_squares = WHITE_PASSED_PAWN_MASKS[sq] if is_white else BLACK_PASSED_PAWN_MASKS[sq]
+                    if not enemy_rq_behind:
+                        unsafe_squares &= enemy_attacks
 
-    queen_safe_checks = (rook_check_rays | bishop_check_rays) & safe & en_q_attacks_all & ~friendly_queen_attacks & ~rook_safe_checks
-    if queen_safe_checks != np.uint64(0):
-        safe_check_units += sc_q
+                    squares_to_queen = WHITE_FORWARD_FILE_MASKS[sq] if is_white else BLACK_FORWARD_FILE_MASKS[sq]
+                    if unsafe_squares == np.uint64(0):
+                        k = path_none
+                    elif (unsafe_squares & squares_to_queen) == np.uint64(0):
+                        k = path_edge
+                    elif (unsafe_squares & block_mask) == np.uint64(0):
+                        k = path_block
+                    else:
+                        k = np.int32(0)
 
-    bishop_safe_checks = bishop_check_rays & safe & en_b_attacks_all & ~queen_safe_checks
-    if bishop_safe_checks != np.uint64(0):
-        safe_check_units += sc_b
-    else:
-        unsafe_checks |= bishop_check_rays & en_b_attacks_all
+                    our_rq_behind = (friendly_rq & behind_mask) != 0
+                    block_defended = (friendly_attacks & block_mask) != 0
+                    if our_rq_behind or block_defended:
+                        k += path_sup
 
-    knight_check_squares = KNIGHT_ATTACKS[king_sq] & en_n_attacks_all
-    if (knight_check_squares & safe) != np.uint64(0):
-        safe_check_units += sc_n
-    else:
-        unsafe_checks |= knight_check_squares
+                    dynamic_bonus = k * w
+                    p_bonus_mg += dynamic_bonus
+                    p_bonus_eg += dynamic_bonus
 
-    weak_sq_count = count_bits(king_zone & weak)
-    unsafe_check_count = count_bits(unsafe_checks)
+            support_mask = WHITE_SUPPORT_MASK[sq] if is_white else BLACK_SUPPORT_MASK[sq]
+            if (friendly_pawns & PHALANX_MASK[sq]) != np.uint64(0):
+                p_bonus_mg += PASSED_PHALANX_BONUS[rel_rank]
+                p_bonus_eg += PASSED_PHALANX_BONUS[rel_rank]
+            elif (friendly_pawns & support_mask) != np.uint64(0):
+                p_bonus_mg += PASSED_CONNECTED_BONUS[rel_rank]
+                p_bonus_eg += PASSED_CONNECTED_BONUS[rel_rank]
 
-    flank_att_num = ew[_EW_FLANK_ATT_NUM]
-    flank_def_mult = ew[_EW_FLANK_DEF_MULT]
-    shelter_fb_num = ew[_EW_SHELTER_FB_NUM]
+            if rel_rank < 7:
+                next_sq = block_sq
+                next_mask = WHITE_PASSED_PAWN_MASKS[next_sq] if is_white else BLACK_PASSED_PAWN_MASKS[next_sq]
+                next_passed = (enemy_pawns & next_mask) == np.uint64(0)
+                any_pawn_ahead = (all_pawns & BB_SQUARES[next_sq]) != np.uint64(0)
+                if not next_passed or any_pawn_ahead:
+                    p_bonus_mg = _trunc_div(p_bonus_mg, CANDIDATE_PASSER_DIVISOR)
+                    p_bonus_eg = _trunc_div(p_bonus_eg, CANDIDATE_PASSER_DIVISOR)
 
-    flank_term = (flank_att_num * flank_attack * flank_attack) // KING_FLANK_ATTACK_DEN
-    flank_term = (flank_term * np.int32(100)) // np.int32(128)
-    flank_def_term = (flank_def_mult * flank_defense * np.int32(100)) // np.int32(128)
+            edge_dist = np.int32(min(file_idx, 7 - file_idx))
+            p_bonus_mg -= file_mg * edge_dist
+            p_bonus_eg -= file_eg * edge_dist
 
-    kingDanger = (
-          attacker_count * attacker_weight
-        + safe_check_units
-        + kd_weak * weak_sq_count
-        + kd_unsafe * unsafe_check_count
-        + kd_att * king_attacks_count
-        + kd_block * pinned_count
-        + flank_term
-        + mg_mobility_diff
-        - _trunc_div(shelter_fb_num * mg_shield, KING_SHELTER_FEEDBACK_DEN)
-        - flank_def_term
-        + kd_off
-    )
+            mg += p_bonus_mg
+            eg += p_bonus_eg
+            temp &= temp - np.uint64(1)
 
-    if knight_defends:
-        kingDanger -= kd_ndef
-
-    enemy_start_idx = 6 if color == 0 else 0
-    if not piece_bbs[enemy_start_idx + 4]:
-        if piece_bbs[enemy_start_idx + 3]:
-            kingDanger -= kd_noq
+        if is_white:
+            w_mg = mg
+            w_eg = eg
         else:
-            kingDanger -= ew[_EW_KD_NOQ_ROOKLESS]
+            b_mg = mg
+            b_eg = eg
 
-    return kingDanger
+    return np.int32(w_mg - b_mg), np.int32(w_eg - b_eg), passed_count
 
 
 @numba.njit(cache=True, inline="always")
@@ -399,400 +296,7 @@ def _side_king_pawn_prox(pawns_bb, king_sq):
     return np.int32(KING_PAWN_DIST_PENALTY_EG * min_dist)
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def evaluate_king_safety(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
-                         white_attacks2, black_attacks2, pinned_white, pinned_black,
-                         white_mg_shield, white_eg_shield, black_mg_shield, black_eg_shield,
-                         white_king_sq, black_king_sq,
-                         w_attacker_weight, w_attacker_count, w_king_attacks_count,
-                         b_attacker_weight, b_attacker_count, b_king_attacks_count,
-                         white_knight_attacks, white_bishop_attacks, white_rook_attacks, white_queen_attacks,
-                         black_knight_attacks, black_bishop_attacks, black_rook_attacks, black_queen_attacks,
-                         mg_mobility_pure,
-                         white_king_zone, black_king_zone,
-                         ew):
-    """King Safety (SF11 structure): shelter/storm + kingDanger + flank + pawn prox."""
-    wp_bb = piece_bbs[0]
-    bp_bb = piece_bbs[6]
-    all_pawns = wp_bb | bp_bb
-
-    CAMP_WHITE = np.uint64(0x000000FFFFFFFFFF)
-    CAMP_BLACK = np.uint64(0xFFFFFFFFFF000000)
-
-    white_flank_bb = KING_FLANKS[white_king_sq % 8]
-    w_b1 = black_attacks & white_flank_bb & CAMP_WHITE
-    w_flank_attack = count_bits(w_b1) + count_bits(w_b1 & black_attacks2)
-    w_flank_defense = count_bits(white_attacks & white_flank_bb & CAMP_WHITE)
-
-    black_flank_bb = KING_FLANKS[black_king_sq % 8]
-    b_b1 = white_attacks & black_flank_bb & CAMP_BLACK
-    b_flank_attack = count_bits(b_b1) + count_bits(b_b1 & white_attacks2)
-    b_flank_defense = count_bits(black_attacks & black_flank_bb & CAMP_BLACK)
-
-    w_knight_def = (white_knight_attacks & KING_ATTACKS[white_king_sq]) != np.uint64(0)
-    b_knight_def = (black_knight_attacks & KING_ATTACKS[black_king_sq]) != np.uint64(0)
-
-    kd_thr = ew[_EW_KD_THR]
-    out_mg_num = ew[_EW_OUT_MG_NUM]
-    out_eg_num = ew[_EW_OUT_EG_NUM]
-    pawnless_mg = ew[_EW_PAWNLESS_MG]
-    pawnless_eg = ew[_EW_PAWNLESS_EG]
-    flank_att_mg = ew[_EW_FLANK_ATT_MG]
-    flank_att_eg = ew[_EW_FLANK_ATT_EG]
-    eg_safe_scale = ew[_EW_EG_SAFE_SCALE]
-
-    w_danger = _evaluate_king_attackers(
-        white_king_sq, 0, piece_bbs, occupancy_bbs, black_attacks, white_attacks, white_king_zone,
-        w_attacker_weight, w_attacker_count, w_king_attacks_count,
-        black_knight_attacks, black_bishop_attacks, black_rook_attacks, black_queen_attacks,
-        white_attacks2, black_attacks2, white_queen_attacks,
-        np.int32(count_bits(pinned_white)),
-        np.int32(w_flank_attack), np.int32(w_flank_defense),
-        np.int32(-mg_mobility_pure), np.int32(white_mg_shield),
-        w_knight_def, ew,
-    )
-    b_danger = _evaluate_king_attackers(
-        black_king_sq, 1, piece_bbs, occupancy_bbs, white_attacks, black_attacks, black_king_zone,
-        b_attacker_weight, b_attacker_count, b_king_attacks_count,
-        white_knight_attacks, white_bishop_attacks, white_rook_attacks, white_queen_attacks,
-        black_attacks2, white_attacks2, black_queen_attacks,
-        np.int32(count_bits(pinned_black)),
-        np.int32(b_flank_attack), np.int32(b_flank_defense),
-        np.int32(mg_mobility_pure), np.int32(black_mg_shield),
-        b_knight_def, ew,
-    )
-
-    w_penalty_mg = (w_danger * w_danger * out_mg_num) // KING_DANGER_OUT_MG_DEN if w_danger > kd_thr else np.int32(0)
-    w_penalty_eg = (w_danger * out_eg_num) // KING_DANGER_OUT_EG_DEN if w_danger > kd_thr else np.int32(0)
-    b_penalty_mg = (b_danger * b_danger * out_mg_num) // KING_DANGER_OUT_MG_DEN if b_danger > kd_thr else np.int32(0)
-    b_penalty_eg = (b_danger * out_eg_num) // KING_DANGER_OUT_EG_DEN if b_danger > kd_thr else np.int32(0)
-
-    w_extra_mg = flank_att_mg * w_flank_attack + (pawnless_mg if (all_pawns & white_flank_bb) == np.uint64(0) else np.int32(0))
-    w_extra_eg = flank_att_eg * w_flank_attack + (pawnless_eg if (all_pawns & white_flank_bb) == np.uint64(0) else np.int32(0))
-    b_extra_mg = flank_att_mg * b_flank_attack + (pawnless_mg if (all_pawns & black_flank_bb) == np.uint64(0) else np.int32(0))
-    b_extra_eg = flank_att_eg * b_flank_attack + (pawnless_eg if (all_pawns & black_flank_bb) == np.uint64(0) else np.int32(0))
-
-    white_mg_score = white_mg_shield + w_extra_mg - w_penalty_mg
-    white_eg_score = white_eg_shield + w_extra_eg - w_penalty_eg
-    black_mg_score = black_mg_shield + b_extra_mg - b_penalty_mg
-    black_eg_score = black_eg_shield + b_extra_eg - b_penalty_eg
-
-    mg_safety_score = white_mg_score - black_mg_score
-    eg_safety_score = _trunc_div((white_eg_score - black_eg_score) * eg_safe_scale, np.int32(100))
-    eg_safety_score += _side_king_pawn_prox(wp_bb, white_king_sq) - _side_king_pawn_prox(bp_bb, black_king_sq)
-
-    return mg_safety_score, eg_safety_score
-
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def _eval_side_pieces(
-    is_white, kn_bb, bi_bb, rk_bb, qn_bb, own_pawns, own_occ, all_occ,
-    bishop_xray_occ, rook_xray_occ, all_pawns, pawn_only_occ,
-    own_king_sq, enemy_king_zone, enemy_king_adjacent,
-    own_pinned, own_mobility_area, own_outposts,
-    own_attacks, own_attacks2,
-    enemy_r_bb, enemy_b_bb, q_all_bb,
-    blocked_center_count, cr_side_mask, castling_rights,
-    has_king_protector, kaw_n, kaw_b, kaw_r, kaw_q,
-):
-    CENTER_SQUARES = np.uint64(0x0000001818000000)
-    LONG_DIAGONALS_NON_CENTER = np.uint64(0x8142240000244281)
-
-    kn_att = np.uint64(0)
-    bi_att = np.uint64(0)
-    rk_att = np.uint64(0)
-    qn_att = np.uint64(0)
-
-    mg_mob = np.int32(0)
-    eg_mob = np.int32(0)
-    mg_mob_pure = np.int32(0)
-    mg_out = np.int32(0)
-    eg_out = np.int32(0)
-    en_att_cnt = np.int32(0)
-    en_att_wt = np.int32(0)
-    en_king_att_cnt = np.int32(0)
-
-    # Knights
-    temp_bb = kn_bb
-    while temp_bb:
-        sq = get_lsb_index(temp_bb)
-        att = KNIGHT_ATTACKS[sq]
-        if own_pinned & BB_SQUARES[sq]:
-            att = np.uint64(0)
-        own_attacks2 |= (own_attacks & att)
-        own_attacks |= att
-        kn_att |= att
-        clamped = min(count_bits(att & own_mobility_area), 8)
-        mg_mob += KNIGHT_MOBILITY_BONUS[clamped, 0]
-        eg_mob += KNIGHT_MOBILITY_BONUS[clamped, 1]
-        mg_mob_pure += KNIGHT_MOBILITY_BONUS[clamped, 0]
-
-        if has_king_protector:
-            kp_dist = CHEBYSHEV_DISTANCE[sq, own_king_sq]
-            mg_mob -= KING_PROTECTOR[0] * kp_dist
-            eg_mob -= KING_PROTECTOR[1] * kp_dist
-
-        if (sq < 56) if is_white else (sq >= 8):
-            ahead_sq = (sq + 8) if is_white else (sq - 8)
-            if (all_pawns & BB_SQUARES[ahead_sq]) != np.uint64(0):
-                mg_mob += MINOR_BEHIND_PAWN[0]
-                eg_mob += MINOR_BEHIND_PAWN[1]
-
-        if att & enemy_king_zone:
-            en_att_cnt += 1
-            en_att_wt += kaw_n
-            en_king_att_cnt += count_bits(att & enemy_king_adjacent)
-
-        if (BB_SQUARES[sq] & own_outposts) != np.uint64(0):
-            rel_rank = (sq // 8) if is_white else (7 - (sq // 8))
-            mg_out += OUTPOST_BONUS_KNIGHT[rel_rank, 0]
-            eg_out += OUTPOST_BONUS_KNIGHT[rel_rank, 1]
-        elif (att & own_outposts & ~own_occ) != np.uint64(0):
-            mg_out += REACHABLE_OUTPOST_BONUS[0]
-            eg_out += REACHABLE_OUTPOST_BONUS[1]
-
-        temp_bb &= temp_bb - np.uint64(1)
-
-    # Bishops
-    if bi_bb:
-        bp_mult = np.int32(1) + BISHOP_PAWNS_CENTER_BLOCKED_FACTOR * blocked_center_count
-        temp_bb = bi_bb
-        while temp_bb:
-            sq = get_lsb_index(temp_bb)
-            att = get_bishop_attacks(sq, bishop_xray_occ)
-            sq_bb = BB_SQUARES[sq]
-            if own_pinned & sq_bb:
-                att &= LINE_BB[own_king_sq, sq]
-            own_attacks2 |= (own_attacks & att)
-            own_attacks |= att
-            bi_att |= att
-            clamped = min(count_bits(att & own_mobility_area), 13)
-            mg_mob += BISHOP_MOBILITY_BONUS[clamped, 0]
-            eg_mob += BISHOP_MOBILITY_BONUS[clamped, 1]
-            mg_mob_pure += BISHOP_MOBILITY_BONUS[clamped, 0]
-
-            if has_king_protector:
-                kp_dist = CHEBYSHEV_DISTANCE[sq, own_king_sq]
-                mg_mob -= KING_PROTECTOR[0] * kp_dist
-                eg_mob -= KING_PROTECTOR[1] * kp_dist
-
-            if (sq < 56) if is_white else (sq >= 8):
-                ahead_sq = (sq + 8) if is_white else (sq - 8)
-                if (all_pawns & BB_SQUARES[ahead_sq]) != np.uint64(0):
-                    mg_mob += MINOR_BEHIND_PAWN[0]
-                    eg_mob += MINOR_BEHIND_PAWN[1]
-
-            bishop_color_mask = DARK_SQUARES if (sq_bb & DARK_SQUARES) != np.uint64(0) else LIGHT_SQUARES
-            same_color_pawns = count_bits(own_pawns & bishop_color_mask)
-            mg_mob -= BISHOP_PAWNS_PENALTY[0] * same_color_pawns * bp_mult
-            eg_mob -= BISHOP_PAWNS_PENALTY[1] * same_color_pawns * bp_mult
-
-            if att & enemy_king_zone:
-                en_att_cnt += 1
-                en_att_wt += kaw_b
-                en_king_att_cnt += count_bits(att & enemy_king_adjacent)
-
-            if (sq_bb & own_outposts) != np.uint64(0):
-                rel_rank = (sq >> 3) if is_white else (7 - (sq >> 3))
-                mg_out += OUTPOST_BONUS_BISHOP[rel_rank, 0]
-                eg_out += OUTPOST_BONUS_BISHOP[rel_rank, 1]
-
-            if (sq_bb & LONG_DIAGONALS_NON_CENTER) != np.uint64(0):
-                bishop_center_attacks = get_bishop_attacks(sq, pawn_only_occ) & CENTER_SQUARES
-                if (bishop_center_attacks & (bishop_center_attacks - np.uint64(1))) != np.uint64(0):
-                    mg_mob += LONG_DIAGONAL_BISHOP[0]
-                    eg_mob += LONG_DIAGONAL_BISHOP[1]
-
-            temp_bb &= temp_bb - np.uint64(1)
-
-    # Rooks
-    temp_bb = rk_bb
-    while temp_bb:
-        sq = get_lsb_index(temp_bb)
-        att = get_rook_attacks(sq, rook_xray_occ)
-        sq_bb = BB_SQUARES[sq]
-        if own_pinned & sq_bb:
-            att &= LINE_BB[own_king_sq, sq]
-        own_attacks2 |= (own_attacks & att)
-        own_attacks |= att
-        rk_att |= att
-        moves = count_bits(att & own_mobility_area)
-        clamped = min(moves, 14)
-        mg_mob += ROOK_MOBILITY_BONUS[clamped, 0]
-        eg_mob += ROOK_MOBILITY_BONUS[clamped, 1]
-        mg_mob_pure += ROOK_MOBILITY_BONUS[clamped, 0]
-
-        rook_file = sq % 8
-        if moves <= 3 and (own_pawns & FILE_MASKS[rook_file]) != np.uint64(0):
-            king_file = own_king_sq % 8
-            if (king_file < 4) == (rook_file < king_file):
-                trap_factor = np.int32(1) if (castling_rights & cr_side_mask) != np.uint8(0) else np.int32(2)
-                mg_mob -= TRAPPED_ROOK[0] * trap_factor
-                eg_mob -= TRAPPED_ROOK[1] * trap_factor
-
-        if q_all_bb & FILE_MASKS[rook_file]:
-            mg_mob += ROOK_ON_QUEEN_FILE[0]
-            eg_mob += ROOK_ON_QUEEN_FILE[1]
-
-        if att & enemy_king_zone:
-            en_att_cnt += 1
-            en_att_wt += kaw_r
-            en_king_att_cnt += count_bits(att & enemy_king_adjacent)
-
-        temp_bb &= temp_bb - np.uint64(1)
-
-    # Queens
-    temp_bb = qn_bb
-    while temp_bb:
-        sq = get_lsb_index(temp_bb)
-        att = get_queen_attacks(sq, all_occ)
-        sq_bb = BB_SQUARES[sq]
-        if own_pinned & sq_bb:
-            att &= LINE_BB[own_king_sq, sq]
-        own_attacks2 |= (own_attacks & att)
-        own_attacks |= att
-        qn_att |= att
-        clamped = min(count_bits(att & own_mobility_area), 27)
-        mg_mob += QUEEN_MOBILITY_BONUS[clamped, 0]
-        eg_mob += QUEEN_MOBILITY_BONUS[clamped, 1]
-        mg_mob_pure += QUEEN_MOBILITY_BONUS[clamped, 0]
-
-        if att & enemy_king_zone:
-            en_att_cnt += 1
-            en_att_wt += kaw_q
-            en_king_att_cnt += count_bits(att & enemy_king_adjacent)
-
-        snipers = (ROOK_RAYS[sq] & enemy_r_bb) | (BISHOP_RAYS[sq] & enemy_b_bb)
-        if snipers:
-            occ_snipers = all_occ ^ snipers
-            temp_snipers = snipers
-            is_weak = False
-            while temp_snipers and not is_weak:
-                sniper_sq = get_lsb_index(temp_snipers)
-                blockers_between = SQUARES_BETWEEN[sq, sniper_sq] & occ_snipers
-                if blockers_between != np.uint64(0) and (blockers_between & (blockers_between - np.uint64(1))) == np.uint64(0):
-                    is_weak = True
-                temp_snipers &= temp_snipers - np.uint64(1)
-            if is_weak:
-                mg_mob -= WEAK_QUEEN[0]
-                eg_mob -= WEAK_QUEEN[1]
-
-        temp_bb &= temp_bb - np.uint64(1)
-
-    return (
-        own_attacks, own_attacks2, kn_att, bi_att, rk_att, qn_att,
-        en_att_cnt, en_att_wt, en_king_att_cnt,
-        mg_mob, eg_mob, mg_mob_pure, mg_out, eg_out,
-    )
-
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def _eval_side_threats(
-    is_white, piece_bbs, enemy_offset, own_pawns, own_king_sq,
-    own_attacks, own_attacks2, own_kn_att, own_bi_att, own_rk_att, own_mobility_area, own_safe,
-    enemy_attacks, enemy_pawn_attacks, enemy_non_pawns,
-    enemy_strongly_protected, enemy_weak, enemy_q_bb,
-    all_occupancy, restr_mg, restr_eg, ew,
-):
-    mg_t = np.int32(0)
-    eg_t = np.int32(0)
-
-    # 1. ThreatBySafePawn
-    safe_pawns = own_pawns & own_safe
-    if is_white:
-        safe_pa = ((safe_pawns & NOT_A_FILE) << np.uint64(7)) | ((safe_pawns & NOT_H_FILE) << np.uint64(9))
-    else:
-        safe_pa = ((safe_pawns & NOT_H_FILE) >> np.uint64(7)) | ((safe_pawns & NOT_A_FILE) >> np.uint64(9))
-    sp_sq = safe_pa & enemy_non_pawns
-    if sp_sq:
-        c = count_bits(sp_sq)
-        mg_t += ew[_EW_THREAT_SAFE_PAWN_MG] * c
-        eg_t += ew[_EW_THREAT_SAFE_PAWN_EG] * c
-
-    # 2. ThreatByMinor
-    enemy_defended = enemy_non_pawns & enemy_strongly_protected
-    minor_thr = (own_kn_att | own_bi_att) & (enemy_defended | enemy_weak)
-    if minor_thr:
-        for pt in range(5):
-            inter = minor_thr & piece_bbs[enemy_offset + pt]
-            if inter:
-                c = count_bits(inter)
-                mg_t += ew[_EW_THREAT_BY_MINOR_BASE + pt * 2] * c
-                eg_t += ew[_EW_THREAT_BY_MINOR_BASE + pt * 2 + 1] * c
-
-    # 3. ThreatByRook
-    rook_thr = own_rk_att & enemy_weak
-    if rook_thr:
-        for pt in range(5):
-            inter = rook_thr & piece_bbs[enemy_offset + pt]
-            if inter:
-                c = count_bits(inter)
-                mg_t += ew[_EW_THREAT_BY_ROOK_BASE + pt * 2] * c
-                eg_t += ew[_EW_THREAT_BY_ROOK_BASE + pt * 2 + 1] * c
-
-    # 4. ThreatByKing
-    if (KING_ATTACKS[own_king_sq] & enemy_weak) != np.uint64(0):
-        mg_t += ew[_EW_THREAT_BY_KING_MG]
-        eg_t += ew[_EW_THREAT_BY_KING_EG]
-
-    # 5. Hanging
-    hanging = enemy_weak & (~enemy_attacks | (enemy_non_pawns & own_attacks2))
-    if hanging:
-        c = count_bits(hanging)
-        mg_t += ew[_EW_THREAT_HANGING_MG] * c
-        eg_t += ew[_EW_THREAT_HANGING_EG] * c
-
-    # 6. Restricted piece threat
-    if restr_mg != 0 or restr_eg != 0:
-        restricted = enemy_attacks & ~enemy_strongly_protected & own_attacks
-        if restricted:
-            c = count_bits(restricted)
-            mg_t += restr_mg * c
-            eg_t += restr_eg * c
-
-    # 7. ThreatByPawnPush
-    if is_white:
-        p1 = (own_pawns << np.uint64(8)) & ~all_occupancy & ~np.uint64(0xFF00000000000000)
-        p2 = ((p1 & np.uint64(0xFF0000)) << np.uint64(8)) & ~all_occupancy
-        land = (p1 | p2) & ~enemy_pawn_attacks & own_safe
-        pa = ((land & NOT_A_FILE) << np.uint64(7)) | ((land & NOT_H_FILE) << np.uint64(9))
-    else:
-        p1 = (own_pawns >> np.uint64(8)) & ~all_occupancy & ~np.uint64(0xFF)
-        p2 = ((p1 & np.uint64(0xFF0000000000)) >> np.uint64(8)) & ~all_occupancy
-        land = (p1 | p2) & ~enemy_pawn_attacks & own_safe
-        pa = ((land & NOT_H_FILE) >> np.uint64(7)) | ((land & NOT_A_FILE) >> np.uint64(9))
-    push_thr = pa & enemy_non_pawns
-    if push_thr:
-        c = count_bits(push_thr)
-        mg_t += ew[_EW_THREAT_PAWN_PUSH_MG] * c
-        eg_t += ew[_EW_THREAT_PAWN_PUSH_EG] * c
-
-    # 8. KnightOnQueen & SliderOnQueen
-    if enemy_q_bb != np.uint64(0) and (enemy_q_bb & (enemy_q_bb - np.uint64(1))) == np.uint64(0):
-        eq_sq = get_lsb_index(enemy_q_bb)
-        safe_q_thr = own_mobility_area & ~enemy_strongly_protected
-
-        koq = own_kn_att & KNIGHT_ATTACKS[eq_sq] & safe_q_thr
-        if koq != np.uint64(0):
-            c = count_bits(koq)
-            mg_t += ew[_EW_THREAT_KOQ_MG] * c
-            eg_t += ew[_EW_THREAT_KOQ_EG] * c
-
-        soq_cand = safe_q_thr & own_attacks2
-        soq = np.uint64(0)
-        if (own_bi_att & BISHOP_RAYS[eq_sq] & soq_cand) != np.uint64(0):
-            soq |= own_bi_att & get_bishop_attacks(eq_sq, all_occupancy) & soq_cand
-        if (own_rk_att & ROOK_RAYS[eq_sq] & soq_cand) != np.uint64(0):
-            soq |= own_rk_att & get_rook_attacks(eq_sq, all_occupancy) & soq_cand
-        if soq != np.uint64(0):
-            c = count_bits(soq)
-            mg_t += ew[_EW_THREAT_SOQ_MG] * c
-            eg_t += ew[_EW_THREAT_SOQ_EG] * c
-
-    return mg_t, eg_t
-
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _evaluate_attacks_mobility_threats_ew(
     piece_bbs, occupancy_bbs, white_king_sq, black_king_sq,
     white_pawn_attacks_span, black_pawn_attacks_span, castling_rights, ew
@@ -858,31 +362,271 @@ def _evaluate_attacks_mobility_threats_ew(
     w_blocked_center = count_bits(wp_bb & all_occ_shr8 & CENTER_FILES) if wb_bb else 0
     b_blocked_center = count_bits(bp_bb & all_occ_shl8 & CENTER_FILES) if bb_bb else 0
 
-    (white_attacks, white_attacks2,
-     white_knight_attacks, white_bishop_attacks, white_rook_attacks, white_queen_attacks,
-     b_cnt_delta, b_attacker_weight, b_king_attacks_count,
-     w_mg_mob, w_eg_mob, w_mg_mob_pure, w_mg_out, w_eg_out) = _eval_side_pieces(
-        True, wn_bb, wb_bb, wr_bb, wq_bb, wp_bb, white_occupancy, all_occupancy,
-        bishop_xray_occ, white_rook_xray_occ, all_pawns, all_pawns,
-        white_king_sq, black_king_zone, black_king_adjacent,
-        pinned_white, white_mobility_area, white_outposts,
-        white_attacks_init, white_attacks2_init,
-        br_bb, bb_bb, q_all_bb, w_blocked_center, np.uint8(3), castling_rights,
-        has_king_protector, kaw_n, kaw_b, kaw_r, kaw_q,
-    )
+    CENTER_SQUARES = np.uint64(0x0000001818000000)
+    LONG_DIAGONALS_NON_CENTER = np.uint64(0x8142240000244281)
 
-    (black_attacks, black_attacks2,
-     black_knight_attacks, black_bishop_attacks, black_rook_attacks, black_queen_attacks,
-     w_cnt_delta, w_attacker_weight, w_king_attacks_count,
-     b_mg_mob, b_eg_mob, b_mg_mob_pure, b_mg_out, b_eg_out) = _eval_side_pieces(
-        False, bn_bb, bb_bb, br_bb, bq_bb, bp_bb, black_occupancy, all_occupancy,
-        bishop_xray_occ, black_rook_xray_occ, all_pawns, all_pawns,
-        black_king_sq, white_king_zone, white_king_adjacent,
-        pinned_black, black_mobility_area, black_outposts,
-        black_attacks_init, black_attacks2_init,
-        wr_bb, wb_bb, q_all_bb, b_blocked_center, np.uint8(12), castling_rights,
-        has_king_protector, kaw_n, kaw_b, kaw_r, kaw_q,
-    )
+    white_attacks = np.uint64(0)
+    white_attacks2 = np.uint64(0)
+    white_knight_attacks = np.uint64(0)
+    white_bishop_attacks = np.uint64(0)
+    white_rook_attacks = np.uint64(0)
+    white_queen_attacks = np.uint64(0)
+    black_attacks = np.uint64(0)
+    black_attacks2 = np.uint64(0)
+    black_knight_attacks = np.uint64(0)
+    black_bishop_attacks = np.uint64(0)
+    black_rook_attacks = np.uint64(0)
+    black_queen_attacks = np.uint64(0)
+    b_cnt_delta = np.int32(0)
+    b_attacker_weight = np.int32(0)
+    b_king_attacks_count = np.int32(0)
+    w_cnt_delta = np.int32(0)
+    w_attacker_weight = np.int32(0)
+    w_king_attacks_count = np.int32(0)
+    w_mg_mob = np.int32(0)
+    w_eg_mob = np.int32(0)
+    w_mg_mob_pure = np.int32(0)
+    w_mg_out = np.int32(0)
+    w_eg_out = np.int32(0)
+    b_mg_mob = np.int32(0)
+    b_eg_mob = np.int32(0)
+    b_mg_mob_pure = np.int32(0)
+    b_mg_out = np.int32(0)
+    b_eg_out = np.int32(0)
+
+    for side in range(2):
+        is_white = side == 0
+        kn_bb = wn_bb if is_white else bn_bb
+        bi_bb = wb_bb if is_white else bb_bb
+        rk_bb = wr_bb if is_white else br_bb
+        qn_bb = wq_bb if is_white else bq_bb
+        own_pawns = wp_bb if is_white else bp_bb
+        own_occ = white_occupancy if is_white else black_occupancy
+        rook_xray_occ = white_rook_xray_occ if is_white else black_rook_xray_occ
+        own_king_sq = white_king_sq if is_white else black_king_sq
+        enemy_king_zone = black_king_zone if is_white else white_king_zone
+        enemy_king_adjacent = black_king_adjacent if is_white else white_king_adjacent
+        own_pinned = pinned_white if is_white else pinned_black
+        own_mobility_area = white_mobility_area if is_white else black_mobility_area
+        own_outposts = white_outposts if is_white else black_outposts
+        own_attacks = white_attacks_init if is_white else black_attacks_init
+        own_attacks2 = white_attacks2_init if is_white else black_attacks2_init
+        enemy_r_bb = br_bb if is_white else wr_bb
+        enemy_b_bb = bb_bb if is_white else wb_bb
+        blocked_center_count = w_blocked_center if is_white else b_blocked_center
+        cr_side_mask = np.uint8(3) if is_white else np.uint8(12)
+
+        kn_att = np.uint64(0)
+        bi_att = np.uint64(0)
+        rk_att = np.uint64(0)
+        qn_att = np.uint64(0)
+
+        mg_mob = np.int32(0)
+        eg_mob = np.int32(0)
+        mg_mob_pure = np.int32(0)
+        mg_out = np.int32(0)
+        eg_out = np.int32(0)
+        en_att_cnt = np.int32(0)
+        en_att_wt = np.int32(0)
+        en_king_att_cnt = np.int32(0)
+
+        # Knights
+        temp_bb = kn_bb
+        while temp_bb:
+            sq = get_lsb_index(temp_bb)
+            att = KNIGHT_ATTACKS[sq]
+            if own_pinned & BB_SQUARES[sq]:
+                att = np.uint64(0)
+            own_attacks2 |= (own_attacks & att)
+            own_attacks |= att
+            kn_att |= att
+            clamped = min(count_bits(att & own_mobility_area), 8)
+            mg_mob += KNIGHT_MOBILITY_BONUS[clamped, 0]
+            eg_mob += KNIGHT_MOBILITY_BONUS[clamped, 1]
+            mg_mob_pure += KNIGHT_MOBILITY_BONUS[clamped, 0]
+
+            if has_king_protector:
+                kp_dist = CHEBYSHEV_DISTANCE[sq, own_king_sq]
+                mg_mob -= KING_PROTECTOR[0] * kp_dist
+                eg_mob -= KING_PROTECTOR[1] * kp_dist
+
+            if (sq < 56) if is_white else (sq >= 8):
+                ahead_sq = (sq + 8) if is_white else (sq - 8)
+                if (all_pawns & BB_SQUARES[ahead_sq]) != np.uint64(0):
+                    mg_mob += MINOR_BEHIND_PAWN[0]
+                    eg_mob += MINOR_BEHIND_PAWN[1]
+
+            if att & enemy_king_zone:
+                en_att_cnt += 1
+                en_att_wt += kaw_n
+                en_king_att_cnt += count_bits(att & enemy_king_adjacent)
+
+            if (BB_SQUARES[sq] & own_outposts) != np.uint64(0):
+                rel_rank = (sq // 8) if is_white else (7 - (sq // 8))
+                mg_out += OUTPOST_BONUS_KNIGHT[rel_rank, 0]
+                eg_out += OUTPOST_BONUS_KNIGHT[rel_rank, 1]
+            elif (att & own_outposts & ~own_occ) != np.uint64(0):
+                mg_out += REACHABLE_OUTPOST_BONUS[0]
+                eg_out += REACHABLE_OUTPOST_BONUS[1]
+
+            temp_bb &= temp_bb - np.uint64(1)
+
+        # Bishops
+        if bi_bb:
+            bp_mult = np.int32(1) + BISHOP_PAWNS_CENTER_BLOCKED_FACTOR * blocked_center_count
+            temp_bb = bi_bb
+            while temp_bb:
+                sq = get_lsb_index(temp_bb)
+                att = get_bishop_attacks(sq, bishop_xray_occ)
+                sq_bb = BB_SQUARES[sq]
+                if own_pinned & sq_bb:
+                    att &= LINE_BB[own_king_sq, sq]
+                own_attacks2 |= (own_attacks & att)
+                own_attacks |= att
+                bi_att |= att
+                clamped = min(count_bits(att & own_mobility_area), 13)
+                mg_mob += BISHOP_MOBILITY_BONUS[clamped, 0]
+                eg_mob += BISHOP_MOBILITY_BONUS[clamped, 1]
+                mg_mob_pure += BISHOP_MOBILITY_BONUS[clamped, 0]
+
+                if has_king_protector:
+                    kp_dist = CHEBYSHEV_DISTANCE[sq, own_king_sq]
+                    mg_mob -= KING_PROTECTOR[0] * kp_dist
+                    eg_mob -= KING_PROTECTOR[1] * kp_dist
+
+                if (sq < 56) if is_white else (sq >= 8):
+                    ahead_sq = (sq + 8) if is_white else (sq - 8)
+                    if (all_pawns & BB_SQUARES[ahead_sq]) != np.uint64(0):
+                        mg_mob += MINOR_BEHIND_PAWN[0]
+                        eg_mob += MINOR_BEHIND_PAWN[1]
+
+                bishop_color_mask = DARK_SQUARES if (sq_bb & DARK_SQUARES) != np.uint64(0) else LIGHT_SQUARES
+                same_color_pawns = count_bits(own_pawns & bishop_color_mask)
+                mg_mob -= BISHOP_PAWNS_PENALTY[0] * same_color_pawns * bp_mult
+                eg_mob -= BISHOP_PAWNS_PENALTY[1] * same_color_pawns * bp_mult
+
+                if att & enemy_king_zone:
+                    en_att_cnt += 1
+                    en_att_wt += kaw_b
+                    en_king_att_cnt += count_bits(att & enemy_king_adjacent)
+
+                if (sq_bb & own_outposts) != np.uint64(0):
+                    rel_rank = (sq >> 3) if is_white else (7 - (sq >> 3))
+                    mg_out += OUTPOST_BONUS_BISHOP[rel_rank, 0]
+                    eg_out += OUTPOST_BONUS_BISHOP[rel_rank, 1]
+
+                if (sq_bb & LONG_DIAGONALS_NON_CENTER) != np.uint64(0):
+                    bishop_center_attacks = get_bishop_attacks(sq, all_pawns) & CENTER_SQUARES
+                    if (bishop_center_attacks & (bishop_center_attacks - np.uint64(1))) != np.uint64(0):
+                        mg_mob += LONG_DIAGONAL_BISHOP[0]
+                        eg_mob += LONG_DIAGONAL_BISHOP[1]
+
+                temp_bb &= temp_bb - np.uint64(1)
+
+        # Rooks
+        temp_bb = rk_bb
+        while temp_bb:
+            sq = get_lsb_index(temp_bb)
+            att = get_rook_attacks(sq, rook_xray_occ)
+            sq_bb = BB_SQUARES[sq]
+            if own_pinned & sq_bb:
+                att &= LINE_BB[own_king_sq, sq]
+            own_attacks2 |= (own_attacks & att)
+            own_attacks |= att
+            rk_att |= att
+            moves = count_bits(att & own_mobility_area)
+            clamped = min(moves, 14)
+            mg_mob += ROOK_MOBILITY_BONUS[clamped, 0]
+            eg_mob += ROOK_MOBILITY_BONUS[clamped, 1]
+            mg_mob_pure += ROOK_MOBILITY_BONUS[clamped, 0]
+
+            rook_file = sq % 8
+            if moves <= 3 and (own_pawns & FILE_MASKS[rook_file]) != np.uint64(0):
+                king_file = own_king_sq % 8
+                if (king_file < 4) == (rook_file < king_file):
+                    trap_factor = np.int32(1) if (castling_rights & cr_side_mask) != np.uint8(0) else np.int32(2)
+                    mg_mob -= TRAPPED_ROOK[0] * trap_factor
+                    eg_mob -= TRAPPED_ROOK[1] * trap_factor
+
+            if q_all_bb & FILE_MASKS[rook_file]:
+                mg_mob += ROOK_ON_QUEEN_FILE[0]
+                eg_mob += ROOK_ON_QUEEN_FILE[1]
+
+            if att & enemy_king_zone:
+                en_att_cnt += 1
+                en_att_wt += kaw_r
+                en_king_att_cnt += count_bits(att & enemy_king_adjacent)
+
+            temp_bb &= temp_bb - np.uint64(1)
+
+        # Queens
+        temp_bb = qn_bb
+        while temp_bb:
+            sq = get_lsb_index(temp_bb)
+            att = get_queen_attacks(sq, all_occupancy)
+            sq_bb = BB_SQUARES[sq]
+            if own_pinned & sq_bb:
+                att &= LINE_BB[own_king_sq, sq]
+            own_attacks2 |= (own_attacks & att)
+            own_attacks |= att
+            qn_att |= att
+            clamped = min(count_bits(att & own_mobility_area), 27)
+            mg_mob += QUEEN_MOBILITY_BONUS[clamped, 0]
+            eg_mob += QUEEN_MOBILITY_BONUS[clamped, 1]
+            mg_mob_pure += QUEEN_MOBILITY_BONUS[clamped, 0]
+
+            if att & enemy_king_zone:
+                en_att_cnt += 1
+                en_att_wt += kaw_q
+                en_king_att_cnt += count_bits(att & enemy_king_adjacent)
+
+            snipers = (ROOK_RAYS[sq] & enemy_r_bb) | (BISHOP_RAYS[sq] & enemy_b_bb)
+            if snipers:
+                occ_snipers = all_occupancy ^ snipers
+                temp_snipers = snipers
+                is_weak = False
+                while temp_snipers and not is_weak:
+                    sniper_sq = get_lsb_index(temp_snipers)
+                    blockers_between = SQUARES_BETWEEN[sq, sniper_sq] & occ_snipers
+                    if blockers_between != np.uint64(0) and (blockers_between & (blockers_between - np.uint64(1))) == np.uint64(0):
+                        is_weak = True
+                    temp_snipers &= temp_snipers - np.uint64(1)
+                if is_weak:
+                    mg_mob -= WEAK_QUEEN[0]
+                    eg_mob -= WEAK_QUEEN[1]
+
+            temp_bb &= temp_bb - np.uint64(1)
+
+        if is_white:
+            white_attacks = own_attacks
+            white_attacks2 = own_attacks2
+            white_knight_attacks = kn_att
+            white_bishop_attacks = bi_att
+            white_rook_attacks = rk_att
+            white_queen_attacks = qn_att
+            b_cnt_delta = en_att_cnt
+            b_attacker_weight = en_att_wt
+            b_king_attacks_count = en_king_att_cnt
+            w_mg_mob = mg_mob
+            w_eg_mob = eg_mob
+            w_mg_mob_pure = mg_mob_pure
+            w_mg_out = mg_out
+            w_eg_out = eg_out
+        else:
+            black_attacks = own_attacks
+            black_attacks2 = own_attacks2
+            black_knight_attacks = kn_att
+            black_bishop_attacks = bi_att
+            black_rook_attacks = rk_att
+            black_queen_attacks = qn_att
+            w_cnt_delta = en_att_cnt
+            w_attacker_weight = en_att_wt
+            w_king_attacks_count = en_king_att_cnt
+            b_mg_mob = mg_mob
+            b_eg_mob = eg_mob
+            b_mg_mob_pure = mg_mob_pure
+            b_mg_out = mg_out
+            b_eg_out = eg_out
 
     w_attacker_count = np.int32(count_bits(white_king_zone & black_pawn_attacks)) + w_cnt_delta
     b_attacker_count = np.int32(count_bits(black_king_zone & white_pawn_attacks)) + b_cnt_delta
@@ -909,22 +653,131 @@ def _evaluate_attacks_mobility_threats_ew(
     restr_mg = ew[_EW_THREAT_RESTRICTED_MG]
     restr_eg = ew[_EW_THREAT_RESTRICTED_EG]
 
-    w_mg_t, w_eg_t = _eval_side_threats(
-        True, piece_bbs, 6, wp_bb, white_king_sq,
-        white_attacks, white_attacks2, white_knight_attacks, white_bishop_attacks, white_rook_attacks,
-        white_mobility_area, white_safe,
-        black_attacks, black_pawn_attacks, black_non_pawns,
-        black_strongly_protected, black_weak, bq_bb,
-        all_occupancy, restr_mg, restr_eg, ew,
-    )
-    b_mg_t, b_eg_t = _eval_side_threats(
-        False, piece_bbs, 0, bp_bb, black_king_sq,
-        black_attacks, black_attacks2, black_knight_attacks, black_bishop_attacks, black_rook_attacks,
-        black_mobility_area, black_safe,
-        white_attacks, white_pawn_attacks, white_non_pawns,
-        white_strongly_protected, white_weak, wq_bb,
-        all_occupancy, restr_mg, restr_eg, ew,
-    )
+    w_mg_t = np.int32(0)
+    w_eg_t = np.int32(0)
+    b_mg_t = np.int32(0)
+    b_eg_t = np.int32(0)
+
+    for side in range(2):
+        is_white = side == 0
+        enemy_offset = 6 if is_white else 0
+        own_pawns = wp_bb if is_white else bp_bb
+        own_king_sq = white_king_sq if is_white else black_king_sq
+        own_attacks = white_attacks if is_white else black_attacks
+        own_attacks2 = white_attacks2 if is_white else black_attacks2
+        own_kn_att = white_knight_attacks if is_white else black_knight_attacks
+        own_bi_att = white_bishop_attacks if is_white else black_bishop_attacks
+        own_rk_att = white_rook_attacks if is_white else black_rook_attacks
+        own_mobility_area = white_mobility_area if is_white else black_mobility_area
+        own_safe = white_safe if is_white else black_safe
+        enemy_attacks = black_attacks if is_white else white_attacks
+        enemy_pawn_attacks = black_pawn_attacks if is_white else white_pawn_attacks
+        enemy_non_pawns = black_non_pawns if is_white else white_non_pawns
+        enemy_strongly_protected = black_strongly_protected if is_white else white_strongly_protected
+        enemy_weak = black_weak if is_white else white_weak
+        enemy_q_bb = bq_bb if is_white else wq_bb
+
+        mg_t = np.int32(0)
+        eg_t = np.int32(0)
+
+        # 1. ThreatBySafePawn
+        safe_pawns = own_pawns & own_safe
+        if is_white:
+            safe_pa = ((safe_pawns & NOT_A_FILE) << np.uint64(7)) | ((safe_pawns & NOT_H_FILE) << np.uint64(9))
+        else:
+            safe_pa = ((safe_pawns & NOT_H_FILE) >> np.uint64(7)) | ((safe_pawns & NOT_A_FILE) >> np.uint64(9))
+        sp_sq = safe_pa & enemy_non_pawns
+        if sp_sq:
+            c = count_bits(sp_sq)
+            mg_t += ew[_EW_THREAT_SAFE_PAWN_MG] * c
+            eg_t += ew[_EW_THREAT_SAFE_PAWN_EG] * c
+
+        # 2. ThreatByMinor
+        enemy_defended = enemy_non_pawns & enemy_strongly_protected
+        minor_thr = (own_kn_att | own_bi_att) & (enemy_defended | enemy_weak)
+        if minor_thr:
+            for pt in range(5):
+                inter = minor_thr & piece_bbs[enemy_offset + pt]
+                if inter:
+                    c = count_bits(inter)
+                    mg_t += ew[_EW_THREAT_BY_MINOR_BASE + pt * 2] * c
+                    eg_t += ew[_EW_THREAT_BY_MINOR_BASE + pt * 2 + 1] * c
+
+        # 3. ThreatByRook
+        rook_thr = own_rk_att & enemy_weak
+        if rook_thr:
+            for pt in range(5):
+                inter = rook_thr & piece_bbs[enemy_offset + pt]
+                if inter:
+                    c = count_bits(inter)
+                    mg_t += ew[_EW_THREAT_BY_ROOK_BASE + pt * 2] * c
+                    eg_t += ew[_EW_THREAT_BY_ROOK_BASE + pt * 2 + 1] * c
+
+        # 4. ThreatByKing
+        if (KING_ATTACKS[own_king_sq] & enemy_weak) != np.uint64(0):
+            mg_t += ew[_EW_THREAT_BY_KING_MG]
+            eg_t += ew[_EW_THREAT_BY_KING_EG]
+
+        # 5. Hanging
+        hanging = enemy_weak & (~enemy_attacks | (enemy_non_pawns & own_attacks2))
+        if hanging:
+            c = count_bits(hanging)
+            mg_t += ew[_EW_THREAT_HANGING_MG] * c
+            eg_t += ew[_EW_THREAT_HANGING_EG] * c
+
+        # 6. Restricted piece threat
+        if restr_mg != 0 or restr_eg != 0:
+            restricted = enemy_attacks & ~enemy_strongly_protected & own_attacks
+            if restricted:
+                c = count_bits(restricted)
+                mg_t += restr_mg * c
+                eg_t += restr_eg * c
+
+        # 7. ThreatByPawnPush
+        if is_white:
+            p1 = (own_pawns << np.uint64(8)) & ~all_occupancy & ~np.uint64(0xFF00000000000000)
+            p2 = ((p1 & np.uint64(0xFF0000)) << np.uint64(8)) & ~all_occupancy
+            land = (p1 | p2) & ~enemy_pawn_attacks & own_safe
+            pa = ((land & NOT_A_FILE) << np.uint64(7)) | ((land & NOT_H_FILE) << np.uint64(9))
+        else:
+            p1 = (own_pawns >> np.uint64(8)) & ~all_occupancy & ~np.uint64(0xFF)
+            p2 = ((p1 & np.uint64(0xFF0000000000)) >> np.uint64(8)) & ~all_occupancy
+            land = (p1 | p2) & ~enemy_pawn_attacks & own_safe
+            pa = ((land & NOT_H_FILE) >> np.uint64(7)) | ((land & NOT_A_FILE) >> np.uint64(9))
+        push_thr = pa & enemy_non_pawns
+        if push_thr:
+            c = count_bits(push_thr)
+            mg_t += ew[_EW_THREAT_PAWN_PUSH_MG] * c
+            eg_t += ew[_EW_THREAT_PAWN_PUSH_EG] * c
+
+        # 8. KnightOnQueen & SliderOnQueen
+        if enemy_q_bb != np.uint64(0) and (enemy_q_bb & (enemy_q_bb - np.uint64(1))) == np.uint64(0):
+            eq_sq = get_lsb_index(enemy_q_bb)
+            safe_q_thr = own_mobility_area & ~enemy_strongly_protected
+
+            koq = own_kn_att & KNIGHT_ATTACKS[eq_sq] & safe_q_thr
+            if koq != np.uint64(0):
+                c = count_bits(koq)
+                mg_t += ew[_EW_THREAT_KOQ_MG] * c
+                eg_t += ew[_EW_THREAT_KOQ_EG] * c
+
+            soq_cand = safe_q_thr & own_attacks2
+            soq = np.uint64(0)
+            if (own_bi_att & BISHOP_RAYS[eq_sq] & soq_cand) != np.uint64(0):
+                soq |= own_bi_att & get_bishop_attacks(eq_sq, all_occupancy) & soq_cand
+            if (own_rk_att & ROOK_RAYS[eq_sq] & soq_cand) != np.uint64(0):
+                soq |= own_rk_att & get_rook_attacks(eq_sq, all_occupancy) & soq_cand
+            if soq != np.uint64(0):
+                c = count_bits(soq)
+                mg_t += ew[_EW_THREAT_SOQ_MG] * c
+                eg_t += ew[_EW_THREAT_SOQ_EG] * c
+
+        if is_white:
+            w_mg_t = mg_t
+            w_eg_t = eg_t
+        else:
+            b_mg_t = mg_t
+            b_eg_t = eg_t
 
     mg_threats = np.int32(w_mg_t - b_mg_t)
     eg_threats = np.int32(w_eg_t - b_eg_t)
@@ -1043,7 +896,7 @@ def _material_mg_eg(piece_type, ew):
     return MG_MATERIAL_VALUES[piece_type], EG_MATERIAL_VALUES[piece_type]
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _evaluate_space_ew(
     piece_bbs, white_attacks, black_attacks,
     white_pawn_attacks, black_pawn_attacks, piece_counts, npm, ew
@@ -1320,20 +1173,179 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy, search_co
     mg_score += mg_passed
     eg_score += eg_passed
 
-    # --- 3. King Safety ---
-    mg_king_safety, eg_king_safety = evaluate_king_safety(
-        piece_bbs, occupancy_bbs, white_attacks, black_attacks,
-        white_attacks2, black_attacks2, pinned_white, pinned_black,
-        white_mg_shield, white_eg_shield, black_mg_shield, black_eg_shield,
-        white_king_sq, black_king_sq,
-        w_attacker_weight, w_attacker_count, w_king_attacks_count,
-        b_attacker_weight, b_attacker_count, b_king_attacks_count,
-        white_knight_attacks, white_bishop_attacks, white_rook_attacks, white_queen_attacks,
-        black_knight_attacks, black_bishop_attacks, black_rook_attacks, black_queen_attacks,
-        mg_mobility_pure,
-        white_king_zone, black_king_zone,
-        ew,
-    )
+    # --- 3. King Safety (fused zero-NRT path) ---
+    wp_bb = piece_bbs[0]
+    bp_bb = piece_bbs[6]
+    all_pawns = wp_bb | bp_bb
+    all_pieces_occupancy = occupancy_bbs[2]
+
+    CAMP_WHITE = np.uint64(0x000000FFFFFFFFFF)
+    CAMP_BLACK = np.uint64(0xFFFFFFFFFF000000)
+
+    white_flank_bb = KING_FLANKS[white_king_sq % 8]
+    w_b1 = black_attacks & white_flank_bb & CAMP_WHITE
+    w_flank_attack = count_bits(w_b1) + count_bits(w_b1 & black_attacks2)
+    w_flank_defense = count_bits(white_attacks & white_flank_bb & CAMP_WHITE)
+
+    black_flank_bb = KING_FLANKS[black_king_sq % 8]
+    b_b1 = white_attacks & black_flank_bb & CAMP_BLACK
+    b_flank_attack = count_bits(b_b1) + count_bits(b_b1 & white_attacks2)
+    b_flank_defense = count_bits(black_attacks & black_flank_bb & CAMP_BLACK)
+
+    w_knight_def = (white_knight_attacks & KING_ATTACKS[white_king_sq]) != np.uint64(0)
+    b_knight_def = (black_knight_attacks & KING_ATTACKS[black_king_sq]) != np.uint64(0)
+
+    sc_r = ew[_EW_SC_R]
+    sc_q = ew[_EW_SC_Q]
+    sc_b = ew[_EW_SC_B]
+    sc_n = ew[_EW_SC_N]
+    kd_weak = ew[_EW_KD_WEAK]
+    kd_unsafe = ew[_EW_KD_UNSAFE]
+    kd_att = ew[_EW_KD_ATT]
+    kd_block = ew[_EW_KD_BLOCK]
+    kd_off = ew[_EW_KD_OFF]
+    kd_ndef = ew[_EW_KD_NDEF]
+    kd_noq = ew[_EW_KD_NOQ]
+    kd_noq_rookless = ew[_EW_KD_NOQ_ROOKLESS]
+    flank_att_num = ew[_EW_FLANK_ATT_NUM]
+    flank_def_mult = ew[_EW_FLANK_DEF_MULT]
+    shelter_fb_num = ew[_EW_SHELTER_FB_NUM]
+
+    kd_thr = ew[_EW_KD_THR]
+    out_mg_num = ew[_EW_OUT_MG_NUM]
+    out_eg_num = ew[_EW_OUT_EG_NUM]
+    pawnless_mg = ew[_EW_PAWNLESS_MG]
+    pawnless_eg = ew[_EW_PAWNLESS_EG]
+    flank_att_mg = ew[_EW_FLANK_ATT_MG]
+    flank_att_eg = ew[_EW_FLANK_ATT_EG]
+    eg_safe_scale = ew[_EW_EG_SAFE_SCALE]
+
+    w_pinned_cnt = np.int32(count_bits(pinned_white))
+    b_pinned_cnt = np.int32(count_bits(pinned_black))
+    w_danger = np.int32(0)
+    b_danger = np.int32(0)
+
+    for color in range(2):
+        is_white = color == 0
+        king_sq = white_king_sq if is_white else black_king_sq
+        enemy_attacks_bb = black_attacks if is_white else white_attacks
+        friendly_attacks_bb = white_attacks if is_white else black_attacks
+        king_zone = white_king_zone if is_white else black_king_zone
+        attacker_weight = w_attacker_weight if is_white else b_attacker_weight
+        attacker_count = w_attacker_count if is_white else b_attacker_count
+        king_attacks_count = w_king_attacks_count if is_white else b_king_attacks_count
+        en_n_attacks_all = black_knight_attacks if is_white else white_knight_attacks
+        en_b_attacks_all = black_bishop_attacks if is_white else white_bishop_attacks
+        en_r_attacks_all = black_rook_attacks if is_white else white_rook_attacks
+        en_q_attacks_all = black_queen_attacks if is_white else white_queen_attacks
+        friendly_attacks2 = white_attacks2 if is_white else black_attacks2
+        enemy_attacks2 = black_attacks2 if is_white else white_attacks2
+        friendly_queen_attacks = white_queen_attacks if is_white else black_queen_attacks
+        pinned_count = w_pinned_cnt if is_white else b_pinned_cnt
+        flank_attack = np.int32(w_flank_attack) if is_white else np.int32(b_flank_attack)
+        flank_defense = np.int32(w_flank_defense) if is_white else np.int32(b_flank_defense)
+        mg_mobility_diff = np.int32(-mg_mobility_pure) if is_white else np.int32(mg_mobility_pure)
+        mg_shield = np.int32(white_mg_shield) if is_white else np.int32(black_mg_shield)
+        knight_defends = w_knight_def if is_white else b_knight_def
+
+        friendly_start_idx = 0 if is_white else 6
+        friendly_queen = piece_bbs[friendly_start_idx + 4]
+        occ_xray = all_pieces_occupancy ^ friendly_queen
+
+        rook_check_rays = (
+            get_rook_attacks(king_sq, occ_xray)
+            if ((ROOK_RAYS[king_sq] & (en_r_attacks_all | en_q_attacks_all)) != np.uint64(0))
+            else np.uint64(0)
+        )
+        bishop_check_rays = (
+            get_bishop_attacks(king_sq, occ_xray)
+            if ((BISHOP_RAYS[king_sq] & (en_b_attacks_all | en_q_attacks_all)) != np.uint64(0))
+            else np.uint64(0)
+        )
+
+        weak = enemy_attacks_bb & ~friendly_attacks2 & (~friendly_attacks_bb | KING_ATTACKS[king_sq] | friendly_queen_attacks)
+        enemy_occupancy = occupancy_bbs[1] if is_white else occupancy_bbs[0]
+        safe = ~enemy_occupancy & (~friendly_attacks_bb | (weak & enemy_attacks2))
+
+        safe_check_units = np.int32(0)
+        unsafe_checks = np.uint64(0)
+
+        rook_safe_checks = rook_check_rays & safe & en_r_attacks_all
+        if rook_safe_checks != np.uint64(0):
+            safe_check_units += sc_r
+        else:
+            unsafe_checks |= rook_check_rays & en_r_attacks_all
+
+        queen_safe_checks = (rook_check_rays | bishop_check_rays) & safe & en_q_attacks_all & ~friendly_queen_attacks & ~rook_safe_checks
+        if queen_safe_checks != np.uint64(0):
+            safe_check_units += sc_q
+
+        bishop_safe_checks = bishop_check_rays & safe & en_b_attacks_all & ~queen_safe_checks
+        if bishop_safe_checks != np.uint64(0):
+            safe_check_units += sc_b
+        else:
+            unsafe_checks |= bishop_check_rays & en_b_attacks_all
+
+        knight_check_squares = KNIGHT_ATTACKS[king_sq] & en_n_attacks_all
+        if (knight_check_squares & safe) != np.uint64(0):
+            safe_check_units += sc_n
+        else:
+            unsafe_checks |= knight_check_squares
+
+        weak_sq_count = count_bits(king_zone & weak)
+        unsafe_check_count = count_bits(unsafe_checks)
+
+        flank_term = (flank_att_num * flank_attack * flank_attack) // KING_FLANK_ATTACK_DEN
+        flank_term = (flank_term * np.int32(100)) // np.int32(128)
+        flank_def_term = (flank_def_mult * flank_defense * np.int32(100)) // np.int32(128)
+
+        kingDanger = (
+              attacker_count * attacker_weight
+            + safe_check_units
+            + kd_weak * weak_sq_count
+            + kd_unsafe * unsafe_check_count
+            + kd_att * king_attacks_count
+            + kd_block * pinned_count
+            + flank_term
+            + mg_mobility_diff
+            - _trunc_div(shelter_fb_num * mg_shield, KING_SHELTER_FEEDBACK_DEN)
+            - flank_def_term
+            + kd_off
+        )
+
+        if knight_defends:
+            kingDanger -= kd_ndef
+
+        enemy_start_idx = 6 if is_white else 0
+        if not piece_bbs[enemy_start_idx + 4]:
+            if piece_bbs[enemy_start_idx + 3]:
+                kingDanger -= kd_noq
+            else:
+                kingDanger -= kd_noq_rookless
+
+        if is_white:
+            w_danger = kingDanger
+        else:
+            b_danger = kingDanger
+
+    w_penalty_mg = (w_danger * w_danger * out_mg_num) // KING_DANGER_OUT_MG_DEN if w_danger > kd_thr else np.int32(0)
+    w_penalty_eg = (w_danger * out_eg_num) // KING_DANGER_OUT_EG_DEN if w_danger > kd_thr else np.int32(0)
+    b_penalty_mg = (b_danger * b_danger * out_mg_num) // KING_DANGER_OUT_MG_DEN if b_danger > kd_thr else np.int32(0)
+    b_penalty_eg = (b_danger * out_eg_num) // KING_DANGER_OUT_EG_DEN if b_danger > kd_thr else np.int32(0)
+
+    w_extra_mg = flank_att_mg * w_flank_attack + (pawnless_mg if (all_pawns & white_flank_bb) == np.uint64(0) else np.int32(0))
+    w_extra_eg = flank_att_eg * w_flank_attack + (pawnless_eg if (all_pawns & white_flank_bb) == np.uint64(0) else np.int32(0))
+    b_extra_mg = flank_att_mg * b_flank_attack + (pawnless_mg if (all_pawns & black_flank_bb) == np.uint64(0) else np.int32(0))
+    b_extra_eg = flank_att_eg * b_flank_attack + (pawnless_eg if (all_pawns & black_flank_bb) == np.uint64(0) else np.int32(0))
+
+    white_mg_score = white_mg_shield + w_extra_mg - w_penalty_mg
+    white_eg_score = white_eg_shield + w_extra_eg - w_penalty_eg
+    black_mg_score = black_mg_shield + b_extra_mg - b_penalty_mg
+    black_eg_score = black_eg_shield + b_extra_eg - b_penalty_eg
+
+    mg_king_safety = white_mg_score - black_mg_score
+    eg_king_safety = _trunc_div((white_eg_score - black_eg_score) * eg_safe_scale, np.int32(100))
+    eg_king_safety += _side_king_pawn_prox(wp_bb, white_king_sq) - _side_king_pawn_prox(bp_bb, black_king_sq)
     mg_score += mg_king_safety
     eg_score += eg_king_safety
 

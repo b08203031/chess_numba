@@ -75,9 +75,12 @@ class TestSearchCoreContracts(unittest.TestCase):
         double_check = search.index('qs_checker_count > 1', selection)
         make_move = search.index('make_move_undo(', double_check)
 
+        evasion_helper_start = search.index('def _compute_in_check_evasion_info(')
+        evasion_helper_end = search.index('def quiescence_search(', evasion_helper_start)
         self.assertLess(scorer, geometry)
         self.assertLess(geometry, selection)
-        self.assertIn('SQUARES_BETWEEN[our_king_sq_qs, qs_checker_sq]', search[geometry:selection])
+        self.assertIn('_compute_in_check_evasion_info(', search[geometry:selection])
+        self.assertIn('SQUARES_BETWEEN[our_king_sq_s, main_checker_sq_s]', search[evasion_helper_start:evasion_helper_end])
         self.assertLess(double_check, make_move)
 
     def test_qsearch_evasion_no_compaction(self):
@@ -97,7 +100,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
         heuristics = (ROOT / 'chess_engine/classical/search_heuristics.py').read_text(encoding='utf-8')
         call = search[search.index('score_quiets('):search.index('search_return_type =', search.index('score_quiets('))]
-        scorer_start = heuristics.index('def score_quiets(')
+        scorer_start = heuristics.index('def _score_quiets_core(')
         scorer_end = heuristics.index('def compute_lmr_reduction_1024(', scorer_start)
         scorer = heuristics[scorer_start:scorer_end]
 
@@ -181,7 +184,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         # 3. _see_ge_jit supports victim_type == -2 sentinel for known-empty target squares
         self.assertIn('elif victim_type == -2:', see)
         quiet_see_start = search.index('# --- Step 14d: Quiet SEE Pruning ---')
-        quiet_see_end = search.index('# --- Pre-make Legality Fast Path', quiet_see_start)
+        quiet_see_end = search.index('Capture LMR consumes SEE(0)', quiet_see_start)
         quiet_see_body = search[quiet_see_start:quiet_see_end]
         self.assertTrue(
             'see_piece, -2)' in quiet_see_body
@@ -279,7 +282,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         self.assertNotIn('for j in range(current_idx + 1, quiets_end):', search[bad_quiets:bad_quiets_end])
 
         # Step 2: write-path trunc_div only; score_quiets hot path untouched
-        score_quiets_idx = heuristics.index('def score_quiets(')
+        score_quiets_idx = heuristics.index('def _score_quiets_core(')
         self.assertIn('score += LPH_ORDER_SCALE * lph_score // (1 + ply)', heuristics[score_quiets_idx:])
         self.assertNotIn('trunc_div(', heuristics[score_quiets_idx:])
 

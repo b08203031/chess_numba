@@ -310,6 +310,7 @@ def score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, sta
     side_to_move = game_state[0]
     opp_side = 1 - side_to_move
     opp_occ = occupancy_bbs[opp_side]
+    cap_hist = search_context.capture_history
 
     for i in range(start_idx, end_idx):
         move = moves[i]
@@ -336,7 +337,7 @@ def score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, sta
         # Base score formula: K * victim_value + capture_history_bonus
         base_score = mvv_lva
         if victim_rel != -1:
-            base_score += search_context.capture_history[aggressor_type, to_square, victim_rel]
+            base_score += cap_hist[aggressor_type, to_square, victim_rel]
             
         scores[i] = base_score
 
@@ -346,6 +347,7 @@ def score_captures_with_tt_lazy(piece_bbs, occupancy_bbs, game_state, moves, sco
     opp_side = 1 - side_to_move
     opp_occ = occupancy_bbs[opp_side]
     pawn_key_idx = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
+    cap_hist = search_context.capture_history
 
     for i in range(move_count):
         move = moves[i]
@@ -379,7 +381,7 @@ def score_captures_with_tt_lazy(piece_bbs, occupancy_bbs, game_state, moves, sco
             if victim_rel != -1:
                 base_score += (
                     QS_EVASION_CAPTURE_BUCKET
-                    + search_context.capture_history[aggressor_type, to_square, victim_rel]
+                    + cap_hist[aggressor_type, to_square, victim_rel]
                 )
             elif is_promotion:
                 base_score += QS_EVASION_CAPTURE_BUCKET
@@ -442,14 +444,21 @@ def _compute_threat_by_lesser_masks(piece_bbs, side_to_move, all_occ):
     return threat_pawn, threat_rook_lvl, threat_queen_lvl
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def score_quiets(
+@numba.njit(
+    numba.void(
+        piece_bbs_signature, occupancy_bbs_signature, game_state_signature,
+        numba.uint16[::1], numba.int32[::1], numba.int64, numba.int64,
+        search_context_type, numba.int64, numba.uint16, numba.uint16, numba.uint16,
+        numba.uint64, numba.uint64, numba.uint64,
+        numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64,
+    ),
+    cache=True, boundscheck=False, fastmath=True, inline='never',
+)
+def _score_quiets_core(
     piece_bbs, occupancy_bbs, game_state, moves, scores, start_idx, end_idx,
     search_context, ply, killer_1, killer_2, counter_move, pawn_key_idx,
     pinned_white, pinned_black,
-    check_sq_knight=np.uint64(0), check_sq_bishop=np.uint64(0),
-    check_sq_rook=np.uint64(0), check_sq_queen=np.uint64(0),
-    check_sq_pawn=np.uint64(0),
+    check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
 ):
     if start_idx >= end_idx:
         return
@@ -526,6 +535,12 @@ def score_quiets(
         piece_bbs, side_to_move, all_occ
     )
 
+    hist_tbl = search_context.history_table
+    pawn_hist = search_context.pawn_history
+    bfly_hist = search_context.butterfly_history
+    cont_hist = search_context.continuation_history
+    lph_tbl = search_context.low_ply_history
+
     for i in range(start_idx, end_idx):
         move = moves[i]
         to_square = get_to_square(move)
@@ -534,23 +549,23 @@ def score_quiets(
         aggressor_type = mb_get(game_state, from_sq)
         
         score = (
-            search_context.history_table[aggressor_type, to_square] * ORDERING_WEIGHT_MAIN
-            + search_context.pawn_history[pawn_key_idx, aggressor_type, to_square] * ORDERING_WEIGHT_PAWN
-            + search_context.butterfly_history[from_sq, to_square] * ORDERING_WEIGHT_BUTTERFLY
+            hist_tbl[aggressor_type, to_square] * ORDERING_WEIGHT_MAIN
+            + pawn_hist[pawn_key_idx, aggressor_type, to_square] * ORDERING_WEIGHT_PAWN
+            + bfly_hist[from_sq, to_square] * ORDERING_WEIGHT_BUTTERFLY
         )
         if has_c1:
-            score += search_context.continuation_history[0, p1, to1, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_1
+            score += cont_hist[0, p1, to1, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_1
         if has_c2:
-            score += search_context.continuation_history[1, p2, to2, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_2
+            score += cont_hist[1, p2, to2, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_2
         if has_c3:
-            score += search_context.continuation_history[2, p3, to3, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_3
+            score += cont_hist[2, p3, to3, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_3
         if has_c4:
-            score += search_context.continuation_history[3, p4, to4, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_4
+            score += cont_hist[3, p4, to4, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_4
         if has_c6:
-            score += search_context.continuation_history[4, p6, to6, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_5
+            score += cont_hist[4, p6, to6, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_5
 
         if ply < LOW_PLY_HISTORY_SIZE:
-            lph_score = search_context.low_ply_history[ply, move & LOW_PLY_HISTORY_MASK]
+            lph_score = lph_tbl[ply, move & LOW_PLY_HISTORY_MASK]
             score += LPH_ORDER_SCALE * lph_score // (1 + ply)
 
         if move == killer_1:
@@ -612,6 +627,27 @@ def score_quiets(
                 score += int(MG_MATERIAL_VALUES[rel_pt]) * QUIET_THREAT_BY_LESSER_MULT * (from_threat - to_threat)
 
         scores[i] = score
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def score_quiets(
+    piece_bbs, occupancy_bbs, game_state, moves, scores, start_idx, end_idx,
+    search_context, ply, killer_1, killer_2, counter_move, pawn_key_idx,
+    pinned_white, pinned_black,
+    check_sq_knight=np.uint64(0), check_sq_bishop=np.uint64(0),
+    check_sq_rook=np.uint64(0), check_sq_queen=np.uint64(0),
+    check_sq_pawn=np.uint64(0),
+):
+    """Single-overload coercion stub for _score_quiets_core (never inline 20+ args)."""
+    _score_quiets_core(
+        piece_bbs, occupancy_bbs, game_state, moves, scores,
+        np.int64(start_idx), np.int64(end_idx), search_context, np.int64(ply),
+        np.uint16(killer_1), np.uint16(killer_2), np.uint16(counter_move),
+        np.uint64(pawn_key_idx), np.uint64(pinned_white), np.uint64(pinned_black),
+        np.uint64(check_sq_knight), np.uint64(check_sq_bishop),
+        np.uint64(check_sq_rook), np.uint64(check_sq_queen), np.uint64(check_sq_pawn),
+    )
+
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def compute_lmr_reduction_1024(

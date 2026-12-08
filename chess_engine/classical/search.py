@@ -396,6 +396,50 @@ def _value_from_tt(raw_score, ply, halfmove_clock):
     return score
 
 
+@numba.njit(
+    numba.types.Tuple([numba.int32, numba.uint64])(
+        piece_bbs_signature, numba.uint64, numba.int64, numba.int64,
+    ),
+    cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never',
+)
+def _compute_in_check_evasion_info(piece_bbs, all_occ_s, our_king_sq_s, opponent_side_s):
+    """Compute checker count and single-check evasion target mask."""
+    main_checkers_s = np.uint64(0)
+    main_evasion_targets_s = np.uint64(0)
+    opponent_offset_s = 6 if opponent_side_s == BLACK else 0
+    main_checkers_s |= (
+        piece_bbs[opponent_offset_s + PAWN]
+        & PAWN_ATTACKS[opponent_side_s, our_king_sq_s]
+    )
+    main_checkers_s |= (
+        piece_bbs[opponent_offset_s + KNIGHT]
+        & KNIGHT_ATTACKS[our_king_sq_s]
+    )
+    diag_checkers_s = (
+        piece_bbs[opponent_offset_s + BISHOP]
+        | piece_bbs[opponent_offset_s + QUEEN]
+    )
+    if diag_checkers_s & BISHOP_RAYS[our_king_sq_s]:
+        main_checkers_s |= get_bishop_attacks(our_king_sq_s, all_occ_s) & diag_checkers_s
+    orth_checkers_s = (
+        piece_bbs[opponent_offset_s + ROOK]
+        | piece_bbs[opponent_offset_s + QUEEN]
+    )
+    if orth_checkers_s & ROOK_RAYS[our_king_sq_s]:
+        main_checkers_s |= get_rook_attacks(our_king_sq_s, all_occ_s) & orth_checkers_s
+    main_checkers_s |= (
+        piece_bbs[opponent_offset_s + KING]
+        & KING_ATTACKS[our_king_sq_s]
+    )
+    main_checker_count_s = np.int32(count_bits(main_checkers_s))
+    if main_checker_count_s == 1:
+        main_checker_sq_s = get_lsb_index(main_checkers_s)
+        main_evasion_targets_s = (
+            main_checkers_s | SQUARES_BETWEEN[our_king_sq_s, main_checker_sq_s]
+        )
+    return main_checker_count_s, main_evasion_targets_s
+
+
 @numba.njit(quiescence_search_return_type(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.int32, numba.int32, numba.int32, search_context_type, numba.int32, numba.boolean), cache=True, nogil=True, boundscheck=False, fastmath=True)
 def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, search_context, q_ply, is_pv):
     q_nodes = np.uint64(1)
@@ -406,7 +450,8 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
     futility_base = np.int32(-INFINITY)
     pinned_white = np.uint64(0)
     pinned_black = np.uint64(0)
-    pinned_computed = False
+    pinned_us_ready = False
+    pinned_them_ready = False
     qs_check_info_computed = False
     their_king_bb_qs = np.uint64(0)
     check_sq_pawn_qs = np.uint64(0)
@@ -416,7 +461,6 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
     check_sq_queen_qs = np.uint64(0)
     blockers_for_their_king_qs = np.uint64(0)
     ss_qs = search_context.search_stack
-    undo_stack_qs = search_context.undo_stack
 
     # Publish progress and observe timer/node-limit stops at a bounded cadence.
     if (search_context.nodes_searched & STOP_CHECK_MASK) == 0:
@@ -508,7 +552,8 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             if p_w != PINNED_UNCOMPUTED_SENTINEL:
                 pinned_white = p_w
                 pinned_black = p_b
-                pinned_computed = True
+                pinned_us_ready = True
+                pinned_them_ready = True
 
         futility_base = np.int32(stand_pat + DELTA_PRUNING_MARGIN)
         best_eval = stand_pat
@@ -553,31 +598,24 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             return np.int32(best_eval), q_nodes
 
     # --- Sort moves in QSearch ---
-    moves = search_context.moves_buffer[ply]
-    scores = search_context.move_scores[ply]
+    moves_2d = search_context.moves_buffer
+    scores_2d = search_context.move_scores
 
     # B1: Use TT best move for QSearch ordering (since we already probe TT above)
     qs_tt_move = qs_tt_best_move if qs_tt_flag != TT_FLAG_NONE else NO_MOVE
 
-    # Delay and conditionally compute pinned pieces for non-evasion qsearch
-    # nodes (only if we have moves that need SEE/history scoring).
-    if move_count > 1 or (move_count == 1 and moves[0] != qs_tt_move):
-        if not pinned_computed:
-            pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
-            pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
-            pinned_computed = True
-
-    score_captures_with_tt_lazy(
-        piece_bbs, occupancy_bbs, game_state,
-        moves,
-        scores,
-        move_count,
-        qs_tt_move,
-        pinned_white,
-        pinned_black,
-        search_context,
-        ply
-    )
+    if move_count > 1:
+        score_captures_with_tt_lazy(
+            piece_bbs, occupancy_bbs, game_state,
+            moves_2d[ply],
+            scores_2d[ply],
+            move_count,
+            qs_tt_move,
+            pinned_white,
+            pinned_black,
+            search_context,
+            ply
+        )
 
     # Baseline qsearch legality geometry is constructed after scoring.  This
     # restores the pre-P0 production order while retaining the shadow counter.
@@ -592,48 +630,17 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
     qs_evasion_targets = np.uint64(0)
     qs_checker_count = np.int32(0)
     if is_currently_in_check:
-        if not pinned_computed:
-            pinned_white = get_pinned_pieces(
-                piece_bbs, occupancy_bbs, WHITE
-            )
-            pinned_black = get_pinned_pieces(
-                piece_bbs, occupancy_bbs, BLACK
-            )
-            pinned_us_qs = (
-                pinned_white if side_to_move_qs == WHITE else pinned_black
-            )
-            pinned_computed = True
-        opponent_offset_qs = 6 if opponent_side_qs == BLACK else 0
-        all_occ_qs_evasion = occupancy_bbs[2]
-        qs_checkers |= (
-            piece_bbs[opponent_offset_qs + PAWN]
-            & PAWN_ATTACKS[opponent_side_qs, our_king_sq_qs]
+        if not pinned_us_ready:
+            if side_to_move_qs == WHITE:
+                pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
+                pinned_us_qs = pinned_white
+            else:
+                pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
+                pinned_us_qs = pinned_black
+            pinned_us_ready = True
+        qs_checker_count, qs_evasion_targets = _compute_in_check_evasion_info(
+            piece_bbs, occupancy_bbs[2], np.int64(our_king_sq_qs), np.int64(opponent_side_qs)
         )
-        qs_checkers |= (
-            piece_bbs[opponent_offset_qs + KNIGHT]
-            & KNIGHT_ATTACKS[our_king_sq_qs]
-        )
-        qs_checkers |= (
-            (piece_bbs[opponent_offset_qs + BISHOP]
-             | piece_bbs[opponent_offset_qs + QUEEN])
-            & get_bishop_attacks(our_king_sq_qs, all_occ_qs_evasion)
-        )
-        qs_checkers |= (
-            (piece_bbs[opponent_offset_qs + ROOK]
-             | piece_bbs[opponent_offset_qs + QUEEN])
-            & get_rook_attacks(our_king_sq_qs, all_occ_qs_evasion)
-        )
-        qs_checkers |= (
-            piece_bbs[opponent_offset_qs + KING]
-            & KING_ATTACKS[our_king_sq_qs]
-        )
-        qs_checker_count = count_bits(qs_checkers)
-        if qs_checker_count == 1:
-            qs_checker_sq = get_lsb_index(qs_checkers)
-            qs_evasion_targets = (
-                qs_checkers
-                | SQUARES_BETWEEN[our_king_sq_qs, qs_checker_sq]
-            )
 
     prev_sq = -1
     if ply > 0:
@@ -641,19 +648,23 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
         if prev_move_qs != NO_MOVE:
             prev_sq = int(get_to_square(prev_move_qs))
 
+    undo_stack_qs = search_context.undo_stack
     qs_legal_moves_seen = 0
     for i in range(move_count):
         # Lazy Selection Sort: find the best remaining move
-        best_idx = i
-        for j in range(i + 1, move_count):
-            if scores[j] > scores[best_idx]:
-                best_idx = j
+        if i + 1 < move_count:
+            best_idx = i
+            best_sc = scores_2d[ply, i]
+            for j in range(i + 1, move_count):
+                sc_j = scores_2d[ply, j]
+                if sc_j > best_sc:
+                    best_sc = sc_j
+                    best_idx = j
+            if best_idx != i:
+                moves_2d[ply, i], moves_2d[ply, best_idx] = moves_2d[ply, best_idx], moves_2d[ply, i]
+                scores_2d[ply, i], scores_2d[ply, best_idx] = scores_2d[ply, best_idx], scores_2d[ply, i]
 
-        # Swap moves and scores in the pre-allocated buffers
-        moves[i], moves[best_idx] = moves[best_idx], moves[i]
-        scores[i], scores[best_idx] = scores[best_idx], scores[i]
-
-        move = moves[i]
+        move = moves_2d[ply, i]
         qs_from_sq = get_from_square(move)
         qs_to_sq = get_to_square(move)
         qs_special_flag = get_special_move_flag(move)
@@ -690,11 +701,14 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                     continue
         else:
             if qs_from_sq != our_king_sq_qs and qs_special_flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
-                if not pinned_computed:
-                    pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
-                    pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
-                    pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
-                    pinned_computed = True
+                if not pinned_us_ready:
+                    if side_to_move_qs == WHITE:
+                        pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
+                        pinned_us_qs = pinned_white
+                    else:
+                        pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
+                        pinned_us_qs = pinned_black
+                    pinned_us_ready = True
                 from_bb = BB_SQUARES[qs_from_sq]
                 if ((pinned_us_qs & from_bb)
                         and not (LINE_BB[qs_from_sq, qs_to_sq] & our_king_bb_qs)):
@@ -746,16 +760,38 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
                         if see_alpha_thr > QS_SEE_THRESHOLD:
                             if qs_att_type < 0:
                                 qs_att_type = mb_get(game_state, qs_from_sq)
-                            if not pinned_computed:
-                                pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
-                                pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
-                                pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
-                                pinned_computed = True
-                            if not _see_ge_jit(
-                                piece_bbs, occupancy_bbs, int(qs_side), int(qs_from_sq), int(qs_to_sq),
-                                int(_i32(see_alpha_thr)), pinned_white, pinned_black,
-                                int(_i32(qs_att_type)), int(_i32(qs_vic_type)), int(_i32(get_promotion_piece(move) + 1)),
-                            ):
+                            delta_see_ok = True
+                            fast_see_handled = False
+                            if 8 <= qs_to_sq < 56 and qs_vic_type != -1 and qs_att_type >= 0:
+                                vic_rel_see = PAWN if qs_vic_type == -2 else (qs_vic_type % 6)
+                                v_see = SEE_PIECE_VALUES[vic_rel_see]
+                                a_see = SEE_PIECE_VALUES[qs_att_type % 6]
+                                if v_see < see_alpha_thr:
+                                    delta_see_ok = False
+                                    fast_see_handled = True
+                                elif v_see - a_see >= see_alpha_thr:
+                                    fast_see_handled = True
+                            if not fast_see_handled:
+                                if not pinned_us_ready:
+                                    if side_to_move_qs == WHITE:
+                                        pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
+                                        pinned_us_qs = pinned_white
+                                    else:
+                                        pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
+                                        pinned_us_qs = pinned_black
+                                    pinned_us_ready = True
+                                if not pinned_them_ready:
+                                    if side_to_move_qs == WHITE:
+                                        pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
+                                    else:
+                                        pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
+                                    pinned_them_ready = True
+                                delta_see_ok = _see_ge_jit(
+                                    piece_bbs, occupancy_bbs, int(qs_side), int(qs_from_sq), int(qs_to_sq),
+                                    int(_i32(see_alpha_thr)), pinned_white, pinned_black,
+                                    int(_i32(qs_att_type)), int(_i32(qs_vic_type)), int(_i32(get_promotion_piece(move) + 1)),
+                                )
+                            if not delta_see_ok:
                                 need_delta_prune = True
                                 delta_failsoft_val = np.int32(alpha if alpha < futility_base else futility_base)
 
@@ -825,16 +861,38 @@ def quiescence_search(piece_bbs, occupancy_bbs, game_state, alpha, beta, ply, se
             if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
                 if qs_att_type < 0:
                     qs_att_type = mb_get(game_state, qs_from_sq)
-                if not pinned_computed:
-                    pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
-                    pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
-                    pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
-                    pinned_computed = True
-                if not _see_ge_jit(
-                    piece_bbs, occupancy_bbs, int(qs_side), int(qs_from_sq), int(qs_to_sq),
-                    int(_i32(QS_SEE_THRESHOLD)), pinned_white, pinned_black,
-                    int(_i32(qs_att_type)), int(_i32(qs_vic_type)), int(_i32(get_promotion_piece(move) + 1)),
-                ):
+                qs_see_ok = True
+                fast_see_handled = False
+                if not is_promotion and 8 <= qs_to_sq < 56 and qs_vic_type != -1 and qs_att_type >= 0:
+                    vic_rel_see = PAWN if qs_vic_type == -2 else (qs_vic_type % 6)
+                    v_see = SEE_PIECE_VALUES[vic_rel_see]
+                    a_see = SEE_PIECE_VALUES[qs_att_type % 6]
+                    if v_see < QS_SEE_THRESHOLD:
+                        qs_see_ok = False
+                        fast_see_handled = True
+                    elif v_see - a_see >= QS_SEE_THRESHOLD:
+                        fast_see_handled = True
+                if not fast_see_handled:
+                    if not pinned_us_ready:
+                        if side_to_move_qs == WHITE:
+                            pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
+                            pinned_us_qs = pinned_white
+                        else:
+                            pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
+                            pinned_us_qs = pinned_black
+                        pinned_us_ready = True
+                    if not pinned_them_ready:
+                        if side_to_move_qs == WHITE:
+                            pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, BLACK)
+                        else:
+                            pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, WHITE)
+                        pinned_them_ready = True
+                    qs_see_ok = _see_ge_jit(
+                        piece_bbs, occupancy_bbs, int(qs_side), int(qs_from_sq), int(qs_to_sq),
+                        int(_i32(QS_SEE_THRESHOLD)), pinned_white, pinned_black,
+                        int(_i32(qs_att_type)), int(_i32(qs_vic_type)), int(_i32(get_promotion_piece(move) + 1)),
+                    )
+                if not qs_see_ok:
                     continue
 
         qs_moved_raw, _ = make_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack_qs, ply)
@@ -913,9 +971,9 @@ def get_next_move(
     check_sq_rook=np.uint64(0), check_sq_queen=np.uint64(0),
     check_sq_pawn=np.uint64(0),
 ):
-    moves = search_context.moves_buffer[ply]
-    scores = search_context.move_scores[ply]
-    bad_captures = search_context.bad_captures[ply]
+    moves_2d = search_context.moves_buffer
+    scores_2d = search_context.move_scores
+    bad_captures_2d = search_context.bad_captures
     ss = search_context.search_stack
 
     while ss[ply]['mp_stage'] < STAGE_DONE:
@@ -933,15 +991,19 @@ def get_next_move(
         elif mp_stage == STAGE_GEN_CAPTURES:
             if is_in_check:
                 ss[ply]['mp_captures_end'] = generate_evasion_captures_buffer(
-                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer,
+                    piece_bbs, occupancy_bbs, game_state, moves_2d,
                     ply, int(in_check_checker_count), in_check_evasion_targets,
                 )
             else:
                 ss[ply]['mp_captures_end'] = generate_pseudo_legal_captures_buffer(
-                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply
+                    piece_bbs, occupancy_bbs, game_state, moves_2d, ply
                 )
-            score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, 0, ss[ply]['mp_captures_end'], search_context, pinned_white, pinned_black, ply)
-            partial_insertion_sort_moves(moves, scores, 0, ss[ply]['mp_captures_end'], -1000000)
+            score_captures_lazy(
+                piece_bbs, occupancy_bbs, game_state,
+                moves_2d[ply], scores_2d[ply],
+                0, ss[ply]['mp_captures_end'], search_context, pinned_white, pinned_black, ply,
+            )
+            partial_insertion_sort_moves(moves_2d[ply], scores_2d[ply], 0, ss[ply]['mp_captures_end'], -1000000)
             ss[ply]['mp_current_idx'] = 0
             ss[ply]['mp_stage'] = STAGE_GOOD_CAPTURES
             continue
@@ -950,8 +1012,8 @@ def get_next_move(
             captures_end = ss[ply]['mp_captures_end']
             current_idx = ss[ply]['mp_current_idx']
             if current_idx < captures_end:
-                candidate_move = moves[current_idx]
-                candidate_score = scores[current_idx]
+                candidate_move = moves_2d[ply, current_idx]
+                candidate_score = scores_2d[ply, current_idx]
                 ss[ply]['mp_current_idx'] += 1
                 
                 if candidate_move == tt_move or candidate_move == excluded_move:
@@ -987,7 +1049,7 @@ def get_next_move(
                     move = candidate_move
                     return move
                 else:
-                    bad_captures[ss[ply]['mp_bad_captures_count']] = candidate_move
+                    bad_captures_2d[ply, ss[ply]['mp_bad_captures_count']] = candidate_move
                     ss[ply]['mp_bad_captures_count'] += 1
                     continue
             else:
@@ -998,15 +1060,15 @@ def get_next_move(
             captures_end = ss[ply]['mp_captures_end']
             if is_in_check:
                 ss[ply]['mp_quiets_end'] = generate_evasion_quiets_buffer(
-                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer,
+                    piece_bbs, occupancy_bbs, game_state, moves_2d,
                     ply, captures_end, int(in_check_checker_count), in_check_evasion_targets,
                 )
             else:
                 ss[ply]['mp_quiets_end'] = generate_pseudo_legal_quiets_buffer(
-                    piece_bbs, occupancy_bbs, game_state, search_context.moves_buffer, ply, captures_end
+                    piece_bbs, occupancy_bbs, game_state, moves_2d, ply, captures_end
                 )
             score_quiets(
-                piece_bbs, occupancy_bbs, game_state, moves, scores,
+                piece_bbs, occupancy_bbs, game_state, moves_2d[ply], scores_2d[ply],
                 captures_end, ss[ply]['mp_quiets_end'], search_context,
                 ply, killer_1, killer_2, counter_move, pawn_key_idx,
                 pinned_white, pinned_black,
@@ -1015,7 +1077,7 @@ def get_next_move(
             )
             
             # Sort good quiets (score >= GOOD_QUIET_THRESHOLD) to the front. Bad quiets (score < GOOD_QUIET_THRESHOLD) remain at the back.
-            partial_insertion_sort_moves(moves, scores, captures_end, ss[ply]['mp_quiets_end'], GOOD_QUIET_THRESHOLD)
+            partial_insertion_sort_moves(moves_2d[ply], scores_2d[ply], captures_end, ss[ply]['mp_quiets_end'], GOOD_QUIET_THRESHOLD)
             
             ss[ply]['mp_current_idx'] = captures_end
             ss[ply]['mp_stage'] = STAGE_GOOD_QUIETS
@@ -1026,8 +1088,8 @@ def get_next_move(
             current_idx = ss[ply]['mp_current_idx']
             
             # Since Good Quiets are strictly sorted and have score >= GOOD_QUIET_THRESHOLD at the front, we just yield them.
-            if current_idx < quiets_end and scores[current_idx] >= GOOD_QUIET_THRESHOLD:
-                candidate_move = moves[current_idx]
+            if current_idx < quiets_end and scores_2d[ply, current_idx] >= GOOD_QUIET_THRESHOLD:
+                candidate_move = moves_2d[ply, current_idx]
                 ss[ply]['mp_current_idx'] += 1
                 
                 if candidate_move == tt_move or candidate_move == excluded_move:
@@ -1040,7 +1102,7 @@ def get_next_move(
                 
         elif mp_stage == STAGE_BAD_CAPTURES:
             if ss[ply]['mp_bad_captures_idx'] < ss[ply]['mp_bad_captures_count']:
-                move = bad_captures[ss[ply]['mp_bad_captures_idx']]
+                move = bad_captures_2d[ply, ss[ply]['mp_bad_captures_idx']]
                 ss[ply]['mp_bad_captures_idx'] += 1
                 return move
             else:
@@ -1053,7 +1115,7 @@ def get_next_move(
             
             # These are the quiets with score < GOOD_QUIET_THRESHOLD that were left at the end of the array.
             if current_idx < quiets_end:
-                candidate_move = moves[current_idx]
+                candidate_move = moves_2d[ply, current_idx]
                 ss[ply]['mp_current_idx'] += 1
                 
                 if candidate_move == tt_move or candidate_move == excluded_move:
@@ -1067,6 +1129,325 @@ def get_next_move(
 
     return NO_MOVE
 
+@numba.njit(
+    numba.void(
+        piece_bbs_signature, occupancy_bbs_signature, game_state_signature,
+        search_context_type, numba.uint16, numba.int32, numba.int32, numba.uint64,
+    ),
+    cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never',
+)
+def _update_tt_fail_high_history(
+    piece_bbs, occupancy_bbs, game_state, search_context,
+    tt_move, depth, ply, pawn_key_idx,
+):
+    """Update quiet/continuation history when a TT beta cutoff occurs."""
+    ss = search_context.search_stack
+    tt_from = get_from_square(tt_move)
+    tt_to = get_to_square(tt_move)
+    tt_flag_special = get_special_move_flag(tt_move)
+
+    our_side = game_state[0]
+    enemy_side = 1 - our_side
+
+    tt_is_capture = ((occupancy_bbs[enemy_side] & BB_SQUARES[tt_to]) != 0) or (tt_flag_special == SPECIAL_MOVE_FLAG_EN_PASSANT)
+    tt_is_promotion = tt_flag_special == SPECIAL_MOVE_FLAG_PROMOTION
+
+    if not tt_is_capture and not tt_is_promotion:
+        pc_tt_s = int(mb_get(game_state, tt_from))
+        tt_off_s = 0 if our_side == WHITE else 6
+        tt_aggressor = pc_tt_s if tt_off_s <= pc_tt_s < tt_off_s + 6 else -1
+        if tt_aggressor != -1 and ((occupancy_bbs[our_side] & BB_SQUARES[tt_to]) == 0):
+            tt_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
+            update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply)
+
+    # Wave 3-6 (S-7a): SF19 search.cpp:886-888 extra continuation penalty for early prior quiet move
+    if ply > 0:
+        tt_prev_m = ss[ply - 1]['move']
+        tt_prev_pc = ss[ply - 1]['piece']
+        if (tt_prev_m != NO_MOVE and tt_prev_pc != -1
+                and ss[ply - 1]['move_count'] < TT_CUT_PRIOR_QUIET_MAX_MC
+                and not ss[ply - 1]['move_is_capture']
+                and get_special_move_flag(tt_prev_m) != SPECIAL_MOVE_FLAG_PROMOTION):
+            update_continuation_histories_all(
+                search_context, ply - 1, tt_prev_m, tt_prev_pc, -TT_CUT_PRIOR_QUIET_MALUS
+            )
+
+
+@numba.njit(
+    numba.types.Tuple([numba.int32, numba.boolean])(
+        piece_bbs_signature, occupancy_bbs_signature, game_state_signature, search_context_type,
+        numba.int32, numba.int32, numba.int32, numba.uint16,
+        numba.boolean, numba.boolean, numba.boolean,
+        numba.boolean, numba.int32, numba.int32,
+        numba.int32, numba.int32, numba.int32,
+        numba.int32, numba.int32, numba.int32, numba.boolean, numba.uint64,
+    ),
+    cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never',
+)
+def _update_post_search_heuristics(
+    piece_bbs, occupancy_bbs, game_state, search_context,
+    depth, ply, final_flag, best_move,
+    is_pv, is_exclusion_search, is_currently_in_check,
+    best_is_capture, best_moved_piece, best_victim_type,
+    quiet_moves_tried_count, capture_moves_tried_count, legal_moves_tried,
+    max_eval, raw_static_eval, static_score, static_eval_is_full, pawn_key_idx,
+):
+    """Step 21: unified move stats, fail-low opponent bonus, and correction history update."""
+    ss = search_context.search_stack
+
+    if final_flag != TT_FLAG_ALPHA and best_move != NO_MOVE and not is_exclusion_search:
+        # Phase 1a: linear bonus/malus
+        bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
+        malus = min(HISTORY_BONUS_SCALE * depth, HISTORY_MALUS_CAP)
+
+        # Node Width Scaling
+        if not is_pv:
+            bonus += bonus * (quiet_moves_tried_count + capture_moves_tried_count) // HISTORY_NODE_WIDTH_DIV
+
+        # --- Refutation Penalty ---
+        if ply > 0:
+            parent_was_capture = ss[ply - 1]['move_is_capture']
+            parent_move = ss[ply - 1]['move']
+            parent_aggressor = ss[ply - 1]['piece']
+
+            if (parent_move != NO_MOVE and parent_aggressor != -1
+                    and not parent_was_capture
+                    and get_special_move_flag(parent_move) != SPECIAL_MOVE_FLAG_PROMOTION):
+                parent_move_count = ss[ply - 1]['move_count']
+                parent_tt_hit = ss[ply - 1]['tt_hit']
+
+                if parent_move_count == 1 + (1 if parent_tt_hit else 0):
+                    update_continuation_histories_all(
+                        search_context, ply - 1, parent_move, parent_aggressor, -malus
+                    )
+
+        # --- Best Move Capture History Bonus ---
+        if (best_is_capture and best_moved_piece != -1 and best_victim_type != -1) or capture_moves_tried_count > 0:
+            cap_hist_tbl = search_context.capture_history
+            if best_is_capture and best_moved_piece != -1 and best_victim_type != -1:
+                best_to_sq = get_to_square(best_move)
+                update_capture_history(cap_hist_tbl, best_moved_piece, best_to_sq, best_victim_type, bonus)
+
+            # --- Capture Malus to all previous capture moves that failed low ---
+            if capture_moves_tried_count > 0:
+                cap_malus = malus * CAPTURE_MALUS_SCALE_NUM // CAPTURE_MALUS_SCALE_DEN
+                cap_moves_2d = search_context.capture_moves_tried
+                cap_agg_2d = search_context.capture_aggressor_tried
+                cap_vic_2d = search_context.capture_victim_tried
+                cap_to_2d = search_context.capture_tosq_tried
+                for c_idx in range(capture_moves_tried_count):
+                    bad_cap_move = cap_moves_2d[ply, c_idx]
+                    if bad_cap_move == best_move:
+                        continue
+                    bad_cap_agg = cap_agg_2d[ply, c_idx]
+                    bad_cap_vic = cap_vic_2d[ply, c_idx]
+                    bad_cap_to = cap_to_2d[ply, c_idx]
+                    update_capture_history(cap_hist_tbl, bad_cap_agg, bad_cap_to, bad_cap_vic, -cap_malus)
+
+        # --- Best Move Quiet History Bonus & Malus ---
+        if not best_is_capture and get_special_move_flag(best_move) != SPECIAL_MOVE_FLAG_PROMOTION and best_moved_piece != -1:
+            aggressor_type = best_moved_piece
+            best_to_sq = get_to_square(best_move)
+            best_from_sq = get_from_square(best_move)
+
+            hist_tbl = search_context.history_table
+            bfly_tbl = search_context.butterfly_history
+            pawn_hist_tbl = search_context.pawn_history
+            lph_tbl = search_context.low_ply_history
+
+            # Apply Gravity Bonus to the best quiet move
+            update_history(hist_tbl, aggressor_type, best_to_sq, bonus)
+            update_butterfly_history(bfly_tbl, best_from_sq, best_to_sq, bonus)
+            update_pawn_history(pawn_hist_tbl, pawn_key_idx, aggressor_type, best_to_sq, bonus)
+
+            # Continuation History Update (Bonus)
+            update_continuation_histories_all(
+                search_context, ply, best_move, aggressor_type, bonus
+            )
+
+            if ply < LOW_PLY_HISTORY_SIZE:
+                update_low_ply_history(lph_tbl, ply, best_move, bonus)
+
+            # Update Counter Move (Phase 1a: prev_piece x prev_to)
+            if ply > 0:
+                prev_move_played = ss[ply - 1]['move']
+                prev_piece_cm = ss[ply - 1]['piece']
+                if prev_move_played != NO_MOVE and prev_piece_cm != -1:
+                    search_context.counter_moves[prev_piece_cm, get_to_square(prev_move_played)] = best_move
+
+            # Apply History Malus to all previous quiet moves that failed low
+            if quiet_moves_tried_count > 0:
+                actual_malus = malus * HISTORY_QUIET_MALUS_SCALE_NUM // HISTORY_QUIET_MALUS_SCALE_DEN
+                q_moves_2d = search_context.quiet_moves_tried
+                q_pieces_2d = search_context.quiet_pieces_tried
+                for q_idx in range(quiet_moves_tried_count):
+                    bad_move = q_moves_2d[ply, q_idx]
+                    if bad_move == best_move:
+                        continue
+                    bad_from = get_from_square(bad_move)
+                    bad_to = get_to_square(bad_move)
+                    bad_aggressor = q_pieces_2d[ply, q_idx]
+                    if bad_aggressor == -1:
+                        continue
+                    update_history(hist_tbl, bad_aggressor, bad_to, -actual_malus)
+                    update_butterfly_history(bfly_tbl, bad_from, bad_to, -actual_malus)
+                    update_pawn_history(pawn_hist_tbl, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
+
+                    # Continuation History Update (Malus)
+                    update_continuation_histories_all(
+                        search_context, ply, bad_move, bad_aggressor, -actual_malus
+                    )
+
+                    update_low_ply_history(lph_tbl, ply, bad_move, -actual_malus)
+
+                    actual_malus = actual_malus * HISTORY_QUIET_MALUS_DECAY_NUM // HISTORY_QUIET_MALUS_DECAY_DEN
+
+    # --- Opponent Move Bonus (Fail-Low / Alpha Flag Bonus) ---
+    elif (final_flag == TT_FLAG_ALPHA and not is_exclusion_search
+          and ply > 0 and legal_moves_tried > FAIL_LOW_MIN_LEGAL_MOVES):
+        prev_move = ss[ply - 1]['move']
+        prev_piece = ss[ply - 1]['piece']
+
+        if prev_move != NO_MOVE and prev_piece != -1:
+            prev_to = get_to_square(prev_move)
+            if (not ss[ply - 1]['move_is_capture']
+                    and get_special_move_flag(prev_move) != SPECIAL_MOVE_FLAG_PROMOTION):
+                # Bug #23 fix + SF19 search.cpp:1594-1600: allow quiet pawn moves to receive
+                # main/butterfly/continuation bonuses; only pawn_history stays gated on non-pawns.
+                prev_from = get_from_square(prev_move)
+                base_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
+                sub_bonus = base_bonus // 4
+
+                if (prev_piece % 6) != PAWN:
+                    pawn_key_idx_l = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
+                    update_pawn_history(search_context.pawn_history, pawn_key_idx_l, prev_piece, prev_to, sub_bonus)
+                update_history(search_context.history_table, prev_piece, prev_to, sub_bonus)
+                update_butterfly_history(search_context.butterfly_history, prev_from, prev_to, sub_bonus)
+                update_continuation_histories_all(search_context, ply - 1, prev_move, prev_piece, sub_bonus)
+            elif ss[ply - 1]['move_is_capture']:
+                # SF19 search.cpp:1604-1609: bonus for prior capture countermove that caused fail-low
+                prev_victim = ss[ply - 1]['captured_piece']
+                if prev_victim >= 0:
+                    update_capture_history(search_context.capture_history, prev_piece, prev_to, prev_victim, PRIOR_CAPTURE_FAIL_LOW_BONUS)
+
+    # --- Update Correction History ---
+    if (not is_exclusion_search and depth >= CORRECTION_HISTORY_UPDATE_DEPTH
+            and not is_currently_in_check and abs(max_eval) < MATE_SCORE - MAX_PLY):
+        # Only update if we have a valid static eval (raw_static_eval != -INFINITY)
+        if raw_static_eval != -INFINITY:
+            pawn_key = game_state[PAWN_KEY_INDEX]
+            minor_key = game_state[MINOR_KEY_INDEX]
+            np_white_key = game_state[NON_PAWN_KEY_WHITE_INDEX]
+            np_black_key = game_state[NON_PAWN_KEY_BLACK_INDEX]
+            side = game_state[0]
+
+            # Bug #1 Part A: at ply > 0, best_move is set on move 1 even on fail-low
+            # (TT_FLAG_ALPHA), which previously made `best_move != NO_MOVE` unconditionally
+            # True and left negative correction history 100% dead code. Align with SF19
+            # search.cpp:1631-1637: a proven best move exists only when alpha was raised.
+            has_best_move = (final_flag != TT_FLAG_ALPHA) and (best_move != NO_MOVE)
+            is_capture_or_promo = False
+            if has_best_move:
+                to_sq = get_to_square(best_move)
+                move_flag = get_special_move_flag(best_move)
+                enemy_side = 1 - side
+                is_capture_or_promo = (
+                    ((occupancy_bbs[enemy_side] & BB_SQUARES[to_sq]) != 0)
+                    or (move_flag == SPECIAL_MOVE_FLAG_EN_PASSANT)
+                    or (move_flag == SPECIAL_MOVE_FLAG_PROMOTION)
+                )
+
+            # Bug #2: never train correction history against a lazy=True crude eval
+            # (missing tempo/pawns/king-safety/mobility/threats). Upgrade to full HCE
+            # on quiet depth >= 4 nodes that haven't upgraded yet; this also lets TT
+            # store the exact full static_eval below.
+            if not is_capture_or_promo and not static_eval_is_full:
+                raw_static_eval, _, _ = _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, False, search_context)
+                static_score = apply_correction_history_score(game_state, search_context, raw_static_eval, ply)
+                static_eval_is_full = True
+
+            if not is_capture_or_promo and (max_eval > static_score) == has_best_move:
+                # Based on static_score calculation of bonus
+                diff = max_eval - static_score
+                if diff != 0:
+                    bonus = trunc_div(
+                        diff * depth,
+                        (CORRECTION_BONUS_HAS_MOVE_DIV if has_best_move else CORRECTION_BONUS_NO_MOVE_DIV),
+                    )
+
+                    # Limit single bonus to 1/4 of the total limit
+                    bonus = min(max(bonus, -CORRECTION_HISTORY_LIMIT // 4), CORRECTION_HISTORY_LIMIT // 4)
+
+                    # Apply outer scaling (SF18: 1114 * bonus / 1024; we use OUTER_SCALE)
+                    bonus = trunc_div(bonus * CORRECTION_HISTORY_OUTER_SCALE, 1024)
+
+                    # Color-separated side-relative perspective for Pawn and Minor
+                    color_offset = np.uint64(side) << np.uint64(CORRECTION_COLOR_SHIFT)
+
+                    # Update Pawn Correction (color-separated, side-relative)
+                    idx_pawn = (pawn_key & np.uint64(CORRECTION_COLOR_MASK)) | color_offset
+                    curr_pawn = np.int32(search_context.pawn_correction_history[idx_pawn])
+                    search_context.pawn_correction_history[idx_pawn] = np.int16(
+                        curr_pawn + bonus - trunc_div(curr_pawn * abs(bonus), CORRECTION_HISTORY_LIMIT)
+                    )
+
+                    # Update Minor Correction (color-separated, side-relative)
+                    idx_minor = (minor_key & np.uint64(CORRECTION_COLOR_MASK)) | color_offset
+                    curr_minor = np.int32(search_context.minor_correction_history[idx_minor])
+                    scaled_minor_bonus = trunc_div(
+                        bonus * CORRECTION_MINOR_SCALE_NUM, CORRECTION_MINOR_SCALE_DEN
+                    )
+                    search_context.minor_correction_history[idx_minor] = np.int16(
+                        curr_minor + scaled_minor_bonus - trunc_div(curr_minor * abs(scaled_minor_bonus), CORRECTION_HISTORY_LIMIT)
+                    )
+
+                    # Update Non-Pawn Correction (side-exclusive, relative to Side to Move)
+                    scaled_np_bonus = trunc_div(
+                        bonus * CORRECTION_NP_SCALE_NUM, CORRECTION_NP_SCALE_DEN
+                    )
+                    if side == WHITE:
+                        idx_np = np_white_key & CORRECTION_HISTORY_MASK
+                        curr_np = search_context.non_pawn_correction_history_white[idx_np]
+                        search_context.non_pawn_correction_history_white[idx_np] = curr_np + scaled_np_bonus - trunc_div(curr_np * abs(scaled_np_bonus), CORRECTION_HISTORY_LIMIT)
+                    else:
+                        idx_np = np_black_key & CORRECTION_HISTORY_MASK
+                        curr_np = search_context.non_pawn_correction_history_black[idx_np]
+                        search_context.non_pawn_correction_history_black[idx_np] = curr_np + scaled_np_bonus - trunc_div(curr_np * abs(scaled_np_bonus), CORRECTION_HISTORY_LIMIT)
+
+                    # Update Continuation Correction History
+                    if ply > 0:
+                        m_prev = ss[ply - 1]['move']
+                        pc_prev = ss[ply - 1]['piece']
+                        if m_prev != NO_MOVE and pc_prev != -1:
+                            to_prev = get_to_square(m_prev)
+
+                            # Update 2-ply offset
+                            if ply >= 2:
+                                m_2 = ss[ply - 2]['move']
+                                pc_2 = ss[ply - 2]['piece']
+                                if m_2 != NO_MOVE and pc_2 != -1:
+                                    bonus_2 = trunc_div(
+                                        bonus * CORRECTION_CONT_2PLY_NUM, CORRECTION_CONT_SCALE_DEN
+                                    )
+                                    curr_val = search_context.continuation_correction_history[pc_2, get_to_square(m_2), pc_prev, to_prev]
+                                    search_context.continuation_correction_history[pc_2, get_to_square(m_2), pc_prev, to_prev] = \
+                                        curr_val + bonus_2 - trunc_div(curr_val * abs(bonus_2), CORRECTION_HISTORY_LIMIT)
+
+                            # Update 4-ply offset
+                            if ply >= 4:
+                                m_4 = ss[ply - 4]['move']
+                                pc_4 = ss[ply - 4]['piece']
+                                if m_4 != NO_MOVE and pc_4 != -1:
+                                    bonus_4 = trunc_div(
+                                        bonus * CORRECTION_CONT_4PLY_NUM, CORRECTION_CONT_SCALE_DEN
+                                    )
+                                    curr_val = search_context.continuation_correction_history[pc_4, get_to_square(m_4), pc_prev, to_prev]
+                                    search_context.continuation_correction_history[pc_4, get_to_square(m_4), pc_prev, to_prev] = \
+                                        curr_val + bonus_4 - trunc_div(curr_val * abs(bonus_4), CORRECTION_HISTORY_LIMIT)
+
+    return np.int32(raw_static_eval), static_eval_is_full
+
+
 search_return_type = numba.types.Tuple([
     numba.int32, numba.uint16, numba.uint64, numba.uint64, numba.uint64
 ])
@@ -1077,7 +1458,6 @@ search_return_type = numba.types.Tuple([
 @numba.njit(search_return_type(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.int32, numba.int32, numba.int32, search_context_type, numba.int32, numba.uint16, numba.boolean, numba.boolean), cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_context, ply, excluded_move, is_pv, cut_node):
     ss = search_context.search_stack
-    undo_stack = search_context.undo_stack
     # Wave C-1 (SF19 search.cpp:730): dive into QSearch immediately at depth <= 0
     # to avoid redundant MDP / repetition / TT probe / in-check checks and double node counting.
     if depth <= 0 and ply > 0:
@@ -1251,7 +1631,8 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         run_cutoff = True
                         if depth >= TT_DEEP_VERIFY_DEPTH and tt_move != NO_MOVE and abs(tt_score) < MATE_IN_MAX_PLY:
                             if is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, tt_move):
-                                make_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack, ply)
+                                undo_stack_tt = search_context.undo_stack
+                                make_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack_tt, ply)
                                 king_bb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
                                 king_sq = get_lsb_index(king_bb) if king_bb else 0
                                 if not is_square_attacked(piece_bbs, occupancy_bbs, int(king_sq), int(game_state[0])):
@@ -1261,7 +1642,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                     child_tt_flag, _child_tt_depth, child_tt_score_raw, _child_tt_se, _child_tt_pv, _child_tt_move = probe_tt_snapshot(
                                         search_context.transposition_table, child_tt_key
                                     )
-                                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack, ply)
+                                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack_tt, ply)
 
                                     if child_tt_flag != TT_FLAG_NONE:
                                         child_score = _value_from_tt(child_tt_score_raw, ply + 1, child_halfmove_clock)
@@ -1269,41 +1650,16 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                         if tt_score_ge_beta != (-child_score >= beta):
                                             run_cutoff = False
                                 else:
-                                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack, ply)
+                                    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, tt_move, undo_stack_tt, ply)
 
                         if run_cutoff:
                             tt_hits += np.uint64(1)
                             # --- P3-C: History Update on TT Fail-High ---
                             if tt_flag == TT_FLAG_BETA and tt_score >= beta and tt_move != NO_MOVE:
-                                tt_from = get_from_square(tt_move)
-                                tt_to = get_to_square(tt_move)
-                                tt_flag_special = get_special_move_flag(tt_move)
-
-                                our_side = game_state[0]
-                                enemy_side = 1 - our_side
-
-                                tt_is_capture = ((occupancy_bbs[enemy_side] & BB_SQUARES[tt_to]) != 0) or (tt_flag_special == SPECIAL_MOVE_FLAG_EN_PASSANT)
-                                tt_is_promotion = tt_flag_special == SPECIAL_MOVE_FLAG_PROMOTION
-
-                                if not tt_is_capture and not tt_is_promotion:
-                                    pc_tt_s = int(mb_get(game_state, tt_from))
-                                    tt_off_s = 0 if our_side == WHITE else 6
-                                    tt_aggressor = pc_tt_s if tt_off_s <= pc_tt_s < tt_off_s + 6 else -1
-                                    if tt_aggressor != -1 and ((occupancy_bbs[our_side] & BB_SQUARES[tt_to]) == 0):
-                                        tt_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
-                                        update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply)
-
-                                # Wave 3-6 (S-7a): SF19 search.cpp:886-888 extra continuation penalty for early prior quiet move
-                                if ply > 0:
-                                    tt_prev_m = ss[ply - 1]['move']
-                                    tt_prev_pc = ss[ply - 1]['piece']
-                                    if (tt_prev_m != NO_MOVE and tt_prev_pc != -1
-                                            and ss[ply - 1]['move_count'] < TT_CUT_PRIOR_QUIET_MAX_MC
-                                            and not ss[ply - 1]['move_is_capture']
-                                            and get_special_move_flag(tt_prev_m) != SPECIAL_MOVE_FLAG_PROMOTION):
-                                        update_continuation_histories_all(
-                                            search_context, ply - 1, tt_prev_m, tt_prev_pc, -TT_CUT_PRIOR_QUIET_MALUS
-                                        )
+                                _update_tt_fail_high_history(
+                                    piece_bbs, occupancy_bbs, game_state, search_context,
+                                    tt_move, np.int32(depth), np.int32(ply), np.uint64(pawn_key_idx),
+                                )
 
                             search_context.pv_table[ply, ply] = NO_MOVE
                             return (np.int32(tt_score), tt_move, nodes_searched, quiescence_nodes, tt_hits)
@@ -1573,6 +1929,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # =========================================================================
     # Step 12. ProbCut (aligned to SF19 Step 12: after NMP and IIR)
     # =========================================================================
+    undo_stack = search_context.undo_stack
     probcut_r = PROBCUT_R_IMPROVING if improving else PROBCUT_R_NOT_IMPROVING
     probcut_min_depth = probcut_r + 1
     if (not is_pv and ply > 0
@@ -1735,9 +2092,6 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
             prev_to = get_to_square(prev_move)
             counter_move = search_context.counter_moves[prev_piece, prev_to]
 
-    moves = search_context.moves_buffer[ply]
-    scores = search_context.move_scores[ply]
-
     # Safe access to killers:
     safe_ply = min(ply, MAX_PLY - 1)
     killer_1 = search_context.killer_moves[safe_ply*2]
@@ -1769,41 +2123,12 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     all_occ_s = occupancy_bbs[2]
 
     # Compute checker/evasion geometry whenever in check (used by T-2 staged evasion generators).
-    main_checkers_s = np.uint64(0)
     main_evasion_targets_s = np.uint64(0)
     main_checker_count_s = np.int32(0)
     if is_currently_in_check:
-        opponent_offset_s = 6 if opponent_side_s == BLACK else 0
-        main_checkers_s |= (
-            piece_bbs[opponent_offset_s + PAWN]
-            & PAWN_ATTACKS[opponent_side_s, our_king_sq_s]
+        main_checker_count_s, main_evasion_targets_s = _compute_in_check_evasion_info(
+            piece_bbs, all_occ_s, np.int64(our_king_sq_s), np.int64(opponent_side_s),
         )
-        main_checkers_s |= (
-            piece_bbs[opponent_offset_s + KNIGHT]
-            & KNIGHT_ATTACKS[our_king_sq_s]
-        )
-        diag_checkers_s = (
-            piece_bbs[opponent_offset_s + BISHOP]
-            | piece_bbs[opponent_offset_s + QUEEN]
-        )
-        if diag_checkers_s & BISHOP_RAYS[our_king_sq_s]:
-            main_checkers_s |= get_bishop_attacks(our_king_sq_s, all_occ_s) & diag_checkers_s
-        orth_checkers_s = (
-            piece_bbs[opponent_offset_s + ROOK]
-            | piece_bbs[opponent_offset_s + QUEEN]
-        )
-        if orth_checkers_s & ROOK_RAYS[our_king_sq_s]:
-            main_checkers_s |= get_rook_attacks(our_king_sq_s, all_occ_s) & orth_checkers_s
-        main_checkers_s |= (
-            piece_bbs[opponent_offset_s + KING]
-            & KING_ATTACKS[our_king_sq_s]
-        )
-        main_checker_count_s = count_bits(main_checkers_s)
-        if main_checker_count_s == 1:
-            main_checker_sq_s = get_lsb_index(main_checkers_s)
-            main_evasion_targets_s = (
-                main_checkers_s | SQUARES_BETWEEN[our_king_sq_s, main_checker_sq_s]
-            )
     
     # Opponent check info (populated lazily once we leave STAGE_TT_MOVE)
     their_king_bb_s = np.uint64(0)
@@ -1828,17 +2153,18 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     searched_legal_moves = 0
     pruned_moves = 0
     
-    # Track tried quiet moves for history malus
-    quiet_moves_tried = search_context.quiet_moves_tried[ply]
-    quiet_pieces_tried = search_context.quiet_pieces_tried[ply]
+    # Hoist 2D per-ply buffers once (avoids per-node [ply] slice view creation / NRT traffic)
     quiet_moves_tried_count = 0
-
-    # Track tried capture moves for history malus
-    capture_moves_tried = search_context.capture_moves_tried[ply]
-    capture_aggressor_tried = search_context.capture_aggressor_tried[ply]
-    capture_victim_tried = search_context.capture_victim_tried[ply]
-    capture_tosq_tried = search_context.capture_tosq_tried[ply]
     capture_moves_tried_count = 0
+    moves_buf_2d = search_context.moves_buffer
+    scores_buf_2d = search_context.move_scores
+    bad_caps_2d = search_context.bad_captures
+    q_moves_2d = search_context.quiet_moves_tried
+    q_pieces_2d = search_context.quiet_pieces_tried
+    cap_moves_2d = search_context.capture_moves_tried
+    cap_agg_2d = search_context.capture_aggressor_tried
+    cap_vic_2d = search_context.capture_victim_tried
+    cap_to_2d = search_context.capture_tosq_tried
 
     # Staged Move Generation State Init
     ss[ply]['mp_stage'] = STAGE_TT_MOVE
@@ -1853,11 +2179,44 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
     while True:
         move = NO_MOVE
-        if ss[ply]['mp_stage'] == STAGE_TT_MOVE:
+        cur_mp_stage = ss[ply]['mp_stage']
+        if cur_mp_stage == STAGE_TT_MOVE:
             if tt_move != NO_MOVE and tt_move != excluded_move:
                 if is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, tt_move):
                     move = tt_move
             ss[ply]['mp_stage'] = STAGE_GEN_CAPTURES
+        elif cur_mp_stage == STAGE_GOOD_QUIETS:
+            quiets_end_s = ss[ply]['mp_quiets_end']
+            cur_idx_s = ss[ply]['mp_current_idx']
+            while cur_idx_s < quiets_end_s and scores_buf_2d[ply, cur_idx_s] >= GOOD_QUIET_THRESHOLD:
+                cand_s = moves_buf_2d[ply, cur_idx_s]
+                cur_idx_s += 1
+                if cand_s != tt_move and cand_s != excluded_move:
+                    move = cand_s
+                    break
+            ss[ply]['mp_current_idx'] = cur_idx_s
+            if move == NO_MOVE:
+                ss[ply]['mp_stage'] = STAGE_BAD_CAPTURES
+        elif cur_mp_stage == STAGE_BAD_CAPTURES:
+            bc_idx_s = ss[ply]['mp_bad_captures_idx']
+            if bc_idx_s < ss[ply]['mp_bad_captures_count']:
+                move = bad_caps_2d[ply, bc_idx_s]
+                ss[ply]['mp_bad_captures_idx'] = bc_idx_s + 1
+            else:
+                ss[ply]['mp_stage'] = STAGE_BAD_QUIETS
+        elif cur_mp_stage == STAGE_BAD_QUIETS:
+            quiets_end_s = ss[ply]['mp_quiets_end']
+            cur_idx_s = ss[ply]['mp_current_idx']
+            while cur_idx_s < quiets_end_s:
+                cand_s = moves_buf_2d[ply, cur_idx_s]
+                cur_idx_s += 1
+                if cand_s != tt_move and cand_s != excluded_move:
+                    move = cand_s
+                    break
+            ss[ply]['mp_current_idx'] = cur_idx_s
+            if move == NO_MOVE:
+                ss[ply]['mp_stage'] = STAGE_DONE
+                break
         if move == NO_MOVE:
             if not their_pin_ready:
                 if side_to_move_s == WHITE:
@@ -1899,38 +2258,37 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
         quiet_counted = False
         singular_extension = 0
 
+        # --- Pre-make Legality Fast Path (SF18-style Phase 2; runs once before Step 14 & make) ---
+        if not is_currently_in_check:
+            if from_sq != our_king_sq_s and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
+                from_bb_s = BB_SQUARES[from_sq]
+                if not (pinned_us_s & from_bb_s):
+                    skip_post_legality_s = True
+                elif LINE_BB[from_sq, to_sq] & our_king_bb_s:
+                    skip_post_legality_s = True
+                else:
+                    continue
+            elif from_sq == our_king_sq_s and flag != SPECIAL_MOVE_FLAG_CASTLING:
+                occ_without_king_s = occupancy_bbs[2] ^ our_king_bb_s
+                if is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king_s, opponent_side_s):
+                    continue
+                skip_post_legality_s = True
+            elif flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
+                ep_cap_sq_s = (from_sq & 56) | (to_sq & 7)
+                occ_ep_s = (occupancy_bbs[2] ^ BB_SQUARES[from_sq] ^ BB_SQUARES[ep_cap_sq_s]) | BB_SQUARES[to_sq]
+                if is_square_attacked_with_occ(piece_bbs, our_king_sq_s, occ_ep_s, opponent_side_s):
+                    continue
+                skip_post_legality_s = True
+            elif flag == SPECIAL_MOVE_FLAG_CASTLING:
+                mid_sq_s = (from_sq + to_sq) >> 1
+                if (is_square_attacked(piece_bbs, occupancy_bbs, int(mid_sq_s), int(opponent_side_s))
+                        or is_square_attacked(piece_bbs, occupancy_bbs, int(to_sq), int(opponent_side_s))):
+                    continue
+                skip_post_legality_s = True
+
         # --- NEW: Shallow Depth Pruning (Stockfish Step 14/15: guard with side_non_pawn_count > 0) ---
         if (ply > 0 and move != tt_move and side_non_pawn_count > 0 and not is_loss(max_eval)
                 and depth <= PRUNING_SHALLOW_DEPTH and not is_currently_in_check and not is_pv):
-            side_to_move = original_side
-
-            # Fast O(1) Pre-make Legality check before Step 14 pruning (prevents illegal moves from incrementing pruned_moves)
-            if not skip_post_legality_s:
-                if from_sq != our_king_sq_s and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
-                    from_bb_s = BB_SQUARES[from_sq]
-                    if not (pinned_us_s & from_bb_s):
-                        skip_post_legality_s = True
-                    elif LINE_BB[from_sq, to_sq] & our_king_bb_s:
-                        skip_post_legality_s = True
-                    else:
-                        continue
-                elif from_sq == our_king_sq_s and flag != SPECIAL_MOVE_FLAG_CASTLING:
-                    occ_without_king_s = occupancy_bbs[2] ^ our_king_bb_s
-                    if is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king_s, opponent_side_s):
-                        continue
-                    skip_post_legality_s = True
-                elif flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-                    ep_cap_sq_s = (from_sq & 56) | (to_sq & 7)
-                    occ_ep_s = (occupancy_bbs[2] ^ BB_SQUARES[from_sq] ^ BB_SQUARES[ep_cap_sq_s]) | BB_SQUARES[to_sq]
-                    if is_square_attacked_with_occ(piece_bbs, our_king_sq_s, occ_ep_s, opponent_side_s):
-                        continue
-                    skip_post_legality_s = True
-                elif flag == SPECIAL_MOVE_FLAG_CASTLING:
-                    mid_sq_s = (from_sq + to_sq) >> 1
-                    if (is_square_attacked(piece_bbs, occupancy_bbs, int(mid_sq_s), int(opponent_side_s))
-                            or is_square_attacked(piece_bbs, occupancy_bbs, int(to_sq), int(opponent_side_s))):
-                        continue
-                    skip_post_legality_s = True
 
             if is_capture:
                 cap_piece = int(mb_get(game_state, from_sq))
@@ -1987,7 +2345,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                         threshold = threshold - cap_hist * CAP_SEE_CAPTHIST_NUM // CAP_SEE_CAPTHIST_DEN
                     cap_victim_see = -2 if flag == SPECIAL_MOVE_FLAG_EN_PASSANT else cap_victim
                     if not _see_ge_jit(
-                        piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_sq),
+                        piece_bbs, occupancy_bbs, int(side_to_move_s), int(from_sq), int(to_sq),
                         int(_i32(threshold)), pinned_white, pinned_black,
                         int(_i32(cap_piece)), int(_i32(cap_victim_see)), int(_i32(get_promotion_piece(move) + 1)),
                     ):
@@ -2016,7 +2374,7 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     if not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, see_piece):
                         threshold = PRUNING_CAPTURE_SEE_MARGIN * depth
                         if flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_jit(
-                            piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_sq),
+                            piece_bbs, occupancy_bbs, int(side_to_move_s), int(from_sq), int(to_sq),
                             int(_i32(threshold)), pinned_white, pinned_black,
                             int(_i32(see_piece)), int(_i32(-2)), int(_i32(QUEEN)),
                         ):
@@ -2089,46 +2447,13 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     )
                     threshold = PRUNING_QUIET_SEE_MARGIN * see_lmr_d * see_lmr_d
                     if flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_jit(
-                        piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_sq),
+                        piece_bbs, occupancy_bbs, int(side_to_move_s), int(from_sq), int(to_sq),
                         int(_i32(threshold)), pinned_white, pinned_black,
                         int(_i32(see_piece)), int(_i32(-2)), int(_i32(QUEEN)),
                     ):
                         pruned_moves += 1
                         continue
                   
-        # --- Pre-make Legality Fast Path (SF18-style Phase 2) ---
-        if not skip_post_legality_s and not is_currently_in_check:
-            if from_sq != our_king_sq_s and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
-                # Non-king, non-EP move: use pin-based O(1) legality
-                from_bb_s = BB_SQUARES[from_sq]
-                if not (pinned_us_s & from_bb_s):
-                    # Not pinned → guaranteed legal
-                    skip_post_legality_s = True
-                elif LINE_BB[from_sq, to_sq] & our_king_bb_s:
-                    # Pinned but moving along pin ray → still legal
-                    skip_post_legality_s = True
-                else:
-                    # Pinned and moving off pin ray → illegal, skip make/unmake entirely
-                    continue
-            elif from_sq == our_king_sq_s and flag != SPECIAL_MOVE_FLAG_CASTLING:
-                # King move (non-castling): check destination with king removed from occupancy
-                occ_without_king_s = occupancy_bbs[2] ^ our_king_bb_s
-                if is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king_s, opponent_side_s):
-                    continue  # King walks into attack
-                skip_post_legality_s = True
-            elif flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-                ep_cap_sq_s = (from_sq & 56) | (to_sq & 7)
-                occ_ep_s = (occupancy_bbs[2] ^ BB_SQUARES[from_sq] ^ BB_SQUARES[ep_cap_sq_s]) | BB_SQUARES[to_sq]
-                if is_square_attacked_with_occ(piece_bbs, our_king_sq_s, occ_ep_s, opponent_side_s):
-                    continue
-                skip_post_legality_s = True
-            elif flag == SPECIAL_MOVE_FLAG_CASTLING:
-                mid_sq_s = (from_sq + to_sq) >> 1
-                if (is_square_attacked(piece_bbs, occupancy_bbs, int(mid_sq_s), int(opponent_side_s))
-                        or is_square_attacked(piece_bbs, occupancy_bbs, int(to_sq), int(opponent_side_s))):
-                    continue
-                skip_post_legality_s = True
-
         # Capture LMR consumes SEE(0), but SEE must inspect the parent board.
         # Avoid the old unconditional call for shallow/first captures that can
         # never enter LMR, while keeping the result available after make_move.
@@ -2260,17 +2585,17 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
 
         if is_quiet_move:
             if quiet_moves_tried_count < 64:
-                quiet_moves_tried[quiet_moves_tried_count] = move
-                quiet_pieces_tried[quiet_moves_tried_count] = moved_piece_type
+                q_moves_2d[ply, quiet_moves_tried_count] = move
+                q_pieces_2d[ply, quiet_moves_tried_count] = moved_piece_type
                 quiet_moves_tried_count += 1
         elif is_capture and moved_piece_type != -1:
             victim_type = cap_raw  # relative 0..5 or -1
             if victim_type != -1:
                 if capture_moves_tried_count < 64:
-                    capture_moves_tried[capture_moves_tried_count] = move
-                    capture_aggressor_tried[capture_moves_tried_count] = moved_piece_type
-                    capture_victim_tried[capture_moves_tried_count] = victim_type % 6
-                    capture_tosq_tried[capture_moves_tried_count] = to_sq
+                    cap_moves_2d[ply, capture_moves_tried_count] = move
+                    cap_agg_2d[ply, capture_moves_tried_count] = moved_piece_type
+                    cap_vic_2d[ply, capture_moves_tried_count] = victim_type % 6
+                    cap_to_2d[ply, capture_moves_tried_count] = to_sq
                     capture_moves_tried_count += 1
 
         evaluation = 0
@@ -2392,32 +2717,14 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                     # Clamping & Safeguards (compute gives-check lazily ONLY when lmr > 0)
                     is_giving_check_after_move = False
                     if lmr > 0:
-                        if not their_check_ready:
-                            their_king_bb_s = piece_bbs[11] if side_to_move_s == WHITE else piece_bbs[5]
-                            their_king_sq_s = get_lsb_index(their_king_bb_s) if their_king_bb_s else np.int8(0)
-                            check_sq_pawn_s = PAWN_ATTACKS[side_to_move_s, their_king_sq_s]
-                            check_sq_knight_s = KNIGHT_ATTACKS[their_king_sq_s]
-                            check_sq_bishop_s = get_bishop_attacks(their_king_sq_s, all_occ_s)
-                            check_sq_rook_s = get_rook_attacks(their_king_sq_s, all_occ_s)
-                            check_sq_queen_s = check_sq_bishop_s | check_sq_rook_s
-                            blockers_for_their_king_s, _ = get_blockers_for_king(piece_bbs, occupancy_bbs, opponent_side_s)
-                            their_check_ready = True
                         to_bb_s = BB_SQUARES[to_sq]
                         base_piece_type = moved_piece_type % 6 if moved_piece_type != -1 else -1
                         if base_piece_type == PAWN:
                             if is_promotion:
-                                promo_piece = get_promotion_piece(move)
-                                if promo_piece == PROMO_KNIGHT:
-                                    if check_sq_knight_s & to_bb_s:
-                                        is_giving_check_after_move = True
-                                else:
-                                    their_king_bb_promo = piece_bbs[11] if original_side == WHITE else piece_bbs[5]
-                                    their_king_sq_promo = get_lsb_index(their_king_bb_promo) if their_king_bb_promo else 0
-                                    if is_square_attacked(piece_bbs, occupancy_bbs, int(their_king_sq_promo), int(original_side)):
-                                        is_giving_check_after_move = True
-                            else:
-                                if check_sq_pawn_s & to_bb_s:
+                                if get_promotion_piece(move) == PROMO_KNIGHT and (check_sq_knight_s & to_bb_s):
                                     is_giving_check_after_move = True
+                            elif check_sq_pawn_s & to_bb_s:
+                                is_giving_check_after_move = True
                         elif base_piece_type == KNIGHT:
                             if check_sq_knight_s & to_bb_s:
                                 is_giving_check_after_move = True
@@ -2436,17 +2743,14 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
                                 if not (LINE_BB[from_sq, to_sq] & their_king_bb_s):
                                     is_giving_check_after_move = True
 
-                        if not is_giving_check_after_move and flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-                            their_king_bb_post = piece_bbs[11] if original_side == WHITE else piece_bbs[5]
-                            their_king_sq_post = get_lsb_index(their_king_bb_post) if their_king_bb_post else 0
-                            if is_square_attacked(piece_bbs, occupancy_bbs, int(their_king_sq_post), int(original_side)):
-                                is_giving_check_after_move = True
-
-                        if not is_giving_check_after_move and flag == SPECIAL_MOVE_FLAG_CASTLING:
-                            their_king_bb_castle = piece_bbs[11] if original_side == WHITE else piece_bbs[5]
-                            their_king_sq_castle = get_lsb_index(their_king_bb_castle) if their_king_bb_castle else 0
-                            if is_square_attacked(piece_bbs, occupancy_bbs, int(their_king_sq_castle), int(original_side)):
-                                is_giving_check_after_move = True
+                        if not is_giving_check_after_move and (
+                            (is_promotion and get_promotion_piece(move) != PROMO_KNIGHT)
+                            or flag == SPECIAL_MOVE_FLAG_EN_PASSANT
+                            or flag == SPECIAL_MOVE_FLAG_CASTLING
+                        ):
+                            is_giving_check_after_move = is_square_attacked(
+                                piece_bbs, occupancy_bbs, int(their_king_sq_s), int(original_side)
+                            )
 
                     if is_giving_check_after_move:
                         lmr = max(0, lmr - 1)
@@ -2590,243 +2894,21 @@ def _search(piece_bbs, occupancy_bbs, game_state, depth, alpha, beta, search_con
     # ==========================================
     # STEP 21: Unified Move Stats Update (Stockfish 17/18 Step 21)
     # ==========================================
-    # If a move improved alpha (PV node or beta cutoff), update all history tables
-    # for best_move and penalize inferior searched moves with malus.
-    if final_flag != TT_FLAG_ALPHA and best_move != NO_MOVE and not is_exclusion_search:
-        # Phase 1a: linear bonus/malus
-        bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
-        malus = min(HISTORY_BONUS_SCALE * depth, HISTORY_MALUS_CAP)
-
-        # Node Width Scaling
-        if not is_pv:
-            bonus += bonus * (quiet_moves_tried_count + capture_moves_tried_count) // HISTORY_NODE_WIDTH_DIV
-
-        # --- Refutation Penalty ---
-        if ply > 0:
-            parent_was_capture = ss[ply - 1]['move_is_capture']
-            parent_move = ss[ply - 1]['move']
-            parent_aggressor = ss[ply - 1]['piece']
-
-            if (parent_move != NO_MOVE and parent_aggressor != -1
-                    and not parent_was_capture
-                    and get_special_move_flag(parent_move) != SPECIAL_MOVE_FLAG_PROMOTION):
-                parent_move_count = ss[ply - 1]['move_count']
-                parent_tt_hit = ss[ply - 1]['tt_hit']
-
-                if parent_move_count == 1 + (1 if parent_tt_hit else 0):
-                    update_continuation_histories_all(
-                        search_context, ply - 1, parent_move, parent_aggressor, -malus
-                    )
-
-        # --- Best Move Capture History Bonus ---
-        if best_is_capture and best_moved_piece != -1:
-            if best_victim_type != -1:
-                best_to_sq = get_to_square(best_move)
-                update_capture_history(search_context.capture_history, best_moved_piece, best_to_sq, best_victim_type, bonus)
-
-        # --- Capture Malus to all previous capture moves that failed low ---
-        cap_malus = malus * CAPTURE_MALUS_SCALE_NUM // CAPTURE_MALUS_SCALE_DEN
-        for c_idx in range(capture_moves_tried_count):
-            bad_cap_move = capture_moves_tried[c_idx]
-            if bad_cap_move == best_move:
-                continue
-            bad_cap_agg = capture_aggressor_tried[c_idx]
-            bad_cap_vic = capture_victim_tried[c_idx]
-            bad_cap_to = capture_tosq_tried[c_idx]
-            update_capture_history(search_context.capture_history, bad_cap_agg, bad_cap_to, bad_cap_vic, -cap_malus)
-
-        # --- Best Move Quiet History Bonus & Malus ---
-        if not best_is_capture and get_special_move_flag(best_move) != SPECIAL_MOVE_FLAG_PROMOTION and best_moved_piece != -1:
-            aggressor_type = best_moved_piece
-            best_to_sq = get_to_square(best_move)
-            best_from_sq = get_from_square(best_move)
-
-            # Apply Gravity Bonus to the best quiet move
-            update_history(search_context.history_table, aggressor_type, best_to_sq, bonus)
-            update_butterfly_history(search_context.butterfly_history, best_from_sq, best_to_sq, bonus)
-            update_pawn_history(search_context.pawn_history, pawn_key_idx, aggressor_type, best_to_sq, bonus)
-
-            # Continuation History Update (Bonus)
-            update_continuation_histories_all(
-                search_context, ply, best_move, aggressor_type, bonus
-            )
-
-            if ply < LOW_PLY_HISTORY_SIZE:
-                update_low_ply_history(search_context.low_ply_history, ply, best_move, bonus)
-
-            # Update Counter Move (Phase 1a: prev_piece x prev_to)
-            if ply > 0:
-                prev_move_played = ss[ply - 1]['move']
-                prev_piece_cm = ss[ply - 1]['piece']
-                if prev_move_played != NO_MOVE and prev_piece_cm != -1:
-                    search_context.counter_moves[prev_piece_cm, get_to_square(prev_move_played)] = best_move
-
-            # Apply History Malus to all previous quiet moves that failed low
-            actual_malus = malus * HISTORY_QUIET_MALUS_SCALE_NUM // HISTORY_QUIET_MALUS_SCALE_DEN
-            for q_idx in range(quiet_moves_tried_count):
-                bad_move = quiet_moves_tried[q_idx]
-                if bad_move == best_move:
-                    continue
-                bad_from = get_from_square(bad_move)
-                bad_to = get_to_square(bad_move)
-                bad_aggressor = quiet_pieces_tried[q_idx]
-                if bad_aggressor == -1:
-                    continue
-                update_history(search_context.history_table, bad_aggressor, bad_to, -actual_malus)
-                update_butterfly_history(search_context.butterfly_history, bad_from, bad_to, -actual_malus)
-                update_pawn_history(search_context.pawn_history, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
-
-                # Continuation History Update (Malus)
-                update_continuation_histories_all(
-                    search_context, ply, bad_move, bad_aggressor, -actual_malus
-                )
-
-                update_low_ply_history(search_context.low_ply_history, ply, bad_move, -actual_malus)
-
-                actual_malus = actual_malus * HISTORY_QUIET_MALUS_DECAY_NUM // HISTORY_QUIET_MALUS_DECAY_DEN
-
-    # --- Opponent Move Bonus (Fail-Low / Alpha Flag Bonus) ---
-    elif (final_flag == TT_FLAG_ALPHA and not is_exclusion_search
-          and ply > 0 and legal_moves_tried > FAIL_LOW_MIN_LEGAL_MOVES):
-        prev_move = ss[ply - 1]['move']
-        prev_piece = ss[ply - 1]['piece']
-
-        if prev_move != NO_MOVE and prev_piece != -1:
-            prev_to = get_to_square(prev_move)
-            if (not ss[ply - 1]['move_is_capture']
-                    and get_special_move_flag(prev_move) != SPECIAL_MOVE_FLAG_PROMOTION):
-                # Bug #23 fix + SF19 search.cpp:1594-1600: allow quiet pawn moves to receive
-                # main/butterfly/continuation bonuses; only pawn_history stays gated on non-pawns.
-                prev_from = get_from_square(prev_move)
-                base_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)
-                sub_bonus = base_bonus // 4
-
-                if (prev_piece % 6) != PAWN:
-                    pawn_key_idx = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
-                    update_pawn_history(search_context.pawn_history, pawn_key_idx, prev_piece, prev_to, sub_bonus)
-                update_history(search_context.history_table, prev_piece, prev_to, sub_bonus)
-                update_butterfly_history(search_context.butterfly_history, prev_from, prev_to, sub_bonus)
-                update_continuation_histories_all(search_context, ply - 1, prev_move, prev_piece, sub_bonus)
-            elif ss[ply - 1]['move_is_capture']:
-                # SF19 search.cpp:1604-1609: bonus for prior capture countermove that caused fail-low
-                prev_victim = ss[ply - 1]['captured_piece']
-                if prev_victim >= 0:
-                    update_capture_history(search_context.capture_history, prev_piece, prev_to, prev_victim, PRIOR_CAPTURE_FAIL_LOW_BONUS)
-
-    # --- Update Correction History ---
-    if (not is_exclusion_search and depth >= CORRECTION_HISTORY_UPDATE_DEPTH
-            and not is_currently_in_check and abs(max_eval) < MATE_SCORE - MAX_PLY):
-        # Only update if we have a valid static eval (raw_static_eval != -INFINITY)
-        if raw_static_eval != -INFINITY:
-            pawn_key = game_state[PAWN_KEY_INDEX]
-            minor_key = game_state[MINOR_KEY_INDEX]
-            np_white_key = game_state[NON_PAWN_KEY_WHITE_INDEX]
-            np_black_key = game_state[NON_PAWN_KEY_BLACK_INDEX]
-            side = game_state[0]
-            
-            # Bug #1 Part A: at ply > 0, best_move is set on move 1 even on fail-low
-            # (TT_FLAG_ALPHA), which previously made `best_move != NO_MOVE` unconditionally
-            # True and left negative correction history 100% dead code. Align with SF19
-            # search.cpp:1631-1637: a proven best move exists only when alpha was raised.
-            has_best_move = (final_flag != TT_FLAG_ALPHA) and (best_move != NO_MOVE)
-            is_capture_or_promo = False
-            if has_best_move:
-                to_sq = get_to_square(best_move)
-                move_flag = get_special_move_flag(best_move)
-                enemy_side = 1 - side
-                is_capture_or_promo = (
-                    ((occupancy_bbs[enemy_side] & BB_SQUARES[to_sq]) != 0)
-                    or (move_flag == SPECIAL_MOVE_FLAG_EN_PASSANT)
-                    or (move_flag == SPECIAL_MOVE_FLAG_PROMOTION)
-                )
-
-            # Bug #2: never train correction history against a lazy=True crude eval
-            # (missing tempo/pawns/king-safety/mobility/threats). Upgrade to full HCE
-            # on quiet depth >= 4 nodes that haven't upgraded yet; this also lets TT
-            # store the exact full static_eval below.
-            if not is_capture_or_promo and not static_eval_is_full:
-                raw_static_eval, _, _ = _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, False, search_context)
-                static_score = apply_correction_history_score(game_state, search_context, raw_static_eval, ply)
-                static_eval_is_full = True
-
-            if not is_capture_or_promo and (max_eval > static_score) == has_best_move:
-                # Based on static_score calculation of bonus
-                diff = max_eval - static_score
-                if diff != 0:
-                    bonus = trunc_div(
-                        diff * depth,
-                        (CORRECTION_BONUS_HAS_MOVE_DIV if has_best_move else CORRECTION_BONUS_NO_MOVE_DIV),
-                    )
-                    
-                    # Limit single bonus to 1/4 of the total limit
-                    bonus = min(max(bonus, -CORRECTION_HISTORY_LIMIT // 4), CORRECTION_HISTORY_LIMIT // 4)
-
-                    # Apply outer scaling (SF18: 1114 * bonus / 1024; we use OUTER_SCALE)
-                    bonus = trunc_div(bonus * CORRECTION_HISTORY_OUTER_SCALE, 1024)
-
-                    # Color-separated side-relative perspective for Pawn and Minor
-                    color_offset = np.uint64(side) << np.uint64(CORRECTION_COLOR_SHIFT)
-
-                    # Update Pawn Correction (color-separated, side-relative)
-                    idx_pawn = (pawn_key & np.uint64(CORRECTION_COLOR_MASK)) | color_offset
-                    curr_pawn = np.int32(search_context.pawn_correction_history[idx_pawn])
-                    search_context.pawn_correction_history[idx_pawn] = np.int16(
-                        curr_pawn + bonus - trunc_div(curr_pawn * abs(bonus), CORRECTION_HISTORY_LIMIT)
-                    )
-
-                    # Update Minor Correction (color-separated, side-relative)
-                    idx_minor = (minor_key & np.uint64(CORRECTION_COLOR_MASK)) | color_offset
-                    curr_minor = np.int32(search_context.minor_correction_history[idx_minor])
-                    scaled_minor_bonus = trunc_div(
-                        bonus * CORRECTION_MINOR_SCALE_NUM, CORRECTION_MINOR_SCALE_DEN
-                    )
-                    search_context.minor_correction_history[idx_minor] = np.int16(
-                        curr_minor + scaled_minor_bonus - trunc_div(curr_minor * abs(scaled_minor_bonus), CORRECTION_HISTORY_LIMIT)
-                    )
-
-                    # Update Non-Pawn Correction (side-exclusive, relative to Side to Move)
-                    scaled_np_bonus = trunc_div(
-                        bonus * CORRECTION_NP_SCALE_NUM, CORRECTION_NP_SCALE_DEN
-                    )
-                    if side == WHITE:
-                        idx_np = np_white_key & CORRECTION_HISTORY_MASK
-                        curr_np = search_context.non_pawn_correction_history_white[idx_np]
-                        search_context.non_pawn_correction_history_white[idx_np] = curr_np + scaled_np_bonus - trunc_div(curr_np * abs(scaled_np_bonus), CORRECTION_HISTORY_LIMIT)
-                    else:
-                        idx_np = np_black_key & CORRECTION_HISTORY_MASK
-                        curr_np = search_context.non_pawn_correction_history_black[idx_np]
-                        search_context.non_pawn_correction_history_black[idx_np] = curr_np + scaled_np_bonus - trunc_div(curr_np * abs(scaled_np_bonus), CORRECTION_HISTORY_LIMIT)
-
-                    # Update Continuation Correction History
-                    if ply > 0:
-                        m_prev = ss[ply - 1]['move']
-                        pc_prev = ss[ply - 1]['piece']
-                        if m_prev != NO_MOVE and pc_prev != -1:
-                            to_prev = get_to_square(m_prev)
-                            
-                            # Update 2-ply offset
-                            if ply >= 2:
-                                m_2 = ss[ply - 2]['move']
-                                pc_2 = ss[ply - 2]['piece']
-                                if m_2 != NO_MOVE and pc_2 != -1:
-                                    bonus_2 = trunc_div(
-                                        bonus * CORRECTION_CONT_2PLY_NUM, CORRECTION_CONT_SCALE_DEN
-                                    )
-                                    curr_val = search_context.continuation_correction_history[pc_2, get_to_square(m_2), pc_prev, to_prev]
-                                    search_context.continuation_correction_history[pc_2, get_to_square(m_2), pc_prev, to_prev] = \
-                                        curr_val + bonus_2 - trunc_div(curr_val * abs(bonus_2), CORRECTION_HISTORY_LIMIT)
-                                        
-                            # Update 4-ply offset
-                            if ply >= 4:
-                                m_4 = ss[ply - 4]['move']
-                                pc_4 = ss[ply - 4]['piece']
-                                if m_4 != NO_MOVE and pc_4 != -1:
-                                    bonus_4 = trunc_div(
-                                        bonus * CORRECTION_CONT_4PLY_NUM, CORRECTION_CONT_SCALE_DEN
-                                    )
-                                    curr_val = search_context.continuation_correction_history[pc_4, get_to_square(m_4), pc_prev, to_prev]
-                                    search_context.continuation_correction_history[pc_4, get_to_square(m_4), pc_prev, to_prev] = \
-                                        curr_val + bonus_4 - trunc_div(curr_val * abs(bonus_4), CORRECTION_HISTORY_LIMIT)
+    if not is_exclusion_search and (
+        (final_flag != TT_FLAG_ALPHA and best_move != NO_MOVE)
+        or (final_flag == TT_FLAG_ALPHA and ply > 0 and legal_moves_tried > FAIL_LOW_MIN_LEGAL_MOVES)
+        or (depth >= CORRECTION_HISTORY_UPDATE_DEPTH and not is_currently_in_check
+            and abs(max_eval) < MATE_SCORE - MAX_PLY and raw_static_eval != -INFINITY)
+    ):
+        raw_static_eval, static_eval_is_full = _update_post_search_heuristics(
+            piece_bbs, occupancy_bbs, game_state, search_context,
+            np.int32(depth), np.int32(ply), np.int32(final_flag), np.uint16(best_move),
+            bool(is_pv), bool(is_exclusion_search), bool(is_currently_in_check),
+            bool(best_is_capture), np.int32(best_moved_piece), np.int32(best_victim_type),
+            np.int32(quiet_moves_tried_count), np.int32(capture_moves_tried_count), np.int32(legal_moves_tried),
+            np.int32(max_eval), np.int32(raw_static_eval), np.int32(static_score),
+            bool(static_eval_is_full), np.uint64(pawn_key_idx),
+        )
 
     tt_score = max_eval
     if tt_score > MATE_IN_MAX_PLY: tt_score += ply
@@ -3313,6 +3395,12 @@ def warmup_search_jit(search_context=None):
             np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
             np.zeros((12, 64, 12, 64), dtype=np.int16),
         )
+    iterative_deepening_search(
+        p_bbs, o_bbs, g_state, 1,
+        {"optimum_time": 0, "maximum_time": 0},
+        search_context,
+        verbose=False,
+    )
     _lazy_smp_helper_loop_jit(
         p_bbs.copy(),
         o_bbs.copy(),
@@ -3323,12 +3411,6 @@ def warmup_search_jit(search_context=None):
         search_context.game_history,
         np.int32(0),
         np.uint8(0),
-    )
-    iterative_deepening_search(
-        p_bbs, o_bbs, g_state, 1,
-        {"optimum_time": 0, "maximum_time": 0},
-        search_context,
-        verbose=False,
     )
     return True
 

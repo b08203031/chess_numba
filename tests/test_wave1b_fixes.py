@@ -131,16 +131,18 @@ class TestBug2LazyEvalTTIsolation(unittest.TestCase):
         self.assertIn("static_eval_is_full = True", probe_block)
 
         corr_idx = src.index("# --- Update Correction History ---")
-        store_idx = src.index("store_tt(", corr_idx)
-        corr_block = src[corr_idx:store_idx]
+        corr_end = src.index("return np.int32(raw_static_eval), static_eval_is_full", corr_idx)
+        corr_block = src[corr_idx:corr_end]
         self.assertIn("if not is_capture_or_promo and not static_eval_is_full:", corr_block)
         self.assertLess(
             corr_block.index("if not is_capture_or_promo and not static_eval_is_full:"),
             corr_block.index("if not is_capture_or_promo and (max_eval > static_score) == has_best_move:"),
         )
+        step21_idx = src.index("# STEP 21: Unified Move Stats Update")
+        store_idx = src.index("store_tt(", step21_idx)
         self.assertIn(
             "if static_eval_is_full and raw_static_eval != -INFINITY and abs(raw_static_eval) < MATE_SCORE - MAX_PLY:",
-            corr_block,
+            src[step21_idx:store_idx],
         )
 
     def test_tt_static_eval_never_stores_lazy_crude_score(self):

@@ -10,6 +10,9 @@ from chess_engine.classical.constants import (
     DARK_SQUARES, LIGHT_SQUARES,
 )
 from chess_engine.classical.bitboard_utils import get_lsb_index, count_bits, FILE_MASKS, BB_SQUARES
+from chess_engine.classical.engine_types import (
+    piece_bbs_signature, occupancy_bbs_signature, game_state_signature,
+)
 from chess_engine.classical.move_generator import (
     get_bishop_attacks, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKS, is_square_attacked_with_occ,
 )
@@ -56,32 +59,36 @@ _KPK_MAX_INDEX = 2 * 24 * 64 * 64  # 196608
 _INVALID, _UNKNOWN, _DRAW, _WIN = 0, 1, 2, 4
 
 
+@numba.njit(cache=True, inline='always')
 def _kpk_index(us, bksq, wksq, psq):
     # SF11: bits 15-17 store RANK_7 - rank (rank 2..7 -> 5..0), i.e. 6 - rank_index
     return (
-        int(wksq)
-        | (int(bksq) << 6)
-        | (int(us) << 12)
-        | ((int(psq) & 7) << 13)
-        | ((6 - (int(psq) // 8)) << 15)
+        np.int64(wksq)
+        | (np.int64(bksq) << np.int64(6))
+        | (np.int64(us) << np.int64(12))
+        | ((np.int64(psq) & np.int64(7)) << np.int64(13))
+        | ((np.int64(6) - (np.int64(psq) // np.int64(8))) << np.int64(15))
     )
 
 
+@numba.njit(cache=True, inline='always')
 def _kpk_white_pawn_attacks(psq):
-    bb = 0
-    f, r = psq & 7, psq // 8
+    bb = np.uint64(0)
+    f = np.int64(psq) & np.int64(7)
+    r = np.int64(psq) // np.int64(8)
     if r < 7:
         if f > 0:
-            bb |= 1 << ((r + 1) * 8 + (f - 1))
+            bb |= np.uint64(1) << np.uint64((r + 1) * 8 + (f - 1))
         if f < 7:
-            bb |= 1 << ((r + 1) * 8 + (f + 1))
+            bb |= np.uint64(1) << np.uint64((r + 1) * 8 + (f + 1))
     return bb
 
 
-def _build_kpk_bitbase():
-    """Retrograde generation of KPK win bitbase (SF11-compatible)."""
-    king_att = [int(KING_ATTACKS[s]) for s in range(64)]
-    db = np.full(_KPK_MAX_INDEX, _UNKNOWN, dtype=np.uint8)
+@numba.njit(numba.uint32[::1](numba.uint64[::1]), cache=True, boundscheck=False, fastmath=True)
+def _build_kpk_bitbase_jit(king_att):
+    """Retrograde generation of KPK win bitbase (SF11-compatible, JIT-cached)."""
+    db = np.empty(_KPK_MAX_INDEX, dtype=np.uint8)
+    db[:] = _UNKNOWN
 
     for idx in range(_KPK_MAX_INDEX):
         wksq = idx & 0x3F
@@ -97,25 +104,25 @@ def _build_kpk_bitbase():
 
         if (abs((wksq // 8) - (bksq // 8)) <= 1 and abs((wksq & 7) - (bksq & 7)) <= 1
                 or wksq == psq or bksq == psq
-                or (us == 0 and (_kpk_white_pawn_attacks(psq) & (1 << bksq)))):
+                or (us == 0 and (_kpk_white_pawn_attacks(psq) & (np.uint64(1) << np.uint64(bksq))) != np.uint64(0))):
             db[idx] = _INVALID
             continue
 
         if us == 0 and prank == 6:
             promo = psq + 8
-            if wksq != promo and (abs((bksq // 8) - (promo // 8)) > 1 or abs((bksq & 7) - (promo & 7)) > 1
-                                  or (king_att[wksq] & (1 << promo))):
+            if (wksq != promo
+                    and (abs((bksq // 8) - (promo // 8)) > 1 or abs((bksq & 7) - (promo & 7)) > 1
+                         or (king_att[wksq] & (np.uint64(1) << np.uint64(promo))) != np.uint64(0))):
                 db[idx] = _WIN
                 continue
 
         if us == 1:
             # Black stalemate or captures undefended pawn
             safe = king_att[bksq] & ~(king_att[wksq] | _kpk_white_pawn_attacks(psq))
-            if safe == 0 or ((king_att[bksq] & (1 << psq)) and not (king_att[wksq] & (1 << psq))):
+            psq_bit = np.uint64(1) << np.uint64(psq)
+            if safe == np.uint64(0) or ((king_att[bksq] & psq_bit) != np.uint64(0) and (king_att[wksq] & psq_bit) == np.uint64(0)):
                 db[idx] = _DRAW
                 continue
-
-        db[idx] = _UNKNOWN
 
     # Iterate until fixpoint (SF11 needs ~15 cycles)
     changed = True
@@ -131,41 +138,47 @@ def _build_kpk_bitbase():
             prank = 6 - ((idx >> 15) & 7)
             psq = prank * 8 + pfile
 
-            r = _INVALID
+            r = np.int64(_INVALID)
             if us == 0:
-                good, bad = _WIN, _DRAW
+                good = np.int64(_WIN)
+                bad = np.int64(_DRAW)
                 b = king_att[wksq]
-                while b:
-                    to = (b & -b).bit_length() - 1
-                    b &= b - 1
-                    r |= int(db[_kpk_index(1, bksq, to, psq)])
+                while b != np.uint64(0):
+                    to = get_lsb_index(b)
+                    b &= b - np.uint64(1)
+                    r |= np.int64(db[_kpk_index(1, bksq, to, psq)])
                 if prank < 6:
-                    r |= int(db[_kpk_index(1, bksq, wksq, psq + 8)])
+                    r |= np.int64(db[_kpk_index(1, bksq, wksq, psq + 8)])
                 if prank == 1 and (psq + 8) != wksq and (psq + 8) != bksq:
-                    r |= int(db[_kpk_index(1, bksq, wksq, psq + 16)])
+                    r |= np.int64(db[_kpk_index(1, bksq, wksq, psq + 16)])
             else:
-                good, bad = _DRAW, _WIN
+                good = np.int64(_DRAW)
+                bad = np.int64(_WIN)
                 b = king_att[bksq]
-                while b:
-                    to = (b & -b).bit_length() - 1
-                    b &= b - 1
-                    r |= int(db[_kpk_index(0, to, wksq, psq)])
+                while b != np.uint64(0):
+                    to = get_lsb_index(b)
+                    b &= b - np.uint64(1)
+                    r |= np.int64(db[_kpk_index(0, to, wksq, psq)])
 
-            if r & good:
-                db[idx] = good
+            if (r & good) != 0:
+                db[idx] = np.uint8(good)
                 changed = True
-            elif not (r & _UNKNOWN):
-                db[idx] = bad
+            elif (r & _UNKNOWN) == 0:
+                db[idx] = np.uint8(bad)
                 changed = True
 
     bitbase = np.zeros(_KPK_MAX_INDEX // 32, dtype=np.uint32)
     for idx in range(_KPK_MAX_INDEX):
         if db[idx] == _WIN:
-            bitbase[idx // 32] |= np.uint32(1) << np.uint32(idx & 31)
+            bitbase[idx >> 5] |= np.uint32(1) << np.uint32(idx & 31)
     return bitbase
 
 
-KPK_BITBASE = _build_kpk_bitbase()
+def _build_kpk_bitbase():
+    return _build_kpk_bitbase_jit(KING_ATTACKS)
+
+
+KPK_BITBASE = _build_kpk_bitbase_jit(KING_ATTACKS)
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
@@ -275,7 +288,13 @@ def mate_kbnk(strong_king_sq, weak_king_sq, bishop_sq, knight_sq, occ_all, weak_
     return score if score < cap else cap
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.int32(
+        numba.int64, piece_bbs_signature, numba.int32,
+        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+    ),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def _eval_kxk(
     strong_side, piece_bbs, side_to_move,
     pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg,
@@ -636,7 +655,16 @@ def is_pawn_passed_on_the_fly(sq, side, enemy_pawns_bb):
     mask = WHITE_PASSED_PAWN_MASKS[sq] if side == 0 else BLACK_PASSED_PAWN_MASKS[sq]
     return (mask & enemy_pawns_bb) == np.uint64(0)
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+@numba.njit(
+    numba.int32(
+        piece_bbs_signature, occupancy_bbs_signature, game_state_signature,
+        numba.int64,
+        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+        numba.int32, numba.int32, numba.int64, numba.int64,
+    ),
+    cache=True, boundscheck=False, fastmath=True, inline='never',
+)
 def _get_specialized_scale_factor(
     piece_bbs, occupancy_bbs, game_state, strong_side,
     wp, wn, wb, wr, wq, bp, bn, bb, br, bq,
@@ -940,7 +968,16 @@ def _get_specialized_scale_factor(
     return np.int32(-1)
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(
+    numba.int32(
+        piece_bbs_signature, occupancy_bbs_signature, game_state_signature,
+        numba.int32, numba.int32,
+        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+        numba.int64, numba.int64,
+    ),
+    cache=True, boundscheck=False, fastmath=True,
+)
 def get_endgame_scale_factor_with_counts(
     piece_bbs, occupancy_bbs, game_state, phase, eg_score,
     wp, wn, wb, wr, wq, bp, bn, bb, br, bq, wk_sq, bk_sq,
