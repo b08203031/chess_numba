@@ -9,7 +9,7 @@ from chess_engine.classical.move import (
 )
 from chess_engine.classical.board_operations import make_move, unmake_move
 from chess_engine.classical.engine_types import (
-    piece_bbs_signature, occupancy_bbs_signature, game_state_signature
+    piece_bbs_signature, occupancy_bbs_signature, game_state_signature, njit_sig,
 )
 from chess_engine.classical.constants import BB_SQUARES, ROOK, QUEEN, BISHOP, KING, KNIGHT, PAWN
 import numba.types as nbt
@@ -239,352 +239,167 @@ def _precompute_pawn_attacks():
 _precompute_pawn_attacks()
 
 
-@numba.njit(
-    numba.boolean(piece_bbs_signature, occupancy_bbs_signature, numba.int64, numba.int64),
-    cache=True, boundscheck=False, fastmath=True,
-)
-def is_square_attacked(piece_bbs, occupancy_bbs, sq, attacker_side):
-    """
-    Checks if a given square is attacked by the specified side.
-    """
-    all_pieces_bb = occupancy_bbs[2]
-
-    if attacker_side == WHITE:
-        wp, wn, wb, wr, wq, wk = piece_bbs[0], piece_bbs[1], piece_bbs[2], piece_bbs[3], piece_bbs[4], piece_bbs[5]
-        if PAWN_ATTACKS[WHITE, sq] & wp: return True
-        if KING_ATTACKS[sq] & wk: return True
-        if KNIGHT_ATTACKS[sq] & wn: return True
-        diag_sliders = wb | wq
-        if (diag_sliders & BISHOP_RAYS[sq]) and (get_bishop_attacks(sq, all_pieces_bb) & diag_sliders):
-            return True
-        orth_sliders = wr | wq
-        if (orth_sliders & ROOK_RAYS[sq]) and (get_rook_attacks(sq, all_pieces_bb) & orth_sliders):
-            return True
-    else: # Attacker is BLACK
-        bp, bn, bb, br, bq, bk = piece_bbs[6], piece_bbs[7], piece_bbs[8], piece_bbs[9], piece_bbs[10], piece_bbs[11]
-        if PAWN_ATTACKS[BLACK, sq] & bp: return True
-        if KING_ATTACKS[sq] & bk: return True
-        if KNIGHT_ATTACKS[sq] & bn: return True
-        diag_sliders = bb | bq
-        if (diag_sliders & BISHOP_RAYS[sq]) and (get_bishop_attacks(sq, all_pieces_bb) & diag_sliders):
-            return True
-        orth_sliders = br | bq
-        if (orth_sliders & ROOK_RAYS[sq]) and (get_rook_attacks(sq, all_pieces_bb) & orth_sliders):
-            return True
-        
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _sq_attacked_core(piece_bbs, sq, occ, attacker_side):
+    """Core bitboard attack check for attacker_side against sq under custom occupancy occ."""
+    off = 0 if attacker_side == WHITE else 6
+    if PAWN_ATTACKS[attacker_side, sq] & piece_bbs[off + PAWN]:
+        return True
+    if KING_ATTACKS[sq] & piece_bbs[off + KING]:
+        return True
+    if KNIGHT_ATTACKS[sq] & piece_bbs[off + KNIGHT]:
+        return True
+    q_bb = piece_bbs[off + QUEEN]
+    diag = piece_bbs[off + BISHOP] | q_bb
+    if (diag & BISHOP_RAYS[sq]) and (get_bishop_attacks(sq, occ) & diag):
+        return True
+    orth = piece_bbs[off + ROOK] | q_bb
+    if (orth & ROOK_RAYS[sq]) and (get_rook_attacks(sq, occ) & orth):
+        return True
     return False
 
-@numba.njit(
-    numba.uint64(piece_bbs_signature, occupancy_bbs_signature, numba.int64),
-    cache=True, boundscheck=False, fastmath=True,
-)
+
+@numba.njit(numba.boolean(piece_bbs_signature, occupancy_bbs_signature, numba.int64, numba.int64), cache=True, boundscheck=False, fastmath=True)
+def is_square_attacked(piece_bbs, occupancy_bbs, sq, attacker_side):
+    """Return True if sq is attacked by attacker_side."""
+    return _sq_attacked_core(piece_bbs, sq, occupancy_bbs[2], attacker_side)
+
+
+@numba.njit(numba.uint64(piece_bbs_signature, occupancy_bbs_signature, numba.int64), cache=True, boundscheck=False, fastmath=True)
 def get_pinned_pieces(piece_bbs, occupancy_bbs, side):
-    """
-    Returns a bitboard of all pieces of 'side' that are pinned to their King
-    by enemy sliding pieces.
-    Optimized using bitboard operations and precomputed SQUARES_BETWEEN.
-    """
-    king_idx = KING if side == WHITE else (KING + 6)
-    king_bb = piece_bbs[king_idx]
-    if not king_bb: return np.uint64(0)
+    """Return bitboard of friendly pieces pinned to their King by enemy sliders."""
+    king_bb = piece_bbs[KING if side == WHITE else KING + 6]
+    if not king_bb:
+        return EMPTY
     king_sq = get_lsb_index(king_bb)
-
-    pinned = np.uint64(0)
-    occupied = occupancy_bbs[2]
-    own_pieces = occupancy_bbs[side]
-    enemy_offset = 6 if side == WHITE else 0
-
-    enemy_rooks = piece_bbs[ROOK + enemy_offset] | piece_bbs[QUEEN + enemy_offset]
-    enemy_bishops = piece_bbs[BISHOP + enemy_offset] | piece_bbs[QUEEN + enemy_offset]
-
-    # Orthogonal pinners: enemy rooks/queens on same rank or file as king
-    if enemy_rooks:
-        pinners = ROOK_RAYS[king_sq] & enemy_rooks
-        while pinners:
-            pinner_sq = get_lsb_index(pinners)
-            blockers = SQUARES_BETWEEN[king_sq, pinner_sq] & occupied
-            # If exactly one piece between king and pinner, and it belongs to side, it's pinned
-            if (blockers & own_pieces) and (blockers & (blockers - np.uint64(1))) == np.uint64(0):
-                pinned |= blockers
-            pinners &= pinners - np.uint64(1)
-
-    # Diagonal pinners: enemy bishops/queens on same diagonal as king
-    if enemy_bishops:
-        pinners = BISHOP_RAYS[king_sq] & enemy_bishops
-        while pinners:
-            pinner_sq = get_lsb_index(pinners)
-            blockers = SQUARES_BETWEEN[king_sq, pinner_sq] & occupied
-            if (blockers & own_pieces) and (blockers & (blockers - np.uint64(1))) == np.uint64(0):
-                pinned |= blockers
-            pinners &= pinners - np.uint64(1)
-
+    pinned = EMPTY
+    occupied, own_pieces = occupancy_bbs[2], occupancy_bbs[side]
+    enemy_off = 6 if side == WHITE else 0
+    enemy_q = piece_bbs[QUEEN + enemy_off]
+    pinners = (
+        (ROOK_RAYS[king_sq] & (piece_bbs[ROOK + enemy_off] | enemy_q))
+        | (BISHOP_RAYS[king_sq] & (piece_bbs[BISHOP + enemy_off] | enemy_q))
+    )
+    while pinners:
+        pinner_sq = get_lsb_index(pinners)
+        blockers = SQUARES_BETWEEN[king_sq, pinner_sq] & occupied
+        if (blockers & own_pieces) and (blockers & (blockers - np.uint64(1))) == EMPTY:
+            pinned |= blockers
+        pinners &= pinners - np.uint64(1)
     return pinned
 
-@numba.njit(
-    numba.boolean(piece_bbs_signature, numba.int64, numba.uint64, numba.int64),
-    cache=True, boundscheck=False, fastmath=True,
-)
+
+@njit_sig(numba.boolean(piece_bbs_signature, numba.int64, numba.uint64, numba.int64), cache=True, boundscheck=False, fastmath=True)
 def is_square_attacked_with_occ(piece_bbs, sq, occ, attacker_side):
-    """
-    Checks if a given square is attacked by the specified side,
-    using a CUSTOM occupancy bitboard instead of the actual occupancy.
-    
-    This is equivalent to SF18's attackers_to_exist(sq, occ, attacker_side).
-    Used for king move legality: check if the destination square is attacked
-    when the king's origin square is removed from the occupancy.
-    
-    Args:
-        piece_bbs: 12-element piece bitboard array
-        sq: target square index (0-63)
-        occ: custom occupancy bitboard (e.g. pieces() ^ from_sq for king moves)
-        attacker_side: side to check attacks from (WHITE=0 or BLACK=1)
-    
-    Returns:
-        bool: True if the square is attacked
-    """
-    if attacker_side == WHITE:
-        wp, wn, wb, wr, wq, wk = piece_bbs[0], piece_bbs[1], piece_bbs[2], piece_bbs[3], piece_bbs[4], piece_bbs[5]
-        if PAWN_ATTACKS[WHITE, sq] & wp: return True
-        if KING_ATTACKS[sq] & wk: return True
-        if KNIGHT_ATTACKS[sq] & wn: return True
-        diag_sliders = wb | wq
-        if (diag_sliders & BISHOP_RAYS[sq]) and (get_bishop_attacks(sq, occ) & diag_sliders):
-            return True
-        orth_sliders = wr | wq
-        if (orth_sliders & ROOK_RAYS[sq]) and (get_rook_attacks(sq, occ) & orth_sliders):
-            return True
-    else:
-        bp, bn, bb, br, bq, bk = piece_bbs[6], piece_bbs[7], piece_bbs[8], piece_bbs[9], piece_bbs[10], piece_bbs[11]
-        if PAWN_ATTACKS[BLACK, sq] & bp: return True
-        if KING_ATTACKS[sq] & bk: return True
-        if KNIGHT_ATTACKS[sq] & bn: return True
-        diag_sliders = bb | bq
-        if (diag_sliders & BISHOP_RAYS[sq]) and (get_bishop_attacks(sq, occ) & diag_sliders):
-            return True
-        orth_sliders = br | bq
-        if (orth_sliders & ROOK_RAYS[sq]) and (get_rook_attacks(sq, occ) & orth_sliders):
-            return True
-    
-    return False
+    """Return True if sq is attacked by attacker_side using custom occupancy occ."""
+    return _sq_attacked_core(piece_bbs, sq, occ, attacker_side)
+
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def get_blockers_for_king(piece_bbs, occupancy_bbs, king_side):
-    """
-    Computes all pieces (of EITHER side) that block slider attacks toward
-    king_side's king, plus the enemy pinners themselves.
-    
-    Equivalent to SF18's update_slider_blockers(Color c).
-    
-    Key difference from get_pinned_pieces():
-    - get_pinned_pieces() returns ONLY friendly pieces that are pinned.
-    - get_blockers_for_king() returns ALL single blockers on any slider ray
-      to the king, regardless of color. This is needed for discovered check
-      detection (a friendly piece can be a blocker for the ENEMY king).
-    
-    Args:
-        piece_bbs: 12-element piece bitboard array
-        occupancy_bbs: 3-element occupancy array [white, black, all]
-        king_side: the side whose king we're computing blockers for
-    
-    Returns:
-        (blockers, pinners) where:
-        - blockers: uint64 bitboard of all single-piece ray blockers
-        - pinners: uint64 bitboard of enemy sliders that pin through blockers
-    """
-    king_idx = KING if king_side == WHITE else (KING + 6)
-    king_bb = piece_bbs[king_idx]
+    """Return (blockers, pinners) for king_side (SF19 update_slider_blockers style)."""
+    king_bb = piece_bbs[KING if king_side == WHITE else KING + 6]
     if not king_bb:
-        return np.uint64(0), np.uint64(0)
+        return EMPTY, EMPTY
     king_sq = get_lsb_index(king_bb)
-
-    blockers = np.uint64(0)
-    pinners_bb = np.uint64(0)
-    occupied = occupancy_bbs[2]
-    own_pieces = occupancy_bbs[king_side]
-    enemy_offset = 6 if king_side == WHITE else 0
-
-    enemy_rooks = piece_bbs[ROOK + enemy_offset] | piece_bbs[QUEEN + enemy_offset]
-    enemy_bishops = piece_bbs[BISHOP + enemy_offset] | piece_bbs[QUEEN + enemy_offset]
-
-    # Bug #20: Exclude enemy snipers from occupancy (SF19 update_slider_blockers)
-    # and populate pinners_bb whenever a single blocker belongs to king_side.
-    rook_snipers = (ROOK_RAYS[king_sq] & enemy_rooks) if enemy_rooks else np.uint64(0)
-    bishop_snipers = (BISHOP_RAYS[king_sq] & enemy_bishops) if enemy_bishops else np.uint64(0)
-    all_snipers = rook_snipers | bishop_snipers
+    blockers = pinners_bb = EMPTY
+    occupied, own_pieces = occupancy_bbs[2], occupancy_bbs[king_side]
+    enemy_off = 6 if king_side == WHITE else 0
+    enemy_q = piece_bbs[QUEEN + enemy_off]
+    all_snipers = (
+        (ROOK_RAYS[king_sq] & (piece_bbs[ROOK + enemy_off] | enemy_q))
+        | (BISHOP_RAYS[king_sq] & (piece_bbs[BISHOP + enemy_off] | enemy_q))
+    )
     occ_no_snipers = occupied ^ all_snipers
-
     while all_snipers:
         sniper_sq = get_lsb_index(all_snipers)
-        between = SQUARES_BETWEEN[king_sq, sniper_sq]
-        b = between & occ_no_snipers
-        if b and (b & (b - np.uint64(1))) == np.uint64(0):
+        b = SQUARES_BETWEEN[king_sq, sniper_sq] & occ_no_snipers
+        if b and (b & (b - np.uint64(1))) == EMPTY:
             blockers |= b
             if b & own_pieces:
                 pinners_bb |= BB_SQUARES[sniper_sq]
         all_snipers &= all_snipers - np.uint64(1)
-
     return blockers, pinners_bb
 
-@numba.njit(
-    numba.boolean(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16),
-    cache=True, boundscheck=False, fastmath=True,
-)
+
+@njit_sig(numba.boolean(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16), cache=True, boundscheck=False, fastmath=True)
 def is_move_pseudo_legal(piece_bbs, occupancy_bbs, game_state, move):
-    """
-    Checks if a given move is pseudo-legal in the current position.
-    This is much faster than generating all moves and checking if it's in the list.
-    """
+    """Return True if encoded 16-bit move is pseudo-legal in the current position."""
     if move == 0:
         return False
-
-    from_sq = get_from_square(move)
-    to_sq = get_to_square(move)
-    special_flag = get_special_move_flag(move)
+    from_sq, to_sq, special_flag = get_from_square(move), get_to_square(move), get_special_move_flag(move)
     if special_flag != SPECIAL_MOVE_FLAG_PROMOTION and get_promotion_piece(move) != 0:
         return False
+
     side_to_move = game_state[0]
-
-    # Optimization: Unpack occupancy
-    white_pieces_bb = occupancy_bbs[0]
-    black_pieces_bb = occupancy_bbs[1]
     all_pieces_bb = occupancy_bbs[2]
-
-    own_pieces_bb = white_pieces_bb if side_to_move == WHITE else black_pieces_bb
-    opponent_pieces_bb = black_pieces_bb if side_to_move == WHITE else white_pieces_bb
-
-    from_bb = BB_SQUARES[from_sq]
-    to_bb = BB_SQUARES[to_sq]
-
-    # The piece must belong to the side to move
-    if not (from_bb & own_pieces_bb):
+    own_pieces_bb = occupancy_bbs[0] if side_to_move == WHITE else occupancy_bbs[1]
+    opponent_pieces_bb = occupancy_bbs[1] if side_to_move == WHITE else occupancy_bbs[0]
+    from_bb, to_bb = BB_SQUARES[from_sq], BB_SQUARES[to_sq]
+    if not (from_bb & own_pieces_bb) or (to_bb & own_pieces_bb):
         return False
 
-    # Cannot capture own piece
-    if to_bb & own_pieces_bb:
-        return False
-
-    # Find the piece type via zero-NRT O(1) mailbox lookup
     pc = int(mb_get(game_state, from_sq))
     offset = 0 if side_to_move == WHITE else 6
     if pc < offset or pc >= offset + 6:
         return False
     piece_type = pc - offset
 
-    # --- Castling ---
     if special_flag == SPECIAL_MOVE_FLAG_CASTLING:
         if piece_type != KING:
             return False
-            
-        castling_rights = game_state[1]
-        if side_to_move == WHITE:
-            if from_sq != 4: return False
-            if to_sq == 6: # Kingside
-                if not (castling_rights & 1): return False
-                if all_pieces_bb & 0x60: return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 4, BLACK): return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 5, BLACK): return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 6, BLACK): return False
-                return True
-            elif to_sq == 2: # Queenside
-                if not (castling_rights & 2): return False
-                if all_pieces_bb & 0xe: return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 4, BLACK): return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 3, BLACK): return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 2, BLACK): return False
-                return True
-            else:
-                return False
-        else: # BLACK
-            if from_sq != 60: return False
-            if to_sq == 62: # Kingside
-                if not (castling_rights & 4): return False
-                if all_pieces_bb & 0x6000000000000000: return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 60, WHITE): return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 61, WHITE): return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 62, WHITE): return False
-                return True
-            elif to_sq == 58: # Queenside
-                if not (castling_rights & 8): return False
-                if all_pieces_bb & 0xe00000000000000: return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 60, WHITE): return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 59, WHITE): return False
-                if is_square_attacked(piece_bbs, occupancy_bbs, 58, WHITE): return False
-                return True
-            else:
-                return False
+        king_sq, k_to, q_to, k_r, q_r, k_occ, q_occ, opp = (
+            (4, 6, 2, 1, 2, np.uint64(0x60), np.uint64(0xE), BLACK)
+            if side_to_move == WHITE
+            else (60, 62, 58, 4, 8, np.uint64(0x6000000000000000), np.uint64(0xE00000000000000), WHITE)
+        )
+        if from_sq != king_sq or (to_sq != k_to and to_sq != q_to):
+            return False
+        req_r, empty_mask = (k_r, k_occ) if to_sq == k_to else (q_r, q_occ)
+        if not (game_state[1] & req_r) or (all_pieces_bb & empty_mask):
+            return False
+        mid_sq = (king_sq + to_sq) >> 1
+        return not (
+            is_square_attacked(piece_bbs, occupancy_bbs, king_sq, opp)
+            or is_square_attacked(piece_bbs, occupancy_bbs, mid_sq, opp)
+            or is_square_attacked(piece_bbs, occupancy_bbs, to_sq, opp)
+        )
 
-    # --- Pawns ---
     if piece_type == PAWN:
-        if side_to_move == WHITE:
-            dir = 8
-            start_rank = 1
-            promo_rank = 7
-            attacks = PAWN_ATTACKS[WHITE, to_sq] # These are backwards attacks, meaning from where pawn could have come
-        else:
-            dir = -8
-            start_rank = 6
-            promo_rank = 0
-            attacks = PAWN_ATTACKS[BLACK, to_sq]
-            
-        is_promo = ((to_sq >> 3) == promo_rank)
-        
-        # Check promotion flag matches destination rank
-        if is_promo and special_flag != SPECIAL_MOVE_FLAG_PROMOTION: return False
-        if not is_promo and special_flag == SPECIAL_MOVE_FLAG_PROMOTION: return False
-
+        is_w = side_to_move == WHITE
+        d, start_rank, promo_rank = (8, 1, 7) if is_w else (-8, 6, 0)
+        attacks = PAWN_ATTACKS[WHITE if is_w else BLACK, to_sq]
+        is_promo = (to_sq >> 3) == promo_rank
+        if is_promo != (special_flag == SPECIAL_MOVE_FLAG_PROMOTION):
+            return False
         if special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
             ep_sq = game_state[2]
-            if ep_sq >= 64 or to_sq != ep_sq:
-                return False
-            if to_bb & all_pieces_bb:
+            if ep_sq >= 64 or to_sq != ep_sq or (to_bb & all_pieces_bb):
                 return False
             ep_cap_sq = (from_sq & 56) | (to_sq & 7)
-            enemy_pawn_idx = 6 if side_to_move == WHITE else 0
-            if not (piece_bbs[enemy_pawn_idx] & BB_SQUARES[ep_cap_sq]):
+            if not (piece_bbs[6 if is_w else 0] & BB_SQUARES[ep_cap_sq]):
                 return False
-            # Check if pawn can attack ep square
             return (attacks & from_bb) != 0
+        if from_sq + d == to_sq:
+            return not (to_bb & all_pieces_bb)
+        if (from_sq >> 3) == start_rank and from_sq + d * 2 == to_sq:
+            return not ((BB_SQUARES[from_sq + d] | to_bb) & all_pieces_bb)
+        return bool((attacks & from_bb) and (to_bb & opponent_pieces_bb))
 
-        # Push
-        if from_sq + dir == to_sq:
-            if to_bb & all_pieces_bb: return False
-            return True
-            
-        # Double push
-        if (from_sq >> 3) == start_rank and from_sq + dir * 2 == to_sq:
-            if (BB_SQUARES[from_sq + dir] | to_bb) & all_pieces_bb: return False
-            return True
-
-        # Capture
-        if (attacks & from_bb):
-            if to_bb & opponent_pieces_bb: return True
-            return False
-
+    if special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT or special_flag == SPECIAL_MOVE_FLAG_PROMOTION:
         return False
-
-    # --- En Passant flag on non-pawn ---
-    if special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-        return False
-        
-    # --- Promotion flag on non-pawn ---
-    if special_flag == SPECIAL_MOVE_FLAG_PROMOTION:
-        return False
-
-    # --- Leapers ---
     if piece_type == KNIGHT:
         return (KNIGHT_ATTACKS[from_sq] & to_bb) != 0
     if piece_type == KING:
         return (KING_ATTACKS[from_sq] & to_bb) != 0
-
-    # --- Sliders ---
     if piece_type == BISHOP:
         return (get_bishop_attacks(from_sq, all_pieces_bb) & to_bb) != 0
     if piece_type == ROOK:
         return (get_rook_attacks(from_sq, all_pieces_bb) & to_bb) != 0
     if piece_type == QUEEN:
         return (get_queen_attacks(from_sq, all_pieces_bb) & to_bb) != 0
-
     return False
+
 
 @numba.njit(cache=True, inline="always")
 def _emit_pawn_normal(bb, offset, moves_buffer, ply, move_count):
@@ -655,42 +470,43 @@ def _emit_pawn_maybe_promo(bb, offset, promo_rank_mask, moves_buffer, ply, move_
 def _emit_pawn_ep(ep_sq, pawns_bb, is_white, moves_buffer, ply, move_count):
     ep_target_bb = BB_SQUARES[np.uint8(ep_sq)]
     if is_white:
-        west_att = ((pawns_bb & NOT_A_FILE) << 7) & ep_target_bb
-        east_att = ((pawns_bb & NOT_H_FILE) << 9) & ep_target_bb
-        if west_att:
-            moves_buffer[ply, move_count] = encode_move(np.uint8(ep_sq - 7), np.uint8(ep_sq), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
-            move_count += 1
-        if east_att:
-            moves_buffer[ply, move_count] = encode_move(np.uint8(ep_sq - 9), np.uint8(ep_sq), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
-            move_count += 1
+        w_att, e_att = ((pawns_bb & NOT_A_FILE) << 7) & ep_target_bb, ((pawns_bb & NOT_H_FILE) << 9) & ep_target_bb
+        w_from, e_from = ep_sq - 7, ep_sq - 9
     else:
-        west_att = ((pawns_bb & NOT_H_FILE) >> 7) & ep_target_bb
-        east_att = ((pawns_bb & NOT_A_FILE) >> 9) & ep_target_bb
-        if west_att:
-            moves_buffer[ply, move_count] = encode_move(np.uint8(ep_sq + 7), np.uint8(ep_sq), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
-            move_count += 1
-        if east_att:
-            moves_buffer[ply, move_count] = encode_move(np.uint8(ep_sq + 9), np.uint8(ep_sq), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
-            move_count += 1
+        w_att, e_att = ((pawns_bb & NOT_H_FILE) >> 7) & ep_target_bb, ((pawns_bb & NOT_A_FILE) >> 9) & ep_target_bb
+        w_from, e_from = ep_sq + 7, ep_sq + 9
+    if w_att:
+        moves_buffer[ply, move_count] = encode_move(np.uint8(w_from), np.uint8(ep_sq), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+        move_count += 1
+    if e_att:
+        moves_buffer[ply, move_count] = encode_move(np.uint8(e_from), np.uint8(ep_sq), 0, SPECIAL_MOVE_FLAG_EN_PASSANT)
+        move_count += 1
     return move_count
 
 
 @numba.njit(cache=True, inline="always")
 def _emit_castling(is_white, castling_rights, all_pieces_bb, moves_buffer, ply, move_count):
-    if is_white:
-        if (castling_rights & 1) and not (all_pieces_bb & 0x60):
-            moves_buffer[ply, move_count] = encode_move(4, 6, 0, SPECIAL_MOVE_FLAG_CASTLING)
-            move_count += 1
-        if (castling_rights & 2) and not (all_pieces_bb & 0xE):
-            moves_buffer[ply, move_count] = encode_move(4, 2, 0, SPECIAL_MOVE_FLAG_CASTLING)
-            move_count += 1
-    else:
-        if (castling_rights & 4) and not (all_pieces_bb & 0x6000000000000000):
-            moves_buffer[ply, move_count] = encode_move(60, 62, 0, SPECIAL_MOVE_FLAG_CASTLING)
-            move_count += 1
-        if (castling_rights & 8) and not (all_pieces_bb & 0xE00000000000000):
-            moves_buffer[ply, move_count] = encode_move(60, 58, 0, SPECIAL_MOVE_FLAG_CASTLING)
-            move_count += 1
+    ksq, k_r, q_r, k_occ, q_occ = (
+        (4, 1, 2, np.uint64(0x60), np.uint64(0xE))
+        if is_white
+        else (60, 4, 8, np.uint64(0x6000000000000000), np.uint64(0xE00000000000000))
+    )
+    if (castling_rights & k_r) and not (all_pieces_bb & k_occ):
+        moves_buffer[ply, move_count] = encode_move(ksq, ksq + 2, 0, SPECIAL_MOVE_FLAG_CASTLING)
+        move_count += 1
+    if (castling_rights & q_r) and not (all_pieces_bb & q_occ):
+        moves_buffer[ply, move_count] = encode_move(ksq, ksq - 2, 0, SPECIAL_MOVE_FLAG_CASTLING)
+        move_count += 1
+    return move_count
+
+
+@numba.njit(cache=True, inline="always")
+def _emit_targets(from_sq, targets, moves_buffer, ply, move_count):
+    while targets:
+        to_sq = get_lsb_index(targets)
+        moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
+        move_count += 1
+        targets &= targets - np.uint64(1)
     return move_count
 
 
@@ -698,430 +514,323 @@ def _emit_castling(is_white, castling_rights, all_pieces_bb, moves_buffer, ply, 
 def _emit_king_moves(k_bb, target_mask, moves_buffer, ply, move_count):
     if k_bb:
         from_sq = get_lsb_index(k_bb)
-        targets = KING_ATTACKS[from_sq] & target_mask
-        while targets:
-            to_sq = get_lsb_index(targets)
-            moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
-            move_count += 1
-            targets &= targets - np.uint64(1)
+        move_count = _emit_targets(from_sq, KING_ATTACKS[from_sq] & target_mask, moves_buffer, ply, move_count)
     return move_count
 
 
 @numba.njit(cache=True, inline="always")
 def _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, target_mask, moves_buffer, ply, move_count):
-    """Emit N/B/R/Q pseudo-legal evasion moves targeting squares in target_mask."""
+    """Emit N/B/R/Q pseudo-legal moves targeting squares in target_mask."""
     bb = n_bb
     while bb:
         from_sq = get_lsb_index(bb)
-        targets = KNIGHT_ATTACKS[from_sq] & target_mask
-        while targets:
-            to_sq = get_lsb_index(targets)
-            moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
-            move_count += 1
-            targets &= targets - np.uint64(1)
+        move_count = _emit_targets(from_sq, KNIGHT_ATTACKS[from_sq] & target_mask, moves_buffer, ply, move_count)
         bb &= bb - np.uint64(1)
-
     bb = b_bb
     while bb:
         from_sq = get_lsb_index(bb)
         if BISHOP_RAYS[from_sq] & target_mask:
-            targets = get_bishop_attacks(from_sq, all_pieces_bb) & target_mask
-            while targets:
-                to_sq = get_lsb_index(targets)
-                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
-                move_count += 1
-                targets &= targets - np.uint64(1)
+            move_count = _emit_targets(from_sq, get_bishop_attacks(from_sq, all_pieces_bb) & target_mask, moves_buffer, ply, move_count)
         bb &= bb - np.uint64(1)
-
     bb = r_bb
     while bb:
         from_sq = get_lsb_index(bb)
         if ROOK_RAYS[from_sq] & target_mask:
-            targets = get_rook_attacks(from_sq, all_pieces_bb) & target_mask
-            while targets:
-                to_sq = get_lsb_index(targets)
-                moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
-                move_count += 1
-                targets &= targets - np.uint64(1)
+            move_count = _emit_targets(from_sq, get_rook_attacks(from_sq, all_pieces_bb) & target_mask, moves_buffer, ply, move_count)
         bb &= bb - np.uint64(1)
-
     bb = q_bb
     while bb:
         from_sq = get_lsb_index(bb)
-        targets = np.uint64(0)
+        targets = EMPTY
         if BISHOP_RAYS[from_sq] & target_mask:
             targets |= get_bishop_attacks(from_sq, all_pieces_bb)
         if ROOK_RAYS[from_sq] & target_mask:
             targets |= get_rook_attacks(from_sq, all_pieces_bb)
-        targets &= target_mask
-        while targets:
-            to_sq = get_lsb_index(targets)
-            moves_buffer[ply, move_count] = encode_move(from_sq, to_sq, 0, SPECIAL_MOVE_FLAG_NORMAL)
-            move_count += 1
-            targets &= targets - np.uint64(1)
+        move_count = _emit_targets(from_sq, targets & target_mask, moves_buffer, ply, move_count)
         bb &= bb - np.uint64(1)
-
     return move_count
 
 
-@numba.njit(
+@numba.njit(cache=True, inline="always")
+def _single_checker_slider_mask(king_sq, capture_target, piece_bbs, is_white):
+    """Return checking slider ray mask excluding checker square for single-checker evasions."""
+    opp_off = 6 if is_white else 0
+    enemy_sliders = piece_bbs[opp_off + BISHOP] | piece_bbs[opp_off + ROOK] | piece_bbs[opp_off + QUEEN]
+    if capture_target & enemy_sliders:
+        return LINE_BB[king_sq, get_lsb_index(capture_target)] & ~capture_target
+    return EMPTY
+
+
+@njit_sig(
     numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64),
     cache=True, boundscheck=False, fastmath=True,
 )
 def generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
-    """Generates all pseudo-legal moves into moves_buffer at ply; returns move count."""
+    """Generate all pseudo-legal moves into moves_buffer at ply; returns move count."""
     move_count = 0
-    side_to_move = game_state[0]
-    castling_rights = game_state[1]
-    en_passant_square = game_state[2]
-    is_white = side_to_move == WHITE
-
-    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
-     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
-    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
-
-    own_pieces_bb = white_pieces_bb if is_white else black_pieces_bb
-    opponent_pieces_bb = black_pieces_bb if is_white else white_pieces_bb
+    is_white = game_state[0] == WHITE
+    off = 0 if is_white else 6
+    all_pieces_bb = occupancy_bbs[2]
+    own_pieces_bb = occupancy_bbs[0 if is_white else 1]
+    opponent_pieces_bb = occupancy_bbs[1 if is_white else 0]
     empty_squares = ~all_pieces_bb
+    p_bb = piece_bbs[off]
 
     if is_white:
-        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb
         single_pushes = (p_bb << 8) & empty_squares
         double_pushes = ((single_pushes & RANK_3) << 8) & empty_squares
-        captures_west = ((p_bb & NOT_A_FILE) << 7) & opponent_pieces_bb
-        captures_east = ((p_bb & NOT_H_FILE) << 9) & opponent_pieces_bb
-        promo_rank = RANK_8
-        s_off, d_off, w_off, e_off = -8, -16, -7, -9
+        cap_w = ((p_bb & NOT_A_FILE) << 7) & opponent_pieces_bb
+        cap_e = ((p_bb & NOT_H_FILE) << 9) & opponent_pieces_bb
+        promo_rank, s_off, d_off, w_off, e_off = RANK_8, -8, -16, -7, -9
     else:
-        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb
         single_pushes = (p_bb >> 8) & empty_squares
         double_pushes = ((single_pushes & RANK_6) >> 8) & empty_squares
-        captures_west = ((p_bb & NOT_H_FILE) >> 7) & opponent_pieces_bb
-        captures_east = ((p_bb & NOT_A_FILE) >> 9) & opponent_pieces_bb
-        promo_rank = RANK_1
-        s_off, d_off, w_off, e_off = 8, 16, 7, 9
+        cap_w = ((p_bb & NOT_H_FILE) >> 7) & opponent_pieces_bb
+        cap_e = ((p_bb & NOT_A_FILE) >> 9) & opponent_pieces_bb
+        promo_rank, s_off, d_off, w_off, e_off = RANK_1, 8, 16, 7, 9
 
     move_count = _emit_pawn_maybe_promo(single_pushes, s_off, promo_rank, moves_buffer, ply, move_count)
     move_count = _emit_pawn_normal(double_pushes, d_off, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_maybe_promo(captures_west, w_off, promo_rank, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_maybe_promo(captures_east, e_off, promo_rank, moves_buffer, ply, move_count)
-    if en_passant_square != 64:
-        move_count = _emit_pawn_ep(en_passant_square, p_bb, is_white, moves_buffer, ply, move_count)
-    move_count = _emit_castling(is_white, castling_rights, all_pieces_bb, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_maybe_promo(cap_w, w_off, promo_rank, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_maybe_promo(cap_e, e_off, promo_rank, moves_buffer, ply, move_count)
+    if game_state[2] != 64:
+        move_count = _emit_pawn_ep(game_state[2], p_bb, is_white, moves_buffer, ply, move_count)
+    move_count = _emit_castling(is_white, game_state[1], all_pieces_bb, moves_buffer, ply, move_count)
 
     non_own = ~own_pieces_bb
-    move_count = _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, non_own, moves_buffer, ply, move_count)
-    return _emit_king_moves(k_bb, non_own, moves_buffer, ply, move_count)
+    move_count = _emit_piece_evasions(
+        piece_bbs[off + KNIGHT], piece_bbs[off + BISHOP], piece_bbs[off + ROOK], piece_bbs[off + QUEEN],
+        all_pieces_bb, non_own, moves_buffer, ply, move_count,
+    )
+    return _emit_king_moves(piece_bbs[off + KING], non_own, moves_buffer, ply, move_count)
 
 
-@numba.njit(
+@njit_sig(
     numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64),
     cache=True, boundscheck=False, fastmath=True,
 )
 def generate_evasions_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
-    """
-    Generate pseudo-legal check evasions directly (SF19 movegen.cpp:207-240 style).
-    Excludes moves that cannot resolve check (non-blocking/non-capturing pieces, castling,
-    non-king moves on double check, and king moves along checking slider rays).
-    """
+    """Generate pseudo-legal check evasions directly (SF19 movegen style)."""
     move_count = 0
-    side_to_move = game_state[0]
-    en_passant_square = game_state[2]
-
-    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
-     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
-    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
-
-    own_pieces_bb = white_pieces_bb if side_to_move == WHITE else black_pieces_bb
+    side_to_move, en_passant_square = game_state[0], game_state[2]
+    is_white = side_to_move == WHITE
+    off, enemy_side, opp_off = (0, BLACK, 6) if is_white else (6, WHITE, 0)
+    own_pieces_bb, all_pieces_bb = occupancy_bbs[side_to_move], occupancy_bbs[2]
     empty_squares = ~all_pieces_bb
-    king_bb = wk_bb if side_to_move == WHITE else bk_bb
+    king_bb = piece_bbs[off + KING]
     if not king_bb:
         return 0
     king_sq = get_lsb_index(king_bb)
 
-    enemy_side = 1 - side_to_move
-    if side_to_move == WHITE:
-        ep_p, ep_n, ep_b, ep_r, ep_q, ep_k = bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb
-    else:
-        ep_p, ep_n, ep_b, ep_r, ep_q, ep_k = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb
-
-    diag_sliders = ep_b | ep_q
-    orth_sliders = ep_r | ep_q
+    ep_q = piece_bbs[opp_off + QUEEN]
+    diag_sliders, orth_sliders = piece_bbs[opp_off + BISHOP] | ep_q, piece_bbs[opp_off + ROOK] | ep_q
     checkers = (
-        (ep_p & PAWN_ATTACKS[enemy_side, king_sq])
-        | (ep_n & KNIGHT_ATTACKS[king_sq])
-        | (ep_k & KING_ATTACKS[king_sq])
+        (piece_bbs[opp_off + PAWN] & PAWN_ATTACKS[enemy_side, king_sq])
+        | (piece_bbs[opp_off + KNIGHT] & KNIGHT_ATTACKS[king_sq])
+        | (piece_bbs[opp_off + KING] & KING_ATTACKS[king_sq])
     )
     if diag_sliders & BISHOP_RAYS[king_sq]:
         checkers |= get_bishop_attacks(king_sq, all_pieces_bb) & diag_sliders
     if orth_sliders & ROOK_RAYS[king_sq]:
         checkers |= get_rook_attacks(king_sq, all_pieces_bb) & orth_sliders
 
-    slider_attacks = np.uint64(0)
+    slider_attacks = EMPTY
     sliders = checkers & (diag_sliders | orth_sliders)
     while sliders:
         s_sq = get_lsb_index(sliders)
         slider_attacks |= LINE_BB[king_sq, s_sq] & ~BB_SQUARES[s_sq]
         sliders &= sliders - np.uint64(1)
 
-    if checkers != np.uint64(0) and (checkers & (checkers - np.uint64(1))) == np.uint64(0):
-        checker_sq = get_lsb_index(checkers)
+    if checkers != EMPTY and (checkers & (checkers - np.uint64(1))) == EMPTY:
         capture_target = checkers
-        block_targets = SQUARES_BETWEEN[king_sq, checker_sq]
+        block_targets = SQUARES_BETWEEN[king_sq, get_lsb_index(checkers)]
         evasion_targets = capture_target | block_targets
-        is_white = side_to_move == WHITE
-
+        p_bb = piece_bbs[off + PAWN]
         if is_white:
-            p_bb, n_bb, b_bb, r_bb, q_bb = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb
-            all_single_pushes = (p_bb << 8) & empty_squares
-            double_pushes = ((all_single_pushes & RANK_3) << 8) & empty_squares & block_targets
-            single_pushes = all_single_pushes & block_targets
-            captures_west = ((p_bb & NOT_A_FILE) << 7) & capture_target
-            captures_east = ((p_bb & NOT_H_FILE) << 9) & capture_target
-            promo_rank = RANK_8
-            s_off, d_off, w_off, e_off = -8, -16, -7, -9
+            all_single = (p_bb << 8) & empty_squares
+            double_pushes = ((all_single & RANK_3) << 8) & empty_squares & block_targets
+            cap_w = ((p_bb & NOT_A_FILE) << 7) & capture_target
+            cap_e = ((p_bb & NOT_H_FILE) << 9) & capture_target
+            promo_rank, s_off, d_off, w_off, e_off = RANK_8, -8, -16, -7, -9
         else:
-            p_bb, n_bb, b_bb, r_bb, q_bb = bp_bb, bn_bb, bb_bb, br_bb, bq_bb
-            all_single_pushes = (p_bb >> 8) & empty_squares
-            double_pushes = ((all_single_pushes & RANK_6) >> 8) & empty_squares & block_targets
-            single_pushes = all_single_pushes & block_targets
-            captures_west = ((p_bb & NOT_H_FILE) >> 7) & capture_target
-            captures_east = ((p_bb & NOT_A_FILE) >> 9) & capture_target
-            promo_rank = RANK_1
-            s_off, d_off, w_off, e_off = 8, 16, 7, 9
+            all_single = (p_bb >> 8) & empty_squares
+            double_pushes = ((all_single & RANK_6) >> 8) & empty_squares & block_targets
+            cap_w = ((p_bb & NOT_H_FILE) >> 7) & capture_target
+            cap_e = ((p_bb & NOT_A_FILE) >> 9) & capture_target
+            promo_rank, s_off, d_off, w_off, e_off = RANK_1, 8, 16, 7, 9
+        single_pushes = all_single & block_targets
 
         move_count = _emit_pawn_maybe_promo(single_pushes, s_off, promo_rank, moves_buffer, ply, move_count)
         move_count = _emit_pawn_normal(double_pushes, d_off, moves_buffer, ply, move_count)
-        move_count = _emit_pawn_maybe_promo(captures_west, w_off, promo_rank, moves_buffer, ply, move_count)
-        move_count = _emit_pawn_maybe_promo(captures_east, e_off, promo_rank, moves_buffer, ply, move_count)
-
+        move_count = _emit_pawn_maybe_promo(cap_w, w_off, promo_rank, moves_buffer, ply, move_count)
+        move_count = _emit_pawn_maybe_promo(cap_e, e_off, promo_rank, moves_buffer, ply, move_count)
         if en_passant_square != 64:
-            ep_target_bb = BB_SQUARES[np.uint8(en_passant_square)]
-            ep_cap_bb = BB_SQUARES[np.uint8(en_passant_square + s_off)]
-            if ((ep_target_bb & block_targets) | (ep_cap_bb & capture_target)) != np.uint64(0):
+            if ((BB_SQUARES[np.uint8(en_passant_square)] & block_targets) | (BB_SQUARES[np.uint8(en_passant_square + s_off)] & capture_target)) != EMPTY:
                 move_count = _emit_pawn_ep(en_passant_square, p_bb, is_white, moves_buffer, ply, move_count)
-
         move_count = _emit_piece_evasions(
-            n_bb, b_bb, r_bb, q_bb, all_pieces_bb, evasion_targets, moves_buffer, ply, move_count
+            piece_bbs[off + KNIGHT], piece_bbs[off + BISHOP], piece_bbs[off + ROOK], piece_bbs[off + QUEEN],
+            all_pieces_bb, evasion_targets, moves_buffer, ply, move_count,
         )
 
     return _emit_king_moves(king_bb, ~own_pieces_bb & ~slider_attacks, moves_buffer, ply, move_count)
 
 
-@numba.njit(
+@njit_sig(
     numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64, numba.int64, numba.uint64),
     cache=True, boundscheck=False, fastmath=True,
 )
 def generate_evasion_captures_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply, checker_count, evasion_targets):
-    """
-    Generate pseudo-legal capture/queen-promotion evasions for staged MovePicker while in check.
-    Exact disjoint complement of generate_evasion_quiets_buffer.
-    """
+    """Generate pseudo-legal capture/queen-promotion evasions (complement of evasion quiets)."""
     move_count = 0
-    side_to_move = game_state[0]
+    is_white = game_state[0] == WHITE
     en_passant_square = game_state[2]
-
-    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
-     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
-    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
-
-    opponent_pieces_bb = black_pieces_bb if side_to_move == WHITE else white_pieces_bb
+    off = 0 if is_white else 6
+    opponent_pieces_bb = occupancy_bbs[1 if is_white else 0]
+    all_pieces_bb = occupancy_bbs[2]
     empty_squares = ~all_pieces_bb
-    king_bb = wk_bb if side_to_move == WHITE else bk_bb
+    king_bb = piece_bbs[off + KING]
     if not king_bb:
         return 0
     king_sq = get_lsb_index(king_bb)
 
-    slider_attacks = np.uint64(0)
+    slider_attacks = EMPTY
     if checker_count == 1:
         capture_target = evasion_targets & opponent_pieces_bb
         block_targets = evasion_targets & empty_squares
-
-        if side_to_move == WHITE:
-            enemy_sliders = bb_bb | br_bb | bq_bb
-        else:
-            enemy_sliders = wb_bb | wr_bb | wq_bb
-        if capture_target & enemy_sliders:
-            checker_sq = get_lsb_index(capture_target)
-            slider_attacks = LINE_BB[king_sq, checker_sq] & ~capture_target
-
-        is_white = side_to_move == WHITE
+        slider_attacks = _single_checker_slider_mask(king_sq, capture_target, piece_bbs, is_white)
+        p_bb = piece_bbs[off + PAWN]
         if is_white:
-            p_bb, n_bb, b_bb, r_bb, q_bb = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb
             promo_pushes = ((p_bb << 8) & empty_squares & block_targets) & RANK_8
-            captures_west = ((p_bb & NOT_A_FILE) << 7) & capture_target
-            captures_east = ((p_bb & NOT_H_FILE) << 9) & capture_target
-            promo_rank = RANK_8
-            s_off, w_off, e_off = -8, -7, -9
+            cap_w = ((p_bb & NOT_A_FILE) << 7) & capture_target
+            cap_e = ((p_bb & NOT_H_FILE) << 9) & capture_target
+            promo_rank, s_off, w_off, e_off = RANK_8, -8, -7, -9
         else:
-            p_bb, n_bb, b_bb, r_bb, q_bb = bp_bb, bn_bb, bb_bb, br_bb, bq_bb
             promo_pushes = ((p_bb >> 8) & empty_squares & block_targets) & RANK_1
-            captures_west = ((p_bb & NOT_H_FILE) >> 7) & capture_target
-            captures_east = ((p_bb & NOT_A_FILE) >> 9) & capture_target
-            promo_rank = RANK_1
-            s_off, w_off, e_off = 8, 7, 9
+            cap_w = ((p_bb & NOT_H_FILE) >> 7) & capture_target
+            cap_e = ((p_bb & NOT_A_FILE) >> 9) & capture_target
+            promo_rank, s_off, w_off, e_off = RANK_1, 8, 7, 9
 
         move_count = _emit_pawn_queen_promos(promo_pushes, s_off, moves_buffer, ply, move_count)
-        move_count = _emit_pawn_promos(captures_west & promo_rank, w_off, moves_buffer, ply, move_count)
-        move_count = _emit_pawn_promos(captures_east & promo_rank, e_off, moves_buffer, ply, move_count)
-        move_count = _emit_pawn_normal(captures_west & ~promo_rank, w_off, moves_buffer, ply, move_count)
-        move_count = _emit_pawn_normal(captures_east & ~promo_rank, e_off, moves_buffer, ply, move_count)
-
+        move_count = _emit_pawn_promos(cap_w & promo_rank, w_off, moves_buffer, ply, move_count)
+        move_count = _emit_pawn_promos(cap_e & promo_rank, e_off, moves_buffer, ply, move_count)
+        move_count = _emit_pawn_normal(cap_w & ~promo_rank, w_off, moves_buffer, ply, move_count)
+        move_count = _emit_pawn_normal(cap_e & ~promo_rank, e_off, moves_buffer, ply, move_count)
         if en_passant_square != 64:
-            ep_target_bb = BB_SQUARES[np.uint8(en_passant_square)]
-            ep_cap_bb = BB_SQUARES[np.uint8(en_passant_square + s_off)]
-            if ((ep_target_bb & block_targets) | (ep_cap_bb & capture_target)) != np.uint64(0):
+            if ((BB_SQUARES[np.uint8(en_passant_square)] & block_targets) | (BB_SQUARES[np.uint8(en_passant_square + s_off)] & capture_target)) != EMPTY:
                 move_count = _emit_pawn_ep(en_passant_square, p_bb, is_white, moves_buffer, ply, move_count)
-
         move_count = _emit_piece_evasions(
-            n_bb, b_bb, r_bb, q_bb, all_pieces_bb, capture_target, moves_buffer, ply, move_count
+            piece_bbs[off + KNIGHT], piece_bbs[off + BISHOP], piece_bbs[off + ROOK], piece_bbs[off + QUEEN],
+            all_pieces_bb, capture_target, moves_buffer, ply, move_count,
         )
 
     return _emit_king_moves(king_bb, opponent_pieces_bb & ~slider_attacks, moves_buffer, ply, move_count)
 
 
-@numba.njit(
+@njit_sig(
     numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64, numba.int64, numba.int64, numba.uint64),
     cache=True, boundscheck=False, fastmath=True,
 )
 def generate_evasion_quiets_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply, start_idx, checker_count, evasion_targets):
-    """
-    Generate pseudo-legal quiet check evasions (and quiet underpromotions) starting at start_idx.
-    Exact disjoint complement of generate_evasion_captures_buffer.
-    """
+    """Generate pseudo-legal quiet evasions & underpromotions starting at start_idx."""
     move_count = start_idx
-    side_to_move = game_state[0]
-
-    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
-     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
-    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
-
-    opponent_pieces_bb = black_pieces_bb if side_to_move == WHITE else white_pieces_bb
+    is_white = game_state[0] == WHITE
+    off = 0 if is_white else 6
+    opponent_pieces_bb = occupancy_bbs[1 if is_white else 0]
+    all_pieces_bb = occupancy_bbs[2]
     empty_squares = ~all_pieces_bb
-    king_bb = wk_bb if side_to_move == WHITE else bk_bb
+    king_bb = piece_bbs[off + KING]
     if not king_bb:
         return move_count
     king_sq = get_lsb_index(king_bb)
 
-    slider_attacks = np.uint64(0)
+    slider_attacks = EMPTY
     if checker_count == 1:
         capture_target = evasion_targets & opponent_pieces_bb
         block_targets = evasion_targets & empty_squares
-
-        if side_to_move == WHITE:
-            enemy_sliders = bb_bb | br_bb | bq_bb
-        else:
-            enemy_sliders = wb_bb | wr_bb | wq_bb
-        if capture_target & enemy_sliders:
-            checker_sq = get_lsb_index(capture_target)
-            slider_attacks = LINE_BB[king_sq, checker_sq] & ~capture_target
-
-        if block_targets != np.uint64(0):
-            if side_to_move == WHITE:
-                n_bb, b_bb, r_bb, q_bb = wn_bb, wb_bb, wr_bb, wq_bb
-                all_single_pushes = (wp_bb << 8) & empty_squares
-                double_pushes = ((all_single_pushes & RANK_3) << 8) & empty_squares & block_targets
-                single_pushes = all_single_pushes & block_targets
-                promo_rank = RANK_8
-                s_off, d_off = -8, -16
+        slider_attacks = _single_checker_slider_mask(king_sq, capture_target, piece_bbs, is_white)
+        if block_targets != EMPTY:
+            p_bb = piece_bbs[off + PAWN]
+            if is_white:
+                all_single = (p_bb << 8) & empty_squares
+                double_pushes = ((all_single & RANK_3) << 8) & empty_squares & block_targets
+                promo_rank, s_off, d_off = RANK_8, -8, -16
             else:
-                n_bb, b_bb, r_bb, q_bb = bn_bb, bb_bb, br_bb, bq_bb
-                all_single_pushes = (bp_bb >> 8) & empty_squares
-                double_pushes = ((all_single_pushes & RANK_6) >> 8) & empty_squares & block_targets
-                single_pushes = all_single_pushes & block_targets
-                promo_rank = RANK_1
-                s_off, d_off = 8, 16
-
+                all_single = (p_bb >> 8) & empty_squares
+                double_pushes = ((all_single & RANK_6) >> 8) & empty_squares & block_targets
+                promo_rank, s_off, d_off = RANK_1, 8, 16
+            single_pushes = all_single & block_targets
             move_count = _emit_pawn_normal(single_pushes & ~promo_rank, s_off, moves_buffer, ply, move_count)
             move_count = _emit_pawn_underpromos(single_pushes & promo_rank, s_off, moves_buffer, ply, move_count)
             move_count = _emit_pawn_normal(double_pushes, d_off, moves_buffer, ply, move_count)
             move_count = _emit_piece_evasions(
-                n_bb, b_bb, r_bb, q_bb, all_pieces_bb, block_targets, moves_buffer, ply, move_count
+                piece_bbs[off + KNIGHT], piece_bbs[off + BISHOP], piece_bbs[off + ROOK], piece_bbs[off + QUEEN],
+                all_pieces_bb, block_targets, moves_buffer, ply, move_count,
             )
 
     return _emit_king_moves(king_bb, empty_squares & ~slider_attacks, moves_buffer, ply, move_count)
 
 
-@numba.njit(
+@njit_sig(
     numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64),
     cache=True, boundscheck=False, fastmath=True,
 )
 def generate_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
-    """
-    Generates all fully legal moves for the current position into the provided buffer at the given ply.
-    Returns the count of legal moves.
-    """
+    """Generate all legal moves into moves_buffer at ply; returns legal count."""
     side_to_move = game_state[0]
     opponent_side = 1 - side_to_move
-    king_bb = piece_bbs[5] if side_to_move == WHITE else piece_bbs[11]
+    king_bb = piece_bbs[5 if side_to_move == WHITE else 11]
     if king_bb:
         original_king_sq = get_lsb_index(king_bb)
         in_check = is_square_attacked(piece_bbs, occupancy_bbs, int(original_king_sq), int(opponent_side))
     else:
-        original_king_sq = np.int8(-1)
-        in_check = False
+        original_king_sq, in_check = np.int8(-1), False
 
     if in_check:
         move_count = generate_evasions_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply)
     else:
         move_count = generate_pseudo_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply)
 
-    legal_move_count = 0
+    legal_count = 0
     pinned = get_pinned_pieces(piece_bbs, occupancy_bbs, int(side_to_move))
     all_pieces_bb = occupancy_bbs[2]
     occ_without_king = all_pieces_bb ^ king_bb
 
     for i in range(move_count):
         move = moves_buffer[ply, i]
-        from_sq = get_from_square(move)
-        to_sq = get_to_square(move)
-        flag = get_special_move_flag(move)
-
+        from_sq, to_sq, flag = get_from_square(move), get_to_square(move), get_special_move_flag(move)
+        legal = False
         if in_check:
             if from_sq == original_king_sq:
-                if not is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king, opponent_side):
-                    moves_buffer[ply, legal_move_count] = move
-                    legal_move_count += 1
+                legal = not is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king, opponent_side)
             elif flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
-                if (pinned & BB_SQUARES[from_sq]) == np.uint64(0):
-                    moves_buffer[ply, legal_move_count] = move
-                    legal_move_count += 1
+                legal = (pinned & BB_SQUARES[from_sq]) == EMPTY
             else:
                 unmake_info = make_move(piece_bbs, occupancy_bbs, game_state, move)
-                if not is_square_attacked(piece_bbs, occupancy_bbs, int(original_king_sq), int(game_state[0])):
-                    moves_buffer[ply, legal_move_count] = move
-                    legal_move_count += 1
+                legal = not is_square_attacked(piece_bbs, occupancy_bbs, int(original_king_sq), int(game_state[0]))
                 unmake_move(piece_bbs, occupancy_bbs, game_state, move, unmake_info)
         else:
             if from_sq != original_king_sq and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
-                if (pinned & BB_SQUARES[from_sq]) == np.uint64(0) or (LINE_BB[from_sq, to_sq] & king_bb) != np.uint64(0):
-                    moves_buffer[ply, legal_move_count] = move
-                    legal_move_count += 1
+                legal = (pinned & BB_SQUARES[from_sq]) == EMPTY or (LINE_BB[from_sq, to_sq] & king_bb) != EMPTY
             elif from_sq == original_king_sq and flag != SPECIAL_MOVE_FLAG_CASTLING:
-                if not is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king, opponent_side):
-                    moves_buffer[ply, legal_move_count] = move
-                    legal_move_count += 1
+                legal = not is_square_attacked_with_occ(piece_bbs, to_sq, occ_without_king, opponent_side)
             elif flag == SPECIAL_MOVE_FLAG_CASTLING:
                 mid_sq = (from_sq + to_sq) >> 1
-                if (not is_square_attacked(piece_bbs, occupancy_bbs, int(mid_sq), int(opponent_side))
-                        and not is_square_attacked(piece_bbs, occupancy_bbs, int(to_sq), int(opponent_side))):
-                    moves_buffer[ply, legal_move_count] = move
-                    legal_move_count += 1
+                legal = (
+                    not is_square_attacked(piece_bbs, occupancy_bbs, int(mid_sq), int(opponent_side))
+                    and not is_square_attacked(piece_bbs, occupancy_bbs, int(to_sq), int(opponent_side))
+                )
             else:
                 ep_cap_sq = (from_sq & 56) | (to_sq & 7)
                 occ_ep = (all_pieces_bb ^ BB_SQUARES[from_sq] ^ BB_SQUARES[ep_cap_sq]) | BB_SQUARES[to_sq]
-                if not is_square_attacked_with_occ(piece_bbs, original_king_sq, occ_ep, opponent_side):
-                    moves_buffer[ply, legal_move_count] = move
-                    legal_move_count += 1
+                legal = not is_square_attacked_with_occ(piece_bbs, original_king_sq, occ_ep, opponent_side)
+        if legal:
+            moves_buffer[ply, legal_count] = move
+            legal_count += 1
+    return legal_count
 
-    return legal_move_count
- 
- 
+
 def generate_legal_moves(piece_bbs, occupancy_bbs, game_state):
-    """
-    Wrapper for generate_legal_moves_buffer to maintain compatibility.
-    Allocates a new array.
-    """
+    """Allocate an array and return all legal moves for the position."""
     moves = np.zeros((1, 256), dtype=np.uint16)
     count = generate_legal_moves_buffer(piece_bbs, occupancy_bbs, game_state, moves, 0)
     return moves[0, :count]
@@ -1129,91 +838,56 @@ def generate_legal_moves(piece_bbs, occupancy_bbs, game_state):
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def _is_in_check_jit(piece_bbs, occupancy_bbs, game_state):
-    """
-    Checks if the current side to move is in check.
-    """
+    """Return True if the side to move is currently in check."""
     side_to_move = game_state[0]
-    king_bb = piece_bbs[5] if side_to_move == WHITE else piece_bbs[11]
-    if king_bb == 0: # Should not happen in a legal position
+    king_bb = piece_bbs[5 if side_to_move == WHITE else 11]
+    if king_bb == 0:
         return False
-    king_sq = get_lsb_index(king_bb)
-    return is_square_attacked(piece_bbs, occupancy_bbs, int(king_sq), int(1 - side_to_move))
+    return is_square_attacked(piece_bbs, occupancy_bbs, int(get_lsb_index(king_bb)), int(1 - side_to_move))
+
 
 def is_in_check(piece_bbs, occupancy_bbs, game_state):
+    """Return True if the side to move is in check."""
     return _is_in_check_jit(piece_bbs, occupancy_bbs, game_state)
 
 
 @numba.njit(numba.boolean(piece_bbs_signature), cache=True, boundscheck=False, fastmath=True)
 def has_sufficient_material(piece_bbs):
-    """
-    Checks if either side has sufficient mating material.
-    If not, the position is a draw by insufficient material.
-    """
-    # Pawns, Rooks, Queens are sufficient material.
-    if (piece_bbs[0] | piece_bbs[3] | piece_bbs[4] |
-        piece_bbs[6] | piece_bbs[9] | piece_bbs[10]) != np.uint64(0):
+    """Return True if either side has sufficient mating material."""
+    if (piece_bbs[0] | piece_bbs[3] | piece_bbs[4] | piece_bbs[6] | piece_bbs[9] | piece_bbs[10]) != EMPTY:
         return True
-
-    # Count minor pieces (Knights, Bishops) using hardware-accelerated local popcount
-    w_knights = piece_bbs[1]
-    w_bishops = piece_bbs[2]
-    b_knights = piece_bbs[7]
-    b_bishops = piece_bbs[8]
-
-    wn_cnt = count_bits(w_knights)
-    wb_cnt = count_bits(w_bishops)
-    bn_cnt = count_bits(b_knights)
-    bb_cnt = count_bits(b_bishops)
-
-    w_minors = wn_cnt + wb_cnt
-    b_minors = bn_cnt + bb_cnt
-
-    # Either side has at least two minor pieces -> sufficient.
+    wb_cnt, bb_cnt = count_bits(piece_bbs[2]), count_bits(piece_bbs[8])
+    w_minors = count_bits(piece_bbs[1]) + wb_cnt
+    b_minors = count_bits(piece_bbs[7]) + bb_cnt
     if w_minors > 1 or b_minors > 1:
         return True
-
-    # Both sides have at least one minor piece (i.e. exactly 1 minor piece each:
-    # Knight vs Knight, Knight vs Bishop, Bishop vs Knight, Bishop vs Bishop).
     if w_minors == 1 and b_minors == 1:
-        # The ONLY 1-minor vs 1-minor dead position is Bishop vs Bishop of the same color.
         if wb_cnt == 1 and bb_cnt == 1:
-            light_squares = np.uint64(0x55AA55AA55AA55AA)
-            w_light = (w_bishops & light_squares) != np.uint64(0)
-            b_light = (b_bishops & light_squares) != np.uint64(0)
-            if w_light == b_light:
-                return False  # Same color bishops -> dead position (insufficient)
-            return True  # Opposite color bishops -> can mate
-        # Knight vs Knight, Knight vs Bishop, Bishop vs Knight -> can mate (sufficient)
+            light_sq = np.uint64(0x55AA55AA55AA55AA)
+            return ((piece_bbs[2] & light_sq) != EMPTY) != ((piece_bbs[8] & light_sq) != EMPTY)
         return True
-
-    # King + Bishop vs King, King + Knight vs King, King vs King -> insufficient.
     return False
 
 
-@numba.njit(
+@njit_sig(
     numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64, numba.int64),
     cache=True, boundscheck=False, fastmath=True,
 )
 def generate_pseudo_legal_quiets_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply, start_idx):
-    """Generates all pseudo-legal quiet moves (non-captures, non-queen-promotions) starting at start_idx."""
+    """Generate pseudo-legal quiet moves (and underpromotions) starting at start_idx."""
     move_count = start_idx
-    side_to_move = game_state[0]
-    castling_rights = game_state[1]
-    is_white = side_to_move == WHITE
-
-    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
-     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
+    is_white = game_state[0] == WHITE
+    off = 0 if is_white else 6
     all_pieces_bb = occupancy_bbs[2]
     empty_squares = ~all_pieces_bb
+    p_bb = piece_bbs[off + PAWN]
 
     if is_white:
-        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb
         single_pushes = (p_bb << 8) & empty_squares
         double_pushes = ((single_pushes & RANK_3) << 8) & empty_squares
         promo_rank = RANK_8
         s_off, d_off = -8, -16
     else:
-        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb
         single_pushes = (p_bb >> 8) & empty_squares
         double_pushes = ((single_pushes & RANK_6) >> 8) & empty_squares
         promo_rank = RANK_1
@@ -1222,49 +896,48 @@ def generate_pseudo_legal_quiets_buffer(piece_bbs, occupancy_bbs, game_state, mo
     move_count = _emit_pawn_normal(single_pushes & ~promo_rank, s_off, moves_buffer, ply, move_count)
     move_count = _emit_pawn_underpromos(single_pushes & promo_rank, s_off, moves_buffer, ply, move_count)
     move_count = _emit_pawn_normal(double_pushes, d_off, moves_buffer, ply, move_count)
-    move_count = _emit_castling(is_white, castling_rights, all_pieces_bb, moves_buffer, ply, move_count)
-    move_count = _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, empty_squares, moves_buffer, ply, move_count)
-    return _emit_king_moves(k_bb, empty_squares, moves_buffer, ply, move_count)
+    move_count = _emit_castling(is_white, game_state[1], all_pieces_bb, moves_buffer, ply, move_count)
+    move_count = _emit_piece_evasions(
+        piece_bbs[off + KNIGHT], piece_bbs[off + BISHOP], piece_bbs[off + ROOK], piece_bbs[off + QUEEN],
+        all_pieces_bb, empty_squares, moves_buffer, ply, move_count,
+    )
+    return _emit_king_moves(piece_bbs[off + KING], empty_squares, moves_buffer, ply, move_count)
 
 
-@numba.njit(
+@njit_sig(
     numba.int64(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16[:, ::1], numba.int64),
     cache=True, boundscheck=False, fastmath=True,
 )
 def generate_pseudo_legal_captures_buffer(piece_bbs, occupancy_bbs, game_state, moves_buffer, ply):
-    """Generates all pseudo-legal capture and queen-promotion moves into moves_buffer at ply."""
+    """Generate pseudo-legal capture and queen-promotion moves into moves_buffer at ply."""
     move_count = 0
-    side_to_move = game_state[0]
-    en_passant_square = game_state[2]
-    is_white = side_to_move == WHITE
-
-    (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
-     bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
-    white_pieces_bb, black_pieces_bb, all_pieces_bb = occupancy_bbs
-    opponent_pieces_bb = black_pieces_bb if is_white else white_pieces_bb
+    is_white = game_state[0] == WHITE
+    off = 0 if is_white else 6
+    opponent_pieces_bb = occupancy_bbs[1 if is_white else 0]
+    all_pieces_bb = occupancy_bbs[2]
+    p_bb = piece_bbs[off + PAWN]
 
     if is_white:
-        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb
         single_pushes = (p_bb << 8) & ~all_pieces_bb
-        captures_west = ((p_bb & NOT_A_FILE) << 7) & opponent_pieces_bb
-        captures_east = ((p_bb & NOT_H_FILE) << 9) & opponent_pieces_bb
-        promo_rank = RANK_8
-        s_off, w_off, e_off = -8, -7, -9
+        cap_w = ((p_bb & NOT_A_FILE) << 7) & opponent_pieces_bb
+        cap_e = ((p_bb & NOT_H_FILE) << 9) & opponent_pieces_bb
+        promo_rank, s_off, w_off, e_off = RANK_8, -8, -7, -9
     else:
-        p_bb, n_bb, b_bb, r_bb, q_bb, k_bb = bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb
         single_pushes = (p_bb >> 8) & ~all_pieces_bb
-        captures_west = ((p_bb & NOT_H_FILE) >> 7) & opponent_pieces_bb
-        captures_east = ((p_bb & NOT_A_FILE) >> 9) & opponent_pieces_bb
-        promo_rank = RANK_1
-        s_off, w_off, e_off = 8, 7, 9
+        cap_w = ((p_bb & NOT_H_FILE) >> 7) & opponent_pieces_bb
+        cap_e = ((p_bb & NOT_A_FILE) >> 9) & opponent_pieces_bb
+        promo_rank, s_off, w_off, e_off = RANK_1, 8, 7, 9
 
     move_count = _emit_pawn_queen_promos(single_pushes & promo_rank, s_off, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_promos(captures_west & promo_rank, w_off, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_promos(captures_east & promo_rank, e_off, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_normal(captures_west & ~promo_rank, w_off, moves_buffer, ply, move_count)
-    move_count = _emit_pawn_normal(captures_east & ~promo_rank, e_off, moves_buffer, ply, move_count)
-    if en_passant_square != 64:
-        move_count = _emit_pawn_ep(en_passant_square, p_bb, is_white, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_promos(cap_w & promo_rank, w_off, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_promos(cap_e & promo_rank, e_off, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_normal(cap_w & ~promo_rank, w_off, moves_buffer, ply, move_count)
+    move_count = _emit_pawn_normal(cap_e & ~promo_rank, e_off, moves_buffer, ply, move_count)
+    if game_state[2] != 64:
+        move_count = _emit_pawn_ep(game_state[2], p_bb, is_white, moves_buffer, ply, move_count)
 
-    move_count = _emit_piece_evasions(n_bb, b_bb, r_bb, q_bb, all_pieces_bb, opponent_pieces_bb, moves_buffer, ply, move_count)
-    return _emit_king_moves(k_bb, opponent_pieces_bb, moves_buffer, ply, move_count)
+    move_count = _emit_piece_evasions(
+        piece_bbs[off + KNIGHT], piece_bbs[off + BISHOP], piece_bbs[off + ROOK], piece_bbs[off + QUEEN],
+        all_pieces_bb, opponent_pieces_bb, moves_buffer, ply, move_count,
+    )
+    return _emit_king_moves(piece_bbs[off + KING], opponent_pieces_bb, moves_buffer, ply, move_count)

@@ -648,4 +648,22 @@ Warm 剩餘 **~85 s** 當時幾乎全是 **每 process 重編 `_search` + `quies
 1. **Eager Explicit-Signature Import 效應**：`@njit(explicit_sig, cache=True)` 會在 `import` 當下同步完成編譯；`search.py` 內含 6 個顯式簽名函式（`quiescence_search`、`_compute_in_check_evasion_info`、`_update_tt_fail_high_history`、`_update_post_search_heuristics`、`_search`、`_lazy_smp_helper_loop_jit`），因此若在冷快取下於多進程同時 `import chess_engine.classical.search` 會互相競爭寫入同一批 `.nbc` 並重複編譯，必須於 Wave 1–7 完成所有依賴快取後由 Wave 8 單次 `import` 完成（Wave 8a 單獨佔 **`180.06s`**，為目前主要冷編譯瓶頸，加上打包表於多個 `.nbc` 重複內嵌之 IR 體積）。
 2. **M4 後續目標**：程式碼總量壓縮至 **`<= 8,500` 行**（目標減半）、進一步拆解／精簡 `_search` 並結合平行子模組編譯將冷編譯壓縮至 **`<= 130s`**（目標 1/3），以及持續推進單核 NPS 至 **`>= 2.0x`**。
 
+### 6.13 M4 重構階段量測（2026-12-08）
+
+> [!NOTE]
+> 在 M3（`24831dd`）之上完成 **M4-A/B/C1/C2a**（精簡全 20 個既有 `classical/*.py` 並維持全部語義、契約與 `inline='always'` 關鍵熱路徑）與 **M4-C2b**（去內聯與拆解：`evaluation.py` 將 `evaluate_passed_pawns` / `_evaluate_attacks_mobility_threats_ew` / `_finish_tapered_eval` 改為 `inline='never'`；`search.py` 抽出 7 個非遞迴 `@njit_sig(..., inline='never')` 輔助函式、拆出 `_get_next_move_jit` + `get_next_move` 相容包裝、`endgame.py` 拆出 `_get_endgame_scale_factor_core` + `inline='always'` 外殼以相容 `tuner/tunable_eval.py`；`parallel_warmup.py` 改寫為拓撲 DAG 排程器、`313` 行）。`chess_engine/classical_old/` 與 `tuner/` 維持凍結未改動。
+
+| 項目 | 實測結果 |
+| :--- | :--- |
+| **行數變化（`chess_engine/classical/*.py`）** | `14,317 → 8,485` 行（共 22 檔，達成 **`<= 8,500` 行 / `-50.1%` vs Wave C-4 基準 `17,008`**；其中 `search.py` 壓縮至 `2,209` 行、`move_generator.py` `943`、`evaluation.py` `845`、`endgame.py` `672`、`search_heuristics.py` `555`、`constants.py` `541`、`parallel_warmup.py` `313`），全檔 `ast.parse` 通過、`CRCRLF=0`、`@njit` 內 `0` comprehension。 |
+| **拓撲 DAG 平行 Cold 編譯**（`python -m chess_engine.classical.parallel_warmup --clear-cache --workers 4`） | 清 `393` 檔後總計 **`141.92s`**（較 M1 `393.66s` **`-63.9%`**、較 M2 `374.63s` **`-62.1%`**、較 M3 `268.82s` **`-47.2%`**）：`DAG [endgame]=9.72s`、`DAG [evaluation]=9.06s`（自未去內聯前 `27.48s` 下降）、`DAG [eval_amt]=7.21s`、`DAG [quiescence_search]=13.95s`、`Main (_search)=87.44s`、`SMP (_lazy_smp)=6.35s`、`Verify (warmup_jit)=0.89s`；產出 **`310`** 個 `.nb[ic]`（**`99.45 MiB`**）、**`warnings=0`**。 |
+| **Warm 跨進程重載與 `.nbc` 稽核** | `import=3.07s`、`warmup_search_jit=0.67s`、總計 **`3.75s`**；`ROOK_ATTACKS.nbytes=819,200`；`search._search-1128.py310.1.nbc`（`6376.0 KiB`）、`search.quiescence_search-324.py310.1.nbc`（`3538.5 KiB`）、`search._lazy_smp_helper_loop_jit-1757.py310.1.nbc`（`5303.5 KiB`）全數 `b".numba.unresolved$" = 0`。 |
+| **搜尋樹等價與 50 FEN Depth-13**（對照凍結 `classical_old/`，`verify_parity_50_d13.py --mode parity --depth 13`） | **`50/50`（`0` 誤差）**，總節點數 `3,994,366`；1T 實測 New **`587,098` NPS**（`6.80s`）vs Old **`527,841` NPS**（`7.57s`），比值 **`1.112x`**。 |
+| **核心 `pytest` 單進程批次** | **`313 passed in 52.36s`**（排除同樣 8 檔：`test_diagnostics.py`、`test_search_param_registry.py`、`test_search_param_sweep.py`、`test_tunable_eval_parity.py`、`test_vision_and_assistant.py`、`test_tune_stats.py`、`test_puzzle_nn.py`、`test_nnue_validation.py`）。 |
+| **`main.py` UCI 端到端煙霧測試** | `OwnBook=true` (`go depth 8`)：`rc=0`、`uciok`、`readyok`、`bestmove e2e4`；`OwnBook=false` (`go depth 5`)：`rc=0`、`uciok`、`readyok`、`bestmove e2e3`（`1085` nodes、`cp 57`、`369 ms`）。 |
+
+**M4 關鍵 JIT 發現：**
+1. **高扇出評估 Helper 去內聯效益**：將 `evaluation.py` 的 `evaluate_passed_pawns`、`_evaluate_attacks_mobility_threats_ew` 與 `_finish_tapered_eval` 改為 `inline='never'` 後，`DAG [evaluation]` 冷編譯由 `27.48s` 降至 `9.06s`（並將 `_search` 主編譯降到 `87.44s`）。
+2. **Python→Native `uint64` 位元遮罩與 `@njit_sig` 相容邊界**：從 Python 呼叫具 `numba.uint64` 參數之 `@njit` 函式時須顯式轉型 `np.uint64(...)`（避免 MSB 設位整數在 Numba unboxing 階段被推導為 `float64`）；對 `tuner/tunable_eval.py` 呼叫之 `get_endgame_scale_factor_with_counts` 則以 `inline='always'` 外殼將動態參數與 `game_state` 讀值轉型後轉入單一快取核心 `_get_endgame_scale_factor_core`。
+
 （後續請在表格**追加**列，勿覆寫歷史數字；若方法變更請在 §5 註明。）
