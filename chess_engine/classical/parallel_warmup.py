@@ -85,8 +85,10 @@ def _w_bitboard_utils():
 def _w_material():
     import numpy as np
     import chess_engine.classical.constants as c
-    from chess_engine.classical.material import _probe_material_table_raw, _trunc_div, compute_imbalance
+    from chess_engine.classical.engine_types import compile_explicit
+    from chess_engine.classical.material import _fill_material_table_ptr, _probe_material_table_raw, _trunc_div, compute_imbalance
     from tune_eval_match.eval_weights import default_eval_weights
+    compile_explicit(_fill_material_table_ptr)
     ew = np.ascontiguousarray(default_eval_weights(c), dtype=np.int32)
     mt = np.zeros(8192, dtype=np.dtype([("key", np.uint64), ("ew_sig", np.uint64), ("mg_val", np.int32), ("eg_val", np.int32), ("npm", np.int32), ("phase", np.int32)]))
     args10 = (np.int32(8), np.int32(2), np.int32(2), np.int32(2), np.int32(1)) * 2
@@ -137,9 +139,9 @@ def _w_movegen_attacks():
     from chess_engine.classical.engine_types import compile_explicit
     from chess_engine.classical.fen_parser import parse_fen
     from chess_engine.classical import move_generator as mg
-    compile_explicit(mg.is_square_attacked_with_occ, mg.is_move_pseudo_legal)
+    compile_explicit(mg.is_square_attacked_with_occ_raw, mg.is_move_pseudo_legal_raw, mg.get_pinned_pieces_ptr, mg.get_blockers_for_king_ptr)
     p_bbs, o_bbs, g_state = parse_fen(KIWIPETE_FEN)
-    mg.is_square_attacked(p_bbs, o_bbs, np.int32(4), np.int32(1)); mg.get_pinned_pieces(p_bbs, o_bbs, np.int32(0)); mg.get_blockers_for_king(p_bbs, o_bbs, np.uint8(0))
+    mg.is_square_attacked(p_bbs, o_bbs, np.int32(4), np.int32(1))
     mg._is_in_check_jit(p_bbs, o_bbs, g_state); mg.has_sufficient_material(p_bbs); mg.get_queen_attacks(np.int64(27), o_bbs[2])
     return "movegen_attacks"
 
@@ -147,9 +149,10 @@ def _w_movegen_attacks():
 def _w_pawns():
     import numpy as np
     from chess_engine.classical.constants import PAWN_KEY_INDEX
-    from chess_engine.classical.engine_types import create_default_search_context
+    from chess_engine.classical.engine_types import compile_explicit, create_default_search_context
     from chess_engine.classical.fen_parser import parse_fen
-    from chess_engine.classical.pawns import evaluate_pawn_structure, evaluate_pawn_structure_raw, evaluate_piece_coordination
+    from chess_engine.classical.pawns import _evaluate_pawn_structure_miss_ptr, evaluate_pawn_structure, evaluate_pawn_structure_raw, evaluate_piece_coordination
+    compile_explicit(_evaluate_pawn_structure_miss_ptr)
     sc, (p_bbs, _, g_state) = create_default_search_context(1), parse_fen(KIWIPETE_FEN)
     evaluate_pawn_structure(p_bbs, np.uint8(g_state[1]), sc.eval_weights); evaluate_pawn_structure_raw(p_bbs, g_state[PAWN_KEY_INDEX], np.uint8(g_state[1]), sc.pawn_table, sc.eval_weights)
     evaluate_piece_coordination(p_bbs, (np.int32(8), np.int32(2), np.int32(2), np.int32(2), np.int32(1), np.int32(1)) * 2); return "pawns"
@@ -157,8 +160,10 @@ def _w_pawns():
 
 def _w_see():
     import numpy as np
+    from chess_engine.classical.engine_types import compile_explicit
     from chess_engine.classical.fen_parser import parse_fen
-    from chess_engine.classical.see import _see_ge_jit, _see_jit
+    from chess_engine.classical.see import _see_ge_core_raw, _see_ge_jit, _see_jit
+    compile_explicit(_see_ge_core_raw)
     p_bbs, o_bbs, _ = parse_fen(KIWIPETE_FEN)
     _see_jit(p_bbs, o_bbs, 0, 28, 35, np.uint64(0), np.uint64(0), 1, 0, 5); _see_ge_jit(p_bbs, o_bbs, 0, 28, 35, 0, np.uint64(0), np.uint64(0), 1, 0, 5); return "see"
 
@@ -166,11 +171,11 @@ def _w_see():
 def _w_endgame():
     import numpy as np
     from chess_engine.classical.constants import EG_MATERIAL_VALUES, MG_MATERIAL_VALUES
-    from chess_engine.classical.endgame import _eval_kxk, _get_endgame_scale_factor_core, _get_specialized_scale_factor, evaluate_special_endgame_with_material
+    from chess_engine.classical.endgame import _eval_kxk, _get_endgame_scale_factor_core, _get_specialized_scale_factor, evaluate_special_endgame_with_material, evaluate_special_endgame_with_material_ptr
     from chess_engine.classical.engine_types import compile_explicit
     from chess_engine.classical.fen_parser import parse_fen
-    from chess_engine.classical.move_generator import is_square_attacked_with_occ
-    compile_explicit(is_square_attacked_with_occ); compile_explicit(_eval_kxk, _get_specialized_scale_factor, _get_endgame_scale_factor_core)
+    from chess_engine.classical.move_generator import is_square_attacked_with_occ_raw
+    compile_explicit(is_square_attacked_with_occ_raw); compile_explicit(_eval_kxk, _get_specialized_scale_factor, _get_endgame_scale_factor_core, evaluate_special_endgame_with_material_ptr)
     p_bbs, o_bbs, g_state = parse_fen("4k3/4P3/4K3/8/8/8/8/8 w - - 0 1")
     evaluate_special_endgame_with_material(p_bbs, o_bbs, g_state, np.int32(0), *[MG_MATERIAL_VALUES[i] for i in range(5)], *[EG_MATERIAL_VALUES[i] for i in range(5)])
     return "endgame"
@@ -181,75 +186,76 @@ def _w_search_heuristics():
     from chess_engine.classical.constants import NO_MOVE, PAWN_HISTORY_MASK, PAWN_KEY_INDEX
     from chess_engine.classical.engine_types import compile_explicit, create_default_search_context
     from chess_engine.classical.fen_parser import parse_fen
-    from chess_engine.classical.move_generator import generate_pseudo_legal_captures_buffer, generate_pseudo_legal_quiets_buffer
+    from chess_engine.classical.move_generator import generate_pseudo_legal_captures_raw, generate_pseudo_legal_quiets_raw
     from chess_engine.classical import search_heuristics as sh
-    compile_explicit(generate_pseudo_legal_captures_buffer, generate_pseudo_legal_quiets_buffer)
+    compile_explicit(generate_pseudo_legal_captures_raw, generate_pseudo_legal_quiets_raw, sh._score_quiets_raw, sh._is_repetition_raw, sh._has_upcoming_repetition_raw)
     sc, (p_bbs, o_bbs, g_state) = create_default_search_context(1), parse_fen(KIWIPETE_FEN)
-    pk, moves, scores = np.uint64(g_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK), sc.moves_buffer[0], sc.move_scores[0]
-    cap_end = generate_pseudo_legal_captures_buffer(p_bbs, o_bbs, g_state, sc.moves_buffer, np.int32(0)); q_end = generate_pseudo_legal_quiets_buffer(p_bbs, o_bbs, g_state, sc.moves_buffer, np.int32(0), cap_end)
-    sh.score_captures_lazy(p_bbs, o_bbs, g_state, moves, scores, np.int32(0), np.int32(cap_end), sc, np.uint64(0), np.uint64(0), np.int32(0))
-    sh.score_captures_with_tt_lazy(p_bbs, o_bbs, g_state, moves, scores, np.int32(cap_end), np.uint16(NO_MOVE), np.uint64(0), np.uint64(0), sc, np.int32(0))
-    sh._score_quiets_core(p_bbs, o_bbs, g_state, moves, scores, np.int64(cap_end), np.int64(q_end), sc, np.int64(0), np.uint16(NO_MOVE), np.uint16(NO_MOVE), np.uint16(NO_MOVE), pk, *([np.uint64(0)] * 7))
-    sh.partial_insertion_sort_moves(moves, scores, np.int32(cap_end), np.int32(q_end), np.int32(-32768)); sh.compute_lmr_reduction_1024(np.int32(4), np.int32(2), False, 100, 1024)
-    sh.get_lmr_stat_score(sc, np.int32(0), 12, 28, 0); sh.get_quiet_stat_score(sc, np.int32(0), 12, 28, 0, pk); sh.get_continuation_pruning_score(sc, np.int32(0), 0, 28, pk)
+    pb_p, ob_p, gs_p, ctx_p = np.int64(p_bbs.ctypes.data), np.int64(o_bbs.ctypes.data), np.int64(g_state.ctypes.data), np.int64(sc.raw_ptrs_addr)
+    mr, sr = np.int64(sc.moves_buffer.ctypes.data), np.int64(sc.move_scores.ctypes.data)
+    pk = np.uint64(g_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK)
+    cap_end = int(generate_pseudo_legal_captures_raw(pb_p, ob_p, gs_p, mr)); q_end = int(generate_pseudo_legal_quiets_raw(pb_p, ob_p, gs_p, mr, np.int64(cap_end)))
+    sh.score_captures_lazy_raw(pb_p, ob_p, gs_p, mr, sr, 0, cap_end, ctx_p)
+    sh.score_captures_with_tt_lazy_raw(pb_p, ob_p, gs_p, mr, sr, cap_end, np.uint16(NO_MOVE), ctx_p, 0)
+    sh.partial_insertion_sort_moves_raw(mr, sr, cap_end, q_end, -32768); sh.compute_lmr_reduction_1024(np.int32(4), np.int32(2), False, 100, 1024)
+    sh.get_lmr_stat_score_raw(ctx_p, 0, 12, 28, 0); sh.get_quiet_stat_score_raw(ctx_p, 0, 12, 28, 0, pk); sh.get_continuation_pruning_score_raw(ctx_p, 0, 0, 28, pk)
     if q_end > cap_end:
-        sh.update_quiet_stats_on_tt_hit(sc, moves[cap_end], np.int8(0), np.int64(28), pk, np.int32(10), np.int32(0)); sh.update_continuation_histories_all(sc, np.int32(0), moves[cap_end], np.int8(0), np.int32(10))
-    sh._is_repetition_jit(g_state[4], np.int32(0), np.int32(0), sc); sh._has_upcoming_repetition_jit(o_bbs, g_state[0], g_state[4], np.int32(0), np.int32(0), sc)
+        sh.update_quiet_stats_on_tt_hit_raw(ctx_p, sc.moves_buffer[0, cap_end], np.int8(0), np.int64(28), pk, np.int32(10), 0)
+        sh.update_continuation_histories_all_raw(ctx_p, 0, sc.moves_buffer[0, cap_end], np.int8(0), np.int32(10))
     return "search_heuristics"
 
 
 def _w_search_leaf():
     import numpy as np
     from chess_engine.classical.engine_types import compile_explicit, create_default_search_context
-    from chess_engine.classical.fen_parser import parse_fen
-    from chess_engine.classical.move_generator import is_square_attacked_with_occ
+    from chess_engine.classical.move_generator import is_square_attacked_with_occ_raw
     from chess_engine.classical import search as s
-    compile_explicit(is_square_attacked_with_occ); compile_explicit(s._compute_in_check_evasion_info, s._update_tt_fail_high_history, s._is_qs_stalemate_jit)
+    compile_explicit(is_square_attacked_with_occ_raw)
+    compile_explicit(s._compute_in_check_evasion_info, s._is_qs_stalemate_raw, s._apply_correction_history_raw)
     sc = create_default_search_context(1)
-    s.apply_correction_history_score(parse_fen(STARTPOS_FEN)[2], sc, np.int32(50), np.int32(1))
     s._age_history_tables_jit(sc); s._prepare_search_context_jit(sc, sc.game_history, np.int32(0), np.uint8(1)); return "search_leaf"
 
 
 def _w_eval_amt():
-    import numpy as np
-    from chess_engine.classical.bitboard_utils import get_lsb_index
-    from chess_engine.classical.engine_types import create_default_search_context
-    from chess_engine.classical.evaluation import _evaluate_attacks_mobility_threats_ew, evaluate_passed_pawns
-    from chess_engine.classical.fen_parser import parse_fen
-    sc, (p_bbs, o_bbs, g_state) = create_default_search_context(1), parse_fen(KIWIPETE_FEN)
-    w_ksq, b_ksq, cr = get_lsb_index(p_bbs[5]), get_lsb_index(p_bbs[11]), np.uint8(g_state[1])
-    res = _evaluate_attacks_mobility_threats_ew(p_bbs, o_bbs, w_ksq, b_ksq, np.uint64(0), np.uint64(0), cr, sc.eval_weights)
-    evaluate_passed_pawns(p_bbs, o_bbs, np.uint64(res[0]), np.uint64(res[1]), np.uint64(0), np.uint64(0), np.int8(w_ksq), np.int8(b_ksq), sc.eval_weights)
+    from chess_engine.classical.engine_types import compile_explicit
+    from chess_engine.classical.move_generator import get_pinned_pieces_ptr
+    from chess_engine.classical.evaluation import _evaluate_amt_ks_ptr, evaluate_passed_pawns_ptr
+    compile_explicit(get_pinned_pieces_ptr)
+    compile_explicit(_evaluate_amt_ks_ptr, evaluate_passed_pawns_ptr)
     return "eval_amt"
 
 
-def _w_warmup_verify():
+def _w_load_and_warmup():
     from chess_engine.classical.search import warmup_search_jit
-    warmup_search_jit(); return "warmup_search_jit"
+    _w_compile_explicit("load_all", _LOAD_ALL_BATCHES)
+    warmup_search_jit()
+    return "warmup_search_jit"
 
 
 DAG_TASKS = {
     "tt": ((_w_transposition_table,), ()), "bb": ((_w_bitboard_utils,), ()), "mat": ((_w_material,), ()), "mv": ((_w_move,), ()),
     "etypes": ((_w_engine_types,), ("tt", "mat")), "zobrist": ((_w_zobrist,), ("bb",)),
     "board_ops": ((_w_board_operations,), ("etypes", "bb", "mv", "zobrist")), "mgen_init": ((_w_movegen_init,), ("bb",)), "mgen_atk": ((_w_movegen_attacks,), ("mgen_init", "mv")),
-    "mgen_pseudo": ((_w_compile_explicit, "movegen_pseudo", ((("move_generator", ("generate_pseudo_legal_moves_buffer", "generate_pseudo_legal_captures_buffer", "generate_pseudo_legal_quiets_buffer")),),)), ("mgen_init", "mv")),
-    "mgen_evasions": ((_w_compile_explicit, "movegen_evasions", ((("move_generator", ("generate_evasions_buffer", "generate_evasion_captures_buffer", "generate_evasion_quiets_buffer")),),)), ("mgen_init", "mv")),
-    "mgen_legal": ((_w_compile_explicit, "movegen_legal", ((("move_generator", ("is_square_attacked_with_occ", "generate_pseudo_legal_moves_buffer")),), (("move_generator", "generate_legal_moves_buffer"),))), ("mgen_atk", "mgen_pseudo")),
+    "mgen_pseudo": ((_w_compile_explicit, "movegen_pseudo", ((("move_generator", ("generate_pseudo_legal_moves_raw", "generate_pseudo_legal_captures_raw", "generate_pseudo_legal_quiets_raw")),),)), ("mgen_init", "mv")),
+    "mgen_evasions": ((_w_compile_explicit, "movegen_evasions", ((("move_generator", ("generate_evasions_raw", "generate_evasion_captures_raw", "generate_evasion_quiets_raw")),),)), ("mgen_init", "mv")),
+    "mgen_legal": ((_w_compile_explicit, "movegen_legal", ((("move_generator", ("is_square_attacked_with_occ_raw", "generate_pseudo_legal_moves_raw")),), (("move_generator", "generate_legal_moves_buffer"),))), ("mgen_atk", "mgen_pseudo")),
     "pawns": ((_w_pawns,), ("etypes", "bb")), "see": ((_w_see,), ("mgen_atk", "etypes")), "endgame": ((_w_endgame,), ("mgen_atk", "pawns", "etypes")),
     "heur": ((_w_search_heuristics,), ("mgen_pseudo", "etypes")), "search_leaf": ((_w_search_leaf,), ("mgen_atk", "heur", "board_ops")),
     "eval_amt": ((_w_eval_amt,), ("mgen_atk", "etypes")),
-    "eval": ((_w_compile_explicit, "evaluation", ((("endgame", ("_eval_kxk", "_get_specialized_scale_factor", "_get_endgame_scale_factor_core")),), (("evaluation", "_evaluate_position_jit"),))), ("endgame", "pawns", "mat", "eval_amt")),
-    "search_helpers": ((_w_compile_explicit, "search_helpers", ((("move_generator", ("is_square_attacked_with_occ", "generate_pseudo_legal_captures_buffer")),), (("search", ("_tt_deep_verify_jit", "_probcut_prepare_captures_jit", "_init_opponent_check_info_jit", "_is_special_move_legal_jit")),))), ("mgen_atk", "mgen_pseudo", "board_ops", "heur", "see")),
-    "next_move": ((_w_compile_explicit, "_get_next_move_jit", ((("move_generator", ("is_move_pseudo_legal", "generate_pseudo_legal_captures_buffer", "generate_pseudo_legal_quiets_buffer", "generate_evasion_captures_buffer", "generate_evasion_quiets_buffer")),), (("search", "_get_next_move_jit"),))), ("mgen_atk", "mgen_pseudo", "mgen_evasions", "heur", "see")),
-    "prune_lmr": ((_w_compile_explicit, "prune_lmr", ((("move_generator", "is_square_attacked_with_occ"),), (("search", ("_prune_shallow_capture_jit", "_prune_shallow_quiet_noncheck_jit", "_compute_lmr_reduction_jit")),))), ("heur", "see", "mgen_atk")),
-    "qs": ((_w_compile_explicit, "quiescence_search", ((("evaluation", "_evaluate_position_jit"), ("search", ("_compute_in_check_evasion_info", "_is_qs_stalemate_jit")), ("move_generator", ("is_square_attacked_with_occ", "generate_evasions_buffer", "generate_pseudo_legal_captures_buffer"))), (("search", "quiescence_search"),))), ("eval", "mgen_evasions", "mgen_pseudo", "mgen_atk", "search_leaf", "heur", "see")),
-    "post_heur": ((_w_compile_explicit, "post_heuristics", ((("evaluation", "_evaluate_position_jit"),), (("search", "_update_post_search_heuristics"),))), ("eval", "search_leaf", "heur")),
+    "eval": ((_w_compile_explicit, "evaluation", ((("pawns", "_evaluate_pawn_structure_miss_ptr"), ("material", "_fill_material_table_ptr"), ("endgame", ("_eval_kxk", "_get_specialized_scale_factor", "_get_endgame_scale_factor_core", "evaluate_special_endgame_with_material_ptr"))), (("evaluation", "_evaluate_position_raw"),))), ("eval_amt", "endgame", "pawns", "mat")),
+    "search_helpers": ((_w_compile_explicit, "search_helpers", ((("board_operations", ("make_move_undo_raw", "unmake_move_undo_raw")), ("move_generator", ("is_square_attacked_with_occ_raw", "is_move_pseudo_legal_raw", "generate_pseudo_legal_captures_raw", "get_pinned_pieces_ptr", "get_blockers_for_king_ptr")), ("see", ("_see_core_raw", "_see_ge_core_raw"))), (("search", ("_tt_deep_verify_jit", "_update_tt_fail_high_history", "_probcut_prepare_captures_jit", "_init_opponent_check_info_jit", "_is_special_move_legal_jit")),))), ("mgen_atk", "mgen_pseudo", "board_ops", "heur", "see")),
+    "next_move": ((_w_compile_explicit, "_get_next_move_jit", ((("move_generator", ("is_move_pseudo_legal_raw", "generate_pseudo_legal_captures_raw", "generate_pseudo_legal_quiets_raw", "generate_evasion_captures_raw", "generate_evasion_quiets_raw", "get_pinned_pieces_ptr")), ("see", ("_see_core_raw", "_see_ge_core_raw"))), (("search", "_get_next_move_jit"),))), ("mgen_atk", "mgen_pseudo", "mgen_evasions", "see")),
+    "prune_lmr": ((_w_compile_explicit, "prune_lmr", ((("move_generator", "is_square_attacked_with_occ_raw"), ("see", ("_see_core_raw", "_see_ge_core_raw"))), (("search", ("_prune_shallow_capture_jit", "_prune_shallow_quiet_noncheck_jit", "_compute_lmr_reduction_jit")),))), ("heur", "see", "mgen_atk")),
+    "qs": ((_w_compile_explicit, "_quiescence_search_raw", ((("board_operations", ("make_move_undo_raw", "unmake_move_undo_raw")), ("evaluation", "_evaluate_position_raw"), ("search", ("_compute_in_check_evasion_info", "_is_qs_stalemate_raw")), ("search_heuristics", ("_is_repetition_raw", "_has_upcoming_repetition_raw")), ("see", ("_see_core_raw", "_see_ge_core_raw")), ("move_generator", ("is_square_attacked_with_occ_raw", "get_pinned_pieces_ptr", "get_blockers_for_king_ptr", "generate_evasions_raw", "generate_pseudo_legal_captures_raw"))), (("search", "_quiescence_search_raw"),))), ("eval", "mgen_evasions", "mgen_pseudo", "mgen_atk", "board_ops", "search_leaf", "see")),
+    "post_heur": ((_w_compile_explicit, "post_heuristics", ((("search", "_apply_correction_history_raw"),), (("search", "_update_post_search_heuristics"),))), ("board_ops", "search_leaf", "etypes")),
+    "search_cold": ((_w_compile_explicit, "search_cold", ((("board_operations", ("make_move_undo_raw", "unmake_move_undo_raw")), ("move_generator", "is_square_attacked_with_occ_raw")), (("search", ("_try_nmp_raw", "_try_probcut_raw", "_try_singular_ext_raw")),))), ("mgen_atk", "board_ops", "search_leaf")),
+    "main_search": ((_w_compile_explicit, "_search_raw", ((("board_operations", ("make_move_undo_raw", "unmake_move_undo_raw")), ("move_generator", ("get_pinned_pieces_ptr", "get_blockers_for_king_ptr", "is_square_attacked_with_occ_raw", "is_move_pseudo_legal_raw", "generate_pseudo_legal_moves_raw", "generate_pseudo_legal_captures_raw")), ("see", ("_see_core_raw", "_see_ge_core_raw")), ("search_heuristics", ("_is_repetition_raw", "_has_upcoming_repetition_raw")), ("search", ("_compute_in_check_evasion_info", "_apply_correction_history_raw", "_init_opponent_check_info_jit", "_is_special_move_legal_jit"))), (("search", "_search_raw"),))), ("mgen_atk", "mgen_pseudo", "board_ops", "search_leaf", "search_helpers")),
+    "smp": ((_w_compile_explicit, "_lazy_smp_helper_loop_jit", ((("search", "_lazy_smp_helper_loop_jit"),),)), ("etypes", "board_ops", "search_leaf")),
 }
 
-_SEARCH_MAIN_BATCHES = (
-    (("move_generator", ("is_square_attacked_with_occ", "is_move_pseudo_legal", "generate_pseudo_legal_moves_buffer", "generate_evasions_buffer", "generate_evasion_captures_buffer", "generate_evasion_quiets_buffer", "generate_legal_moves_buffer", "generate_pseudo_legal_quiets_buffer", "generate_pseudo_legal_captures_buffer")), ("endgame", ("_eval_kxk", "_get_specialized_scale_factor", "_get_endgame_scale_factor_core")), ("evaluation", "_evaluate_position_jit"), ("search", ("_is_qs_stalemate_jit", "_compute_in_check_evasion_info", "_get_next_move_jit", "quiescence_search", "_update_tt_fail_high_history", "_update_post_search_heuristics", "_prune_shallow_capture_jit", "_prune_shallow_quiet_noncheck_jit", "_compute_lmr_reduction_jit", "_tt_deep_verify_jit", "_probcut_prepare_captures_jit", "_init_opponent_check_info_jit", "_is_special_move_legal_jit"))),
-    (("search", "_search"),),
+_LOAD_ALL_BATCHES = (
+    (("board_operations", ("make_move_undo_raw", "unmake_move_undo_raw")), ("move_generator", ("get_pinned_pieces_ptr", "get_blockers_for_king_ptr", "is_square_attacked_with_occ_raw", "is_move_pseudo_legal_raw", "generate_pseudo_legal_moves_raw", "generate_evasions_raw", "generate_evasion_captures_raw", "generate_evasion_quiets_raw", "generate_legal_moves_buffer", "generate_pseudo_legal_quiets_raw", "generate_pseudo_legal_captures_raw")), ("pawns", "_evaluate_pawn_structure_miss_ptr"), ("material", "_fill_material_table_ptr"), ("see", ("_see_core_raw", "_see_ge_core_raw")), ("endgame", ("_eval_kxk", "_get_specialized_scale_factor", "_get_endgame_scale_factor_core", "evaluate_special_endgame_with_material_ptr")), ("evaluation", ("_evaluate_amt_ks_ptr", "evaluate_passed_pawns_ptr", "_evaluate_position_raw")), ("search_heuristics", ("_score_quiets_raw", "_is_repetition_raw", "_has_upcoming_repetition_raw")), ("search", ("_is_qs_stalemate_raw", "_compute_in_check_evasion_info", "_apply_correction_history_raw", "_get_next_move_jit", "_quiescence_search_raw", "_update_tt_fail_high_history", "_update_post_search_heuristics", "_prune_shallow_capture_jit", "_prune_shallow_quiet_noncheck_jit", "_compute_lmr_reduction_jit", "_tt_deep_verify_jit", "_probcut_prepare_captures_jit", "_init_opponent_check_info_jit", "_is_special_move_legal_jit", "_try_nmp_raw", "_try_probcut_raw", "_try_singular_ext_raw", "_search_raw", "_lazy_smp_helper_loop_jit"))),
 )
+_SEARCH_MAIN_BATCHES = _LOAD_ALL_BATCHES
 
 
 def warmup_classical_parallel(max_workers: int = 4, clear_cache: bool = False, verbose: bool = True) -> dict:
@@ -275,15 +281,10 @@ def warmup_classical_parallel(max_workers: int = 4, clear_cache: bool = False, v
 
     prev_defer = os.environ.get("CHESS_NUMBA_DEFER_EAGER"); os.environ["CHESS_NUMBA_DEFER_EAGER"] = "1"
     try:
-        for sub_name, spec in (
-            ("Main (_search)", (_w_compile_explicit, "_search", _SEARCH_MAIN_BATCHES)),
-            ("SMP (_lazy_smp)", (_w_compile_explicit, "_lazy_smp_helper_loop_jit", ((("search", "_lazy_smp_helper_loop_jit"),),))),
-            ("Verify (warmup_jit)", (_w_warmup_verify,)),
-        ):
-            dt_s, detail_s, warn_s = _run_timed_task(*spec)
-            all_warnings.extend(f"[{sub_name}:{detail_s}] {m}" for m in warn_s); wave_reports.append((sub_name, dt_s, [(detail_s, dt_s)]))
-            if verbose:
-                print(f"{sub_name}: {dt_s:.2f}s")
+        dt_s, detail_s, warn_s = _run_timed_task(_w_load_and_warmup)
+        all_warnings.extend(f"[Verify:{detail_s}] {m}" for m in warn_s); wave_reports.append(("Verify (load_and_warmup)", dt_s, [(detail_s, dt_s)]))
+        if verbose:
+            print(f"Verify (load_and_warmup): {dt_s:.2f}s")
     finally:
         if prev_defer is None:
             os.environ.pop("CHESS_NUMBA_DEFER_EAGER", None)

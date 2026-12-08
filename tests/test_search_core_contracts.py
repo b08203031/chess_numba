@@ -30,13 +30,13 @@ class TestSearchCoreContracts(unittest.TestCase):
     def test_qsearch_quiet_evasions_use_a_bounded_history_bucket(self):
         constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
         heuristics = (ROOT / 'chess_engine/classical/search_heuristics.py').read_text(encoding='utf-8')
-        scorer = heuristics.index('def score_captures_with_tt_lazy(')
-        next_scorer = heuristics.index('def score_quiets(', scorer)
+        scorer = heuristics.index('def score_captures_with_tt_lazy_raw(')
+        next_scorer = heuristics.index('def score_captures_with_tt_lazy(', scorer)
         body = heuristics[scorer:next_scorer]
 
         self.assertIn('QS_EVASION_CAPTURE_BUCKET = 20000', constants)
         self.assertIn('QS_EVASION_QUIET_CLAMP = 5000', constants)
-        self.assertIn('base_score = get_quiet_stat_score(', body)
+        self.assertIn('base_score = get_quiet_stat_score_raw(', body)
         self.assertIn('QS_EVASION_CAPTURE_BUCKET', body)
         self.assertIn('QS_EVASION_QUIET_CLAMP', body)
 
@@ -69,11 +69,11 @@ class TestSearchCoreContracts(unittest.TestCase):
 
     def test_qsearch_forced_evasion_legality_remains_after_scoring(self):
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
-        scorer = search.index('score_captures_with_tt_lazy(')
+        scorer = search.index('score_captures_with_tt_lazy_raw(')
         geometry = search.index('# Baseline qsearch legality geometry', scorer)
         selection = search.index('# Lazy Selection Sort: find the best remaining move', geometry)
         double_check = search.index('qs_checker_count > 1', selection)
-        make_move = search.index('make_move_undo(', double_check)
+        make_move = search.index('make_move_undo_raw(', double_check)
 
         evasion_helper_start = search.index('def _compute_in_check_evasion_info(')
         evasion_helper_end = search.index('def quiescence_search(', evasion_helper_start)
@@ -99,13 +99,13 @@ class TestSearchCoreContracts(unittest.TestCase):
     def test_main_quiet_scorer_reuses_geometry(self):
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
         heuristics = (ROOT / 'chess_engine/classical/search_heuristics.py').read_text(encoding='utf-8')
-        call = search[search.index('score_quiets('):search.index('search_return_type =', search.index('score_quiets('))]
-        scorer_start = heuristics.index('def _score_quiets_core(')
+        call = search[search.index('_score_quiets_raw('):search.index('search_return_type =', search.index('_score_quiets_raw('))]
+        scorer_start = heuristics.index('def _score_quiets_raw(')
         scorer_end = heuristics.index('def compute_lmr_reduction_1024(', scorer_start)
         scorer = heuristics[scorer_start:scorer_end]
 
         self.assertIn('check_sq_knight', call)
-        self.assertIn('check_sq_computed = (', scorer)
+        self.assertIn('check_sq_knight | check_sq_bishop | check_sq_rook | check_sq_queen | check_sq_pawn', scorer)
         self.assertIn('get_bishop_attacks(enemy_king_sq, all_occ)', scorer)
         self.assertIn('get_rook_attacks(enemy_king_sq, all_occ)', scorer)
 
@@ -154,8 +154,8 @@ class TestSearchCoreContracts(unittest.TestCase):
 
         # Verify search.py guards draw claims against king in check
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
-        self.assertIn('if halfmove_clock >= FIFTY_MOVE_RULE_LIMIT or not has_sufficient_material(piece_bbs):', search)
-        self.assertIn('if not _is_in_check_jit(piece_bbs, occupancy_bbs, game_state):', search)
+        self.assertIn('if halfmove_clock >= FIFTY_MOVE_RULE_LIMIT or not has_sufficient_material_raw(pb_ptr):', search)
+        self.assertIn('if not _is_in_check_raw(pb_ptr, ob_ptr, gs_ptr):', search)
 
     def test_pre_spsa_bugfixes_contracts(self):
         import numpy as np
@@ -263,11 +263,11 @@ class TestSearchCoreContracts(unittest.TestCase):
     def test_qsearch_delta_pruning_known_loss_guard_and_lazy_attacker(self):
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
         loss_gate = search.index('if not is_loss(best_eval):')
-        delta_gate = search.index('if (ENABLE_DELTA_PRUNING and not is_loss(futility_base)', loss_gate)
-        gives_check_call = search.index('gives_check = _qsearch_ordinary_move_gives_check(', delta_gate)
+        delta_gate = search.index('if ENABLE_DELTA_PRUNING and not is_loss(futility_base)', loss_gate)
+        gives_check_call = search.index('gives_check = _qsearch_ordinary_move_gives_check_ptr(', delta_gate)
         see_gate = search.index('if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:', gives_check_call)
 
-        self.assertIn('qs_att_type,', search[gives_check_call:see_gate])
+        self.assertIn('qs_att_type)', search[gives_check_call:see_gate])
         self.assertIn('if qs_att_type < 0:', search[see_gate:see_gate + 350])
 
     def test_history_gravity_and_quiet_promotion_guards(self):
@@ -282,8 +282,9 @@ class TestSearchCoreContracts(unittest.TestCase):
         self.assertNotIn('for j in range(current_idx + 1, quiets_end):', search[bad_quiets:bad_quiets_end])
 
         # Step 2: write-path trunc_div only; score_quiets hot path untouched
-        score_quiets_idx = heuristics.index('def _score_quiets_core(')
-        self.assertIn('score += LPH_ORDER_SCALE * lph_score // (1 + ply)', heuristics[score_quiets_idx:])
+        score_quiets_idx = heuristics.index('def _score_quiets_raw(')
+        self.assertIn('in_lph, lph_div = ply < LOW_PLY_HISTORY_SIZE, 1 + ply', heuristics[score_quiets_idx:])
+        self.assertIn('LPH_ORDER_SCALE * lph_p[move & LOW_PLY_HISTORY_MASK] // lph_div', heuristics[score_quiets_idx:])
         self.assertNotIn('trunc_div(', heuristics[score_quiets_idx:])
 
         # Step 3: < 64 quiet buffer cap, quiet promotion guards, LPH trunc_div
@@ -312,7 +313,7 @@ class TestSearchCoreContracts(unittest.TestCase):
 
         for path_str in ('chess_engine/classical/search.py', 'chess_engine/nnue/search.py'):
             src = (ROOT / path_str).read_text(encoding='utf-8')
-            self.assertIn('_is_repetition_jit(', src)
+            self.assertIn('_is_repetition_raw(' if 'classical' in path_str else '_is_repetition_jit(', src)
             self.assertIn('if ply > 0:', src)
             self.assertIn('halfmove_clock_qs >= FIFTY_MOVE_RULE_LIMIT', src)
             self.assertIn('start_offset = count - limit', src)

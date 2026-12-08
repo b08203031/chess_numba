@@ -36,9 +36,9 @@ from tuner.constants_snapshot import *  # noqa: F403
 def _is_jit_decorator(dec: ast.expr) -> bool:
     target = dec.func if isinstance(dec, ast.Call) else dec
     if isinstance(target, ast.Name):
-        return target.id in {"jit", "njit"}
+        return target.id in {"jit", "njit", "njit_sig"}
     if isinstance(target, ast.Attribute):
-        return target.attr in {"jit", "njit"}
+        return target.attr in {"jit", "njit", "njit_sig"}
     return False
 
 

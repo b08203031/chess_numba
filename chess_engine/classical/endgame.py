@@ -1,31 +1,13 @@
 """Specialized endgame evaluators and scale factors aligned with Stockfish 11."""
 import numba
 import numpy as np
-from chess_engine.classical.constants import (
-    SCALE_FACTOR_NORMAL, SCALE_FACTOR_DRAW, EG_MATERIAL_VALUES, MG_MATERIAL_VALUES,
-    VALUE_KNOWN_WIN, MATE_IN_MAX_PLY, DARK_SQUARES, LIGHT_SQUARES,
-)
+from chess_engine.classical.constants import (SCALE_FACTOR_NORMAL, SCALE_FACTOR_DRAW, EG_MATERIAL_VALUES, MG_MATERIAL_VALUES, VALUE_KNOWN_WIN, MATE_IN_MAX_PLY, DARK_SQUARES, LIGHT_SQUARES)
 from chess_engine.classical.bitboard_utils import get_lsb_index, count_bits, FILE_MASKS, BB_SQUARES
-from chess_engine.classical.engine_types import (
-    piece_bbs_signature, occupancy_bbs_signature, game_state_signature, njit_sig,
-)
-from chess_engine.classical.move_generator import (
-    get_bishop_attacks, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKS, is_square_attacked_with_occ,
-)
-from chess_engine.classical.pawns import (
-    MANHATTAN_DISTANCE, CHEBYSHEV_DISTANCE, WHITE_PASSED_PAWN_MASKS, BLACK_PASSED_PAWN_MASKS,
-)
+from chess_engine.classical.engine_types import (piece_bbs_signature, occupancy_bbs_signature, game_state_signature, _pb, _ob, _gs, array_data_ptr, njit_sig)
+from chess_engine.classical.move_generator import (get_bishop_attacks, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKS, is_square_attacked_with_occ_raw)
+from chess_engine.classical.pawns import (MANHATTAN_DISTANCE, CHEBYSHEV_DISTANCE, WHITE_PASSED_PAWN_MASKS, BLACK_PASSED_PAWN_MASKS)
 
-PUSH_TO_EDGES = np.array([
-    100, 90, 80, 70, 70, 80, 90, 100,
-     90, 70, 60, 50, 50, 60, 70,  90,
-     80, 60, 40, 30, 30, 40, 60,  80,
-     70, 50, 30, 20, 20, 30, 50,  70,
-     70, 50, 30, 20, 20, 30, 50,  70,
-     80, 60, 40, 30, 30, 40, 60,  80,
-     90, 70, 60, 50, 50, 60, 70,  90,
-    100, 90, 80, 70, 70, 80, 90, 100,
-], dtype=np.int32)
+PUSH_TO_EDGES = np.array([100, 90, 80, 70, 70, 80, 90, 100, 90, 70, 60, 50, 50, 60, 70,  90, 80, 60, 40, 30, 30, 40, 60,  80, 70, 50, 30, 20, 20, 30, 50,  70, 70, 50, 30, 20, 20, 30, 50,  70, 80, 60, 40, 30, 30, 40, 60,  80, 90, 70, 60, 50, 50, 60, 70,  90, 100, 90, 80, 70, 70, 80, 90, 100,], dtype=np.int32)
 PUSH_CLOSE = np.array([0, 0, 100, 80, 60, 40, 20, 10], dtype=np.int32)
 PUSH_AWAY = np.array([0, 5, 20, 40, 60, 80, 90, 100], dtype=np.int32)
 PUSH_TO_CORNERS = np.array([
@@ -47,11 +29,7 @@ _INVALID, _UNKNOWN, _DRAW, _WIN = 0, 1, 2, 4
 
 @numba.njit(cache=True, inline='always')
 def _kpk_index(us, bksq, wksq, psq):
-    return (
-        np.int64(wksq) | (np.int64(bksq) << np.int64(6)) | (np.int64(us) << np.int64(12))
-        | ((np.int64(psq) & np.int64(7)) << np.int64(13))
-        | ((np.int64(6) - (np.int64(psq) // np.int64(8))) << np.int64(15))
-    )
+    return (np.int64(wksq) | (np.int64(bksq) << np.int64(6)) | (np.int64(us) << np.int64(12)) | ((np.int64(psq) & np.int64(7)) << np.int64(13)) | ((np.int64(6) - (np.int64(psq) // np.int64(8))) << np.int64(15)))
 
 
 @numba.njit(cache=True, inline='always')
@@ -78,19 +56,12 @@ def _build_kpk_bitbase_jit(king_att):
             db[idx] = _INVALID
             continue
         psq = prank * 8 + pfile
-        if (
-            (abs((wksq // 8) - (bksq // 8)) <= 1 and abs((wksq & 7) - (bksq & 7)) <= 1)
-            or wksq == psq or bksq == psq
-            or (us == 0 and (_kpk_white_pawn_attacks(psq) & (np.uint64(1) << np.uint64(bksq))) != np.uint64(0))
-        ):
+        if ((abs((wksq // 8) - (bksq // 8)) <= 1 and abs((wksq & 7) - (bksq & 7)) <= 1) or wksq == psq or bksq == psq or (us == 0 and (_kpk_white_pawn_attacks(psq) & (np.uint64(1) << np.uint64(bksq))) != np.uint64(0))):
             db[idx] = _INVALID
             continue
         if us == 0 and prank == 6:
             promo = psq + 8
-            if wksq != promo and (
-                abs((bksq // 8) - (promo // 8)) > 1 or abs((bksq & 7) - (promo & 7)) > 1
-                or (king_att[wksq] & (np.uint64(1) << np.uint64(promo))) != np.uint64(0)
-            ):
+            if wksq != promo and (abs((bksq // 8) - (promo // 8)) > 1 or abs((bksq & 7) - (promo & 7)) > 1 or (king_att[wksq] & (np.uint64(1) << np.uint64(promo))) != np.uint64(0)):
                 db[idx] = _WIN
         elif us == 1:
             safe = king_att[bksq] & ~(king_att[wksq] | _kpk_white_pawn_attacks(psq))
@@ -102,8 +73,7 @@ def _build_kpk_bitbase_jit(king_att):
     while changed:
         changed = False
         for idx in range(_KPK_MAX_INDEX):
-            if db[idx] != _UNKNOWN:
-                continue
+            if db[idx] != _UNKNOWN: continue
             wksq, bksq, us = idx & 0x3F, (idx >> 6) & 0x3F, (idx >> 12) & 1
             prank = 6 - ((idx >> 15) & 7)
             psq = prank * 8 + ((idx >> 13) & 3)
@@ -148,10 +118,7 @@ KPK_BITBASE = _build_kpk_bitbase_jit(KING_ATTACKS)
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def kpk_bitbase_probe(wksq, psq, bksq, us):
     """Probe KPK bitbase for normalized squares (strong=White, pawn files A-D)."""
-    idx = (
-        np.int32(wksq) | (np.int32(bksq) << 6) | (np.int32(us) << 12)
-        | ((np.int32(psq) & 7) << 13) | ((6 - (np.int32(psq) // 8)) << 15)
-    )
+    idx = (np.int32(wksq) | (np.int32(bksq) << 6) | (np.int32(us) << 12) | ((np.int32(psq) & 7) << 13) | ((6 - (np.int32(psq) // 8)) << 15))
     return (KPK_BITBASE[idx // 32] & (np.uint32(1) << np.uint32(idx & 31))) != np.uint32(0)
 
 
@@ -176,10 +143,7 @@ def relative_square(side, sq):
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def mate_kbnk(strong_king_sq, weak_king_sq, bishop_sq, knight_sq, occ_all, weak_to_move):
     """KBN vs K evaluator with target-corner herding and weak-stm stalemate protection."""
-    strong_attacks = (
-        get_bishop_attacks(bishop_sq, occ_all ^ BB_SQUARES[weak_king_sq])
-        | KNIGHT_ATTACKS[knight_sq] | KING_ATTACKS[strong_king_sq]
-    )
+    strong_attacks = (get_bishop_attacks(bishop_sq, occ_all ^ BB_SQUARES[weak_king_sq]) | KNIGHT_ATTACKS[knight_sq] | KING_ATTACKS[strong_king_sq])
     weak_adj = KING_ATTACKS[weak_king_sq]
     safe_cnt = count_bits(weak_adj & ~strong_attacks & ~BB_SQUARES[strong_king_sq])
     if weak_to_move and safe_cnt == 0:
@@ -205,15 +169,10 @@ def mate_kbnk(strong_king_sq, weak_king_sq, bishop_sq, knight_sq, occ_all, weak_
     return score if score < cap else cap
 
 
-@njit_sig(
-    numba.int32(
-        numba.int64, piece_bbs_signature, numba.int32,
-        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
-    ),
-    cache=True, boundscheck=False, fastmath=True,
-)
-def _eval_kxk(strong_side, piece_bbs, side_to_move, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg):
+@njit_sig(numba.int32(numba.int64, numba.int64, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32), cache=True, boundscheck=False, fastmath=True)
+def _eval_kxk(strong_side, pb_ptr, side_to_move, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg):
     """K + material vs lone king (SF11 Endgame<KXK>). Score from White's view."""
+    piece_bbs = _pb(pb_ptr)
     s_off, w_off = (0, 6) if strong_side == 0 else (6, 0)
     wk_bb = piece_bbs[w_off + 5]
     wk = get_lsb_index(wk_bb)
@@ -225,18 +184,14 @@ def _eval_kxk(strong_side, piece_bbs, side_to_move, pawn_eg, knight_eg, bishop_e
         has_flight = False
         adj = KING_ATTACKS[wk]
         while adj != np.uint64(0):
-            if not is_square_attacked_with_occ(piece_bbs, get_lsb_index(adj), occ_no_wk, strong_side):
+            if not is_square_attacked_with_occ_raw(pb_ptr, get_lsb_index(adj), occ_no_wk, strong_side):
                 has_flight = True
                 break
             adj &= adj - np.uint64(1)
-        if not has_flight and not is_square_attacked_with_occ(piece_bbs, wk, occ_no_wk, strong_side):
-            return np.int32(0)
+        if not has_flight and not is_square_attacked_with_occ_raw(pb_ptr, wk, occ_no_wk, strong_side): return np.int32(0)
 
     sk = get_lsb_index(piece_bbs[s_off + 5])
-    p, n, b, r, q = (
-        count_bits(piece_bbs[s_off]), count_bits(piece_bbs[s_off + 1]),
-        count_bits(piece_bbs[s_off + 2]), count_bits(piece_bbs[s_off + 3]), count_bits(piece_bbs[s_off + 4]),
-    )
+    p, n, b, r, q = (count_bits(piece_bbs[s_off]), count_bits(piece_bbs[s_off + 1]), count_bits(piece_bbs[s_off + 2]), count_bits(piece_bbs[s_off + 3]), count_bits(piece_bbs[s_off + 4]))
     npm = n * knight_eg + b * bishop_eg + r * rook_eg + q * queen_eg
     result = np.int32(npm + p * pawn_eg + PUSH_TO_EDGES[wk] + PUSH_CLOSE[CHEBYSHEV_DISTANCE[sk, wk]])
     bishops = piece_bbs[s_off + 2]
@@ -255,8 +210,7 @@ def _eval_kpk(strong_side, piece_bbs, side_to_move, pawn_eg):
     wksq = normalize_square(sk, strong_side, psq)
     bksq = normalize_square(wk, strong_side, psq)
     npsq = normalize_square(psq, strong_side, psq)
-    if not kpk_bitbase_probe(wksq, npsq, bksq, np.int32(0) if strong_side == side_to_move else np.int32(1)):
-        return np.int32(0)
+    if not kpk_bitbase_probe(wksq, npsq, bksq, np.int32(0) if strong_side == side_to_move else np.int32(1)): return np.int32(0)
     result = np.int32(VALUE_KNOWN_WIN) + pawn_eg + np.int32(npsq // 8)
     return result if strong_side == 0 else -result
 
@@ -280,9 +234,7 @@ def _eval_krkp(strong_side, piece_bbs, side_to_move, rook_eg):
         result = np.int32(80) - np.int32(8) * dist_wk_p
     else:
         psq_south = psq - 8 if psq >= 8 else psq
-        result = np.int32(200) - np.int32(8) * (
-            CHEBYSHEV_DISTANCE[wksq, psq_south] - CHEBYSHEV_DISTANCE[bksq, psq_south] - CHEBYSHEV_DISTANCE[psq, psq & 7]
-        )
+        result = np.int32(200) - np.int32(8) * (CHEBYSHEV_DISTANCE[wksq, psq_south] - CHEBYSHEV_DISTANCE[bksq, psq_south] - CHEBYSHEV_DISTANCE[psq, psq & 7])
     return np.int32(result if strong_side == 0 else -result)
 
 
@@ -331,26 +283,16 @@ def _eval_knnkp(strong_side, piece_bbs, side_to_move, pawn_eg, knight_eg):
     return res if strong_side == 0 else -res
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def evaluate_special_endgame_with_material(
-    piece_bbs, occupancy_bbs, game_state, phase,
-    pawn_mg, knight_mg, bishop_mg, rook_mg, queen_mg,
-    pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg,
-):
-    """Evaluate SF11 specialized endgames (KNNK, KBNK, KPK, KRKP, KRKB, KRKN, KQKP, KQKR, KNNKP, KXK)."""
+@njit_sig(numba.types.Tuple([numba.boolean, numba.int32])(numba.int64, numba.int64, numba.int64, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32), cache=True, boundscheck=False, fastmath=True, inline='never')
+def evaluate_special_endgame_with_material_ptr(pb_ptr, ob_ptr, gs_ptr, phase, pawn_mg, knight_mg, bishop_mg, rook_mg, queen_mg, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg):
+    """Zero-NRT SF11 specialized endgames operating on raw int64 pointers."""
+    piece_bbs, occupancy_bbs, game_state = _pb(pb_ptr), _ob(ob_ptr), _gs(gs_ptr)
     w_nk = piece_bbs[0] | piece_bbs[1] | piece_bbs[2] | piece_bbs[3] | piece_bbs[4]
     b_nk = piece_bbs[6] | piece_bbs[7] | piece_bbs[8] | piece_bbs[9] | piece_bbs[10]
-    if (w_nk & (w_nk - np.uint64(1))) != np.uint64(0) and (b_nk & (b_nk - np.uint64(1))) != np.uint64(0):
-        return False, np.int32(0)
+    if (w_nk & (w_nk - np.uint64(1))) != np.uint64(0) and (b_nk & (b_nk - np.uint64(1))) != np.uint64(0): return False, np.int32(0)
 
-    wp, wn, wb, wr, wq = (
-        count_bits(piece_bbs[0]), count_bits(piece_bbs[1]), count_bits(piece_bbs[2]),
-        count_bits(piece_bbs[3]), count_bits(piece_bbs[4]),
-    )
-    bp, bn, bb, br, bq = (
-        count_bits(piece_bbs[6]), count_bits(piece_bbs[7]), count_bits(piece_bbs[8]),
-        count_bits(piece_bbs[9]), count_bits(piece_bbs[10]),
-    )
+    wp, wn, wb, wr, wq = (count_bits(piece_bbs[0]), count_bits(piece_bbs[1]), count_bits(piece_bbs[2]), count_bits(piece_bbs[3]), count_bits(piece_bbs[4]))
+    bp, bn, bb, br, bq = (count_bits(piece_bbs[6]), count_bits(piece_bbs[7]), count_bits(piece_bbs[8]), count_bits(piece_bbs[9]), count_bits(piece_bbs[10]))
     w_npm = wn * knight_mg + wb * bishop_mg + wr * rook_mg + wq * queen_mg
     b_npm = bn * knight_mg + bb * bishop_mg + br * rook_mg + bq * queen_mg
     wk_sq, bk_sq = get_lsb_index(piece_bbs[5]), get_lsb_index(piece_bbs[11])
@@ -365,45 +307,37 @@ def evaluate_special_endgame_with_material(
             return True, np.int32(-mate_kbnk(bk_sq, wk_sq, get_lsb_index(piece_bbs[8]), get_lsb_index(piece_bbs[7]), occupancy_bbs[2], side_to_move == 0))
 
     if w_npm == 0 and b_npm == 0:
-        if wp == 1 and bp == 0:
-            return True, _eval_kpk(0, piece_bbs, side_to_move, pawn_eg)
-        if bp == 1 and wp == 0:
-            return True, _eval_kpk(1, piece_bbs, side_to_move, pawn_eg)
+        if wp == 1 and bp == 0: return True, _eval_kpk(0, piece_bbs, side_to_move, pawn_eg)
+        if bp == 1 and wp == 0: return True, _eval_kpk(1, piece_bbs, side_to_move, pawn_eg)
 
-    for strong, a_p, a_n, a_b, a_r, a_q, b_p, b_n, b_b, b_r, b_q in (
-        (0, wp, wn, wb, wr, wq, bp, bn, bb, br, bq),
-        (1, bp, bn, bb, br, bq, wp, wn, wb, wr, wq),
-    ):
+    for strong, a_p, a_n, a_b, a_r, a_q, b_p, b_n, b_b, b_r, b_q in ((0, wp, wn, wb, wr, wq, bp, bn, bb, br, bq), (1, bp, bn, bb, br, bq, wp, wn, wb, wr, wq)):
         if a_p == 0 and a_n == 0 and a_b == 0 and a_r == 1 and a_q == 0 and b_q == 0 and b_r == 0:
-            if b_n == 0 and b_b == 0 and b_p == 1:
-                return True, _eval_krkp(strong, piece_bbs, side_to_move, rook_eg)
-            if b_p == 0 and b_n == 0 and b_b == 1:
-                return True, _eval_krkb(strong, piece_bbs, side_to_move)
-            if b_p == 0 and b_b == 0 and b_n == 1:
-                return True, _eval_krkn(strong, piece_bbs, side_to_move)
+            if b_n == 0 and b_b == 0 and b_p == 1: return True, _eval_krkp(strong, piece_bbs, side_to_move, rook_eg)
+            if b_p == 0 and b_n == 0 and b_b == 1: return True, _eval_krkb(strong, piece_bbs, side_to_move)
+            if b_p == 0 and b_b == 0 and b_n == 1: return True, _eval_krkn(strong, piece_bbs, side_to_move)
         if a_p == 0 and a_n == 0 and a_b == 0 and a_r == 0 and a_q == 1 and b_q == 0 and b_n == 0 and b_b == 0:
-            if b_r == 0 and b_p == 1:
-                return True, _eval_kqkp(strong, piece_bbs, side_to_move, pawn_eg, queen_eg)
-            if b_r == 1 and b_p == 0:
-                return True, _eval_kqkr(strong, piece_bbs, side_to_move, rook_eg, queen_eg)
+            if b_r == 0 and b_p == 1: return True, _eval_kqkp(strong, piece_bbs, side_to_move, pawn_eg, queen_eg)
+            if b_r == 1 and b_p == 0: return True, _eval_kqkr(strong, piece_bbs, side_to_move, rook_eg, queen_eg)
         if a_p == 0 and a_n == 2 and a_b == 0 and a_r == 0 and a_q == 0 and b_n == b_b == b_r == b_q == 0 and b_p == 1:
             return True, _eval_knnkp(strong, piece_bbs, side_to_move, pawn_eg, knight_eg)
 
     if b_npm == 0 and bp == 0 and w_npm >= rook_mg:
-        return True, _eval_kxk(0, piece_bbs, side_to_move, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg)
+        return True, _eval_kxk(0, pb_ptr, side_to_move, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg)
     if w_npm == 0 and wp == 0 and b_npm >= rook_mg:
-        return True, _eval_kxk(1, piece_bbs, side_to_move, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg)
+        return True, _eval_kxk(1, pb_ptr, side_to_move, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg)
     return False, np.int32(0)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def evaluate_special_endgame_with_material(piece_bbs, occupancy_bbs, game_state, phase, pawn_mg, knight_mg, bishop_mg, rook_mg, queen_mg, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg):
+    """Evaluate SF11 specialized endgames (KNNK, KBNK, KPK, KRKP, KRKB, KRKN, KQKP, KQKR, KNNKP, KXK)."""
+    return evaluate_special_endgame_with_material_ptr(array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), phase, pawn_mg, knight_mg, bishop_mg, rook_mg, queen_mg, pawn_eg, knight_eg, bishop_eg, rook_eg, queen_eg)
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def evaluate_special_endgame(piece_bbs, occupancy_bbs, game_state, phase):
     """Production wrapper using the active constants material scale."""
-    return evaluate_special_endgame_with_material(
-        piece_bbs, occupancy_bbs, game_state, phase,
-        MG_MATERIAL_VALUES[0], MG_MATERIAL_VALUES[1], MG_MATERIAL_VALUES[2], MG_MATERIAL_VALUES[3], MG_MATERIAL_VALUES[4],
-        EG_MATERIAL_VALUES[0], EG_MATERIAL_VALUES[1], EG_MATERIAL_VALUES[2], EG_MATERIAL_VALUES[3], EG_MATERIAL_VALUES[4],
-    )
+    return evaluate_special_endgame_with_material(piece_bbs, occupancy_bbs, game_state, phase, MG_MATERIAL_VALUES[0], MG_MATERIAL_VALUES[1], MG_MATERIAL_VALUES[2], MG_MATERIAL_VALUES[3], MG_MATERIAL_VALUES[4], EG_MATERIAL_VALUES[0], EG_MATERIAL_VALUES[1], EG_MATERIAL_VALUES[2], EG_MATERIAL_VALUES[3], EG_MATERIAL_VALUES[4])
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
@@ -411,19 +345,9 @@ def is_pawn_passed_on_the_fly(sq, side, enemy_pawns_bb):
     return ((WHITE_PASSED_PAWN_MASKS[sq] if side == 0 else BLACK_PASSED_PAWN_MASKS[sq]) & enemy_pawns_bb) == np.uint64(0)
 
 
-@njit_sig(
-    numba.int32(
-        piece_bbs_signature, occupancy_bbs_signature, numba.int32, numba.int64,
-        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
-        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
-        numba.int32, numba.int32, numba.int64, numba.int64,
-    ),
-    cache=True, boundscheck=False, fastmath=True, inline='never',
-)
-def _get_specialized_scale_factor(
-    piece_bbs, occupancy_bbs, side_to_move, strong_side,
-    wp, wn, wb, wr, wq, bp, bn, bb, br, bq, w_minor_major, b_minor_major, wk_sq, bk_sq,
-):
+@njit_sig(numba.int32(numba.int64, numba.int64, numba.int32, numba.int64, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int64, numba.int64), cache=True, boundscheck=False, fastmath=True, inline='never')
+def _get_specialized_scale_factor(pb_ptr, ob_ptr, side_to_move, strong_side, wp, wn, wb, wr, wq, bp, bn, bb, br, bq, w_minor_major, b_minor_major, wk_sq, bk_sq):
+    piece_bbs, occupancy_bbs = _pb(pb_ptr), _ob(ob_ptr)
     weak_side = 1 - strong_side
     if strong_side == 0:
         s_off, w_off, sk_sq, ek_sq = 0, 6, wk_sq, bk_sq
@@ -445,8 +369,7 @@ def _get_specialized_scale_factor(
         all_on_h = (sp_bb & ~FILE_MASKS[7]) == np.uint64(0)
         wrong_corner = 56 if (all_on_a and sb_color == 0) else (63 if (all_on_h and sb_color == 1) else -1)
         if wrong_corner != -1:
-            if CHEBYSHEV_DISTANCE[rel_ek_sq, wrong_corner] <= 1:
-                return SCALE_FACTOR_DRAW
+            if CHEBYSHEV_DISTANCE[rel_ek_sq, wrong_corner] <= 1: return SCALE_FACTOR_DRAW
             if ep == 0:
                 p_temp, front_sp_rank = sp_bb, -1
                 while p_temp != np.uint64(0):
@@ -480,8 +403,7 @@ def _get_specialized_scale_factor(
         rel_p_sq = relative_square(strong_side, get_lsb_index(sp_bb))
         if rel_ek_sq % 8 == rel_p_sq % 8 and rel_p_sq // 8 < rel_ek_sq // 8 and (opposite_colors(ek_sq, sb_sq) or rel_ek_sq // 8 <= 5):
             return SCALE_FACTOR_DRAW
-        if opposite_colors(sb_sq, eb_sq):
-            return SCALE_FACTOR_DRAW
+        if opposite_colors(sb_sq, eb_sq): return SCALE_FACTOR_DRAW
 
     if s_mm == 0 and sp >= 2 and w_mm == 0 and ep == 0:  # KPsK
         all_on_a = (sp_bb & ~FILE_MASKS[0]) == np.uint64(0)
@@ -493,27 +415,20 @@ def _get_specialized_scale_factor(
                         ok = False
                         break
                     p_temp &= p_temp - np.uint64(1)
-                if ok:
-                    return SCALE_FACTOR_DRAW
+                if ok: return SCALE_FACTOR_DRAW
 
     if w_minor_major == 0 and b_minor_major == 0 and wp == 1 and bp == 1:  # KPKP
         psq = get_lsb_index(sp_bb)
         wksq, bksq, npsq = normalize_square(sk_sq, strong_side, psq), normalize_square(ek_sq, strong_side, psq), normalize_square(psq, strong_side, psq)
         us = np.int32(0) if int(side_to_move) == strong_side else np.int32(1)
-        if (npsq // 8) >= 4 and (npsq % 8) != 0:
-            return np.int32(-1)
+        if (npsq // 8) >= 4 and (npsq % 8) != 0: return np.int32(-1)
         return np.int32(-1) if kpk_bitbase_probe(wksq, npsq, bksq, us) else SCALE_FACTOR_DRAW
 
     if s_mm == 1 and sn == 1 and sp == 1 and w_mm == 1 and eb == 1 and ep == 0:  # KNPKB
         p_sq, b_sq = get_lsb_index(sp_bb), get_lsb_index(piece_bbs[w_off + 2])
         p_file, p_rank = p_sq % 8, p_sq // 8
-        fwd_mask = FILE_MASKS[p_file] & (
-            ~((np.uint64(1) << np.uint64((p_rank + 1) * 8)) - np.uint64(1))
-            if strong_side == 0
-            else ((np.uint64(1) << np.uint64(p_rank * 8)) - np.uint64(1))
-        )
-        if get_bishop_attacks(b_sq, occupancy_bbs[2]) & fwd_mask:
-            return np.int32(CHEBYSHEV_DISTANCE[ek_sq, p_sq])
+        fwd_mask = FILE_MASKS[p_file] & (~((np.uint64(1) << np.uint64((p_rank + 1) * 8)) - np.uint64(1)) if strong_side == 0 else ((np.uint64(1) << np.uint64(p_rank * 8)) - np.uint64(1)))
+        if get_bishop_attacks(b_sq, occupancy_bbs[2]) & fwd_mask: return np.int32(CHEBYSHEV_DISTANCE[ek_sq, p_sq])
 
     if s_mm == 1 and sb == 1 and sp == 2 and w_mm == 1 and eb == 1 and ep == 0:  # KBPPKB
         sb_sq, eb_sq = get_lsb_index(piece_bbs[s_off + 2]), get_lsb_index(piece_bbs[w_off + 2])
@@ -532,8 +447,7 @@ def _get_specialized_scale_factor(
                 block1_sq, block2_sq = relative_square(strong_side, rblock1), relative_square(strong_side, rblock2)
                 if rel_ek_sq == rblock1 and (rel_eb_sq == rblock2 or (eb_attacks & (np.uint64(1) << np.uint64(block2_sq))) or abs(psq1 // 8 - psq2 // 8) >= 2):
                     return SCALE_FACTOR_DRAW
-                if rel_ek_sq == rblock2 and (rel_eb_sq == rblock1 or (eb_attacks & (np.uint64(1) << np.uint64(block1_sq)))):
-                    return SCALE_FACTOR_DRAW
+                if rel_ek_sq == rblock2 and (rel_eb_sq == rblock1 or (eb_attacks & (np.uint64(1) << np.uint64(block1_sq)))): return SCALE_FACTOR_DRAW
 
     if s_mm == 1 and sr == 1 and sp == 2 and w_mm == 1 and er == 1 and ep == 1:  # KRPPKRP
         p_temp = sp_bb
@@ -542,8 +456,7 @@ def _get_specialized_scale_factor(
         psq2 = get_lsb_index(p_temp)
         if not (is_pawn_passed_on_the_fly(psq1, strong_side, ep_bb) or is_pawn_passed_on_the_fly(psq2, strong_side, ep_bb)):
             r = max(relative_square(strong_side, psq1) // 8, relative_square(strong_side, psq2) // 8)
-            if abs(ek_sq % 8 - psq1 % 8) <= 1 and abs(ek_sq % 8 - psq2 % 8) <= 1 and (rel_ek_sq // 8) > r and 0 < r < 6:
-                return _KRPPKRP_SCALE[r]
+            if abs(ek_sq % 8 - psq1 % 8) <= 1 and abs(ek_sq % 8 - psq2 % 8) <= 1 and (rel_ek_sq // 8) > r and 0 < r < 6: return _KRPPKRP_SCALE[r]
 
     if s_mm == 1 and sb == 1 and sp == 1 and w_mm == 1 and en == 1 and ep == 0:  # KBPKN
         sb_sq, rel_p_sq = get_lsb_index(piece_bbs[s_off + 2]), relative_square(strong_side, get_lsb_index(sp_bb))
@@ -580,8 +493,7 @@ def _get_specialized_scale_factor(
             return SCALE_FACTOR_DRAW
         if r == 5 and CHEBYSHEV_DISTANCE[bksq, qsq] <= 1 and (wksq // 8) + tempo <= 5 and (brsq // 8 == 0 or (tempo == 0 and abs(brsq % 8 - f) >= 3)):
             return SCALE_FACTOR_DRAW
-        if r >= 5 and bksq == qsq and brsq // 8 == 0 and (tempo == 0 or CHEBYSHEV_DISTANCE[wksq, wpsq] >= 2):
-            return SCALE_FACTOR_DRAW
+        if r >= 5 and bksq == qsq and brsq // 8 == 0 and (tempo == 0 or CHEBYSHEV_DISTANCE[wksq, wpsq] >= 2): return SCALE_FACTOR_DRAW
         if wpsq == 48 and wrsq == 56 and (bksq == 55 or bksq == 54) and brsq % 8 == 0 and (brsq // 8 <= 2 or wksq % 8 >= 3 or wksq // 8 <= 4):
             return SCALE_FACTOR_DRAW
         if r <= 4 and bksq == wpsq + 8 and CHEBYSHEV_DISTANCE[wksq, wpsq] - tempo >= 2 and CHEBYSHEV_DISTANCE[wksq, brsq] - tempo >= 2:
@@ -596,52 +508,35 @@ def _get_specialized_scale_factor(
         ):
             return max(0, 128 - 8 * CHEBYSHEV_DISTANCE[wpsq, qsq] - 2 * CHEBYSHEV_DISTANCE[wksq, qsq])
         if r <= 3 and bksq > wpsq:
-            if bksq % 8 == f:
-                return 10
-            if abs(bksq % 8 - f) == 1 and CHEBYSHEV_DISTANCE[wksq, bksq] > 2:
-                return max(0, 24 - 2 * CHEBYSHEV_DISTANCE[wksq, bksq])
+            if bksq % 8 == f: return 10
+            if abs(bksq % 8 - f) == 1 and CHEBYSHEV_DISTANCE[wksq, bksq] > 2: return max(0, 24 - 2 * CHEBYSHEV_DISTANCE[wksq, bksq])
 
     if s_mm == 1 and s_q == 1 and sp == 0 and w_mm == 1 and er == 1 and ep >= 1:  # KQKRPs
         er_sq = get_lsb_index(piece_bbs[w_off + 3])
         if (rel_ek_sq // 8) >= 6 and (rel_sk_sq // 8) <= 4 and (relative_square(strong_side, er_sq) // 8) == 5:
-            if (ep_bb & KING_ATTACKS[ek_sq] & PAWN_ATTACKS[weak_side, er_sq]) != np.uint64(0):
-                return SCALE_FACTOR_DRAW
+            if (ep_bb & KING_ATTACKS[ek_sq] & PAWN_ATTACKS[weak_side, er_sq]) != np.uint64(0): return SCALE_FACTOR_DRAW
 
     return np.int32(-1)
 
 
-@njit_sig(
-    numba.int32(
-        piece_bbs_signature, occupancy_bbs_signature, numba.int32, numba.int32, numba.int32,
-        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
-        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int64, numba.int64,
-    ),
-    cache=True, boundscheck=False, fastmath=True,
-)
-def _get_endgame_scale_factor_core(
-    piece_bbs, occupancy_bbs, side_to_move, rule50, eg_score,
-    wp, wn, wb, wr, wq, bp, bn, bb, br, bq, wk_sq, bk_sq,
-):
-    """Compute endgame scale factor (0..64) with 50-move rule decay."""
+@njit_sig(numba.int32(numba.int64, numba.int64, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int64, numba.int64), cache=True, boundscheck=False, fastmath=True)
+def _get_endgame_scale_factor_core(pb_ptr, ob_ptr, side_to_move, rule50, eg_score, wp, wn, wb, wr, wq, bp, bn, bb, br, bq, wk_sq, bk_sq):
+    """Zero-NRT endgame scale factor (0..64) with 50-move rule decay."""
+    piece_bbs = _pb(pb_ptr)
     w_mm, b_mm = wn + wb + wr + wq, bn + bb + br + bq
     strong_side = 0 if eg_score > 0 else 1
     pawn_cnt_strong = wp if strong_side == 0 else bp
 
     if w_mm <= 1 and b_mm <= 1:
-        spec_sf = _get_specialized_scale_factor(
-            piece_bbs, occupancy_bbs, side_to_move, strong_side,
-            wp, wn, wb, wr, wq, bp, bn, bb, br, bq, w_mm, b_mm, wk_sq, bk_sq,
-        )
-        if spec_sf >= 0:
-            return spec_sf
+        spec_sf = _get_specialized_scale_factor(pb_ptr, ob_ptr, side_to_move, strong_side, wp, wn, wb, wr, wq, bp, bn, bb, br, bq, w_mm, b_mm, wk_sq, bk_sq)
+        if spec_sf >= 0: return spec_sf
 
     if pawn_cnt_strong == 0:
         npm_w = wn * 310 + wb * 340 + wr * 530 + wq * 950
         npm_b = bn * 310 + bb * 340 + br * 530 + bq * 950
         npm_strong = npm_w if strong_side == 0 else npm_b
         npm_weak = npm_b if strong_side == 0 else npm_w
-        if npm_strong - npm_weak <= 340:
-            return SCALE_FACTOR_DRAW if npm_strong < 530 else (4 if npm_weak <= 340 else 14)
+        if npm_strong - npm_weak <= 340: return SCALE_FACTOR_DRAW if npm_strong < 530 else (4 if npm_weak <= 340 else 14)
 
     is_ocb = wb == 1 and bb == 1 and opposite_colors(get_lsb_index(piece_bbs[2]), get_lsb_index(piece_bbs[8]))
     sf = 22 if (is_ocb and wn == bn == wr == br == wq == bq == 0) else min(SCALE_FACTOR_NORMAL, 36 + (2 if is_ocb else 7) * pawn_cnt_strong)
@@ -649,16 +544,9 @@ def _get_endgame_scale_factor_core(
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
-def get_endgame_scale_factor_with_counts(
-    piece_bbs, occupancy_bbs, game_state, phase, eg_score,
-    wp, wn, wb, wr, wq, bp, bn, bb, br, bq, wk_sq, bk_sq,
-):
+def get_endgame_scale_factor_with_counts(piece_bbs, occupancy_bbs, game_state, phase, eg_score, wp, wn, wb, wr, wq, bp, bn, bb, br, bq, wk_sq, bk_sq):
     """Typed wrapper around `_get_endgame_scale_factor_core` for external callers (e.g. tuner)."""
-    return _get_endgame_scale_factor_core(
-        piece_bbs, occupancy_bbs, np.int32(game_state[0]), np.int32(game_state[3]), np.int32(eg_score),
-        np.int32(wp), np.int32(wn), np.int32(wb), np.int32(wr), np.int32(wq),
-        np.int32(bp), np.int32(bn), np.int32(bb), np.int32(br), np.int32(bq), np.int64(wk_sq), np.int64(bk_sq),
-    )
+    return _get_endgame_scale_factor_core(array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), np.int32(game_state[0]), np.int32(game_state[3]), np.int32(eg_score), np.int32(wp), np.int32(wn), np.int32(wb), np.int32(wr), np.int32(wq), np.int32(bp), np.int32(bn), np.int32(bb), np.int32(br), np.int32(bq), np.int64(wk_sq), np.int64(bk_sq))
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)

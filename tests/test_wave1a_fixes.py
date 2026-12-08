@@ -217,7 +217,7 @@ class TestSearchContextSafety(unittest.TestCase):
     def test_search_guards_max_ply_before_stack_access(self):
         with open(os.path.join(_ROOT, "chess_engine", "classical", "search.py"), encoding="utf-8") as fh:
             src = fh.read()
-        start = src.index("def _search(")
+        start = src.index("def _search_raw(")
         body = src[start:start + 6000]
         guard = body.index("if ply >= MAX_PLY - 1:")
         self.assertLess(guard, body.index("ss[0]['cutoff_cnt'] = 0"))

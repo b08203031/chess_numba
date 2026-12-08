@@ -266,7 +266,7 @@ class TestWave3S10AspirationAverageScore(unittest.TestCase):
 class TestWave3S5QSearchRefinement(unittest.TestCase):
     def test_s5_source_contracts_and_no_correction_history_in_qs(self):
         src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
-        qs_start = src.index("def quiescence_search(")
+        qs_start = src.index("def _quiescence_search_raw(")
         qs_end = src.index("def get_next_move(", qs_start)
         qs_src = src[qs_start:qs_end]
 
@@ -274,7 +274,7 @@ class TestWave3S5QSearchRefinement(unittest.TestCase):
         self.assertNotIn("apply_correction_history_score", qs_src)
         self.assertIn("if not is_pv:", qs_src)
         self.assertIn("QS_MOVE_COUNT_LIMIT", qs_src)
-        self.assertIn("_is_qs_stalemate_jit", qs_src)
+        self.assertIn("_is_qs_stalemate_raw", qs_src)
         self.assertIn("qs_legal_moves_seen += 1", qs_src)
         self.assertNotIn("len(search_context.tune) >= 50", qs_src)
         self.assertEqual(QS_MOVE_COUNT_LIMIT, 2)
@@ -567,7 +567,7 @@ class TestWave3S3CuckooUpcomingRepetition(unittest.TestCase):
 
     def test_s3_source_contracts_and_perpetual_check_smoke(self):
         search_src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
-        self.assertIn("_has_upcoming_repetition_jit(", search_src)
+        self.assertIn("_has_upcoming_repetition_raw(", search_src)
         self.assertIn("not is_exclusion_search", search_src)
         self.assertNotIn("len(search_context.tune) >= 51", search_src)
 
@@ -748,7 +748,7 @@ class TestWave3S7HistoryFeedback(unittest.TestCase):
         self.assertNotIn("len(search_context.tune) >= 53", heur_src)
         self.assertIn("TT_CUT_PRIOR_QUIET_MALUS", search_src)
         self.assertIn("TT_CUT_PRIOR_QUIET_MAX_MC", search_src)
-        self.assertGreaterEqual(search_src.count("update_continuation_histories_all("), 5)
+        self.assertGreaterEqual(search_src.count("update_continuation_histories_all_raw("), 5)
         self.assertIn("update_continuation_histories_all(", heur_src)
 
     def test_update_continuation_histories_all_matches_manual_offsets_and_null_guard(self):
@@ -886,7 +886,7 @@ class TestWave3S9bHistoryAging(unittest.TestCase):
         self.assertEqual(HISTORY_AGE_MAIN_DEN, 1024)
         self.assertEqual(LOW_PLY_HISTORY_AGE_RESET, 0)
         src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
-        start = src.index("def _age_history_tables_jit(")
+        start = src.index("def _age_helper_private_histories_jit(")
         end = src.index("def _prepare_search_context_jit(", start)
         fn_src = src[start:end]
         self.assertIn("HISTORY_AGE_MAIN_NUM", fn_src)
@@ -1098,18 +1098,18 @@ class TestWave3E2Rule50Damping(unittest.TestCase):
 class TestWave4C1SearchEntryAndHygiene(unittest.TestCase):
     def test_c1_source_contracts(self):
         src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
-        qs_start = src.index("def quiescence_search(")
+        qs_start = src.index("def _quiescence_search_raw(")
         qs_end = src.index("def get_next_move(", qs_start)
         qs_src = src[qs_start:qs_end]
-        self.assertIn("_has_upcoming_repetition_jit(", qs_src)
+        self.assertIn("_has_upcoming_repetition_raw(", qs_src)
 
-        search_start = src.index("def _search(")
+        search_start = src.index("def _search_raw(")
         search_end = src.index("def _age_helper_private_histories_jit(", search_start)
         search_src = src[search_start:search_end]
         self.assertIn("if depth <= 0 and ply > 0:", search_src)
         self.assertLess(
             search_src.index("if depth <= 0 and ply > 0:"),
-            search_src.index("probe_tt_snapshot("),
+            search_src.index("probe_tt_snapshot_raw("),
         )
         self.assertEqual(search_src.count("compute_full_corrected_static_eval("), 0)
         self.assertIn("tt_score_d = _value_from_tt(tt_score_raw, ply, halfmove_clock)", search_src)

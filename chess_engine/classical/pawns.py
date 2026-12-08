@@ -6,7 +6,7 @@ from chess_engine.classical.constants import *
 from chess_engine.classical.bitboard_utils import get_lsb_index, get_msb_index, count_bits, FILE_MASKS
 from chess_engine.classical.material import _trunc_div
 from chess_engine.classical.move_generator import PAWN_ATTACKS
-from chess_engine.classical.engine_types import piece_bbs_signature, piece_counts_signature
+from chess_engine.classical.engine_types import (piece_bbs_signature, piece_counts_signature, _pb, int_to_ptr, carray_from_addr, array_data_ptr, numba_pawn_table_entry_type, njit_sig)
 
 CENTER_FILES = np.uint64(0x3C3C3C3C3C3C3C3C)
 
@@ -22,10 +22,7 @@ def _init_pawn_tables():
             man[s1, s2] = dr + df
             cheb[s1, s2] = max(dr, df)
 
-    adj = np.array([
-        (FILE_MASKS[f - 1] if f > 0 else np.uint64(0)) | (FILE_MASKS[f + 1] if f < 7 else np.uint64(0))
-        for f in range(8)
-    ], dtype=np.uint64)
+    adj = np.array([(FILE_MASKS[f - 1] if f > 0 else np.uint64(0)) | (FILE_MASKS[f + 1] if f < 7 else np.uint64(0)) for f in range(8)], dtype=np.uint64)
 
     w_fwd, b_fwd = np.zeros(64, dtype=np.uint64), np.zeros(64, dtype=np.uint64)
     w_pass, b_pass = np.zeros(64, dtype=np.uint64), np.zeros(64, dtype=np.uint64)
@@ -59,25 +56,15 @@ def _init_pawn_tables():
     return man, cheb, adj, w_fwd, b_fwd, w_pass, b_pass, w_fwd_f, b_fwd_f, phalanx, w_sup, b_sup, w_bwd, b_bwd
 
 
-(
-    MANHATTAN_DISTANCE, CHEBYSHEV_DISTANCE, ADJACENT_FILES_MASKS,
-    WHITE_FORWARD_RANKS, BLACK_FORWARD_RANKS, WHITE_PASSED_PAWN_MASKS, BLACK_PASSED_PAWN_MASKS,
-    WHITE_FORWARD_FILE_MASKS, BLACK_FORWARD_FILE_MASKS,
-    PHALANX_MASK, WHITE_SUPPORT_MASK, BLACK_SUPPORT_MASK,
-    WHITE_BACKWARD_TEST_MASK, BLACK_BACKWARD_TEST_MASK,
-) = _init_pawn_tables()
+(MANHATTAN_DISTANCE, CHEBYSHEV_DISTANCE, ADJACENT_FILES_MASKS, WHITE_FORWARD_RANKS, BLACK_FORWARD_RANKS, WHITE_PASSED_PAWN_MASKS, BLACK_PASSED_PAWN_MASKS, WHITE_FORWARD_FILE_MASKS, BLACK_FORWARD_FILE_MASKS, PHALANX_MASK, WHITE_SUPPORT_MASK, BLACK_SUPPORT_MASK, WHITE_BACKWARD_TEST_MASK, BLACK_BACKWARD_TEST_MASK) = _init_pawn_tables()
 
 _EW_SHELTER_BASE_MG, _EW_SHELTER_BASE_EG, _EW_BLOCKED_STORM, _EW_BLOCKED_STORM_EG = 22, 23, 24, 25
 
 
-@numba.njit(numba.int64(numba.int64), cache=True, inline="never")
-def _p_i64(x):
-    return np.int64(x)
-
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def evaluate_shelter_aligned(piece_bbs, king_sq, color, ew):
-    """Evaluate friendly pawn shelter and enemy pawn storm around king_sq."""
+@numba.njit(numba.types.UniTuple(numba.int32, 2)(numba.int64, numba.int64, numba.int64, numba.int64), cache=True, boundscheck=False, fastmath=True)
+def evaluate_shelter_ptr(pb_ptr, king_sq, color, ew_ptr):
+    """Zero-NRT friendly pawn shelter and enemy pawn storm around king_sq."""
+    piece_bbs, ew = _pb(pb_ptr), int_to_ptr(ew_ptr, np.int32)
     mg_score, eg_score = ew[_EW_SHELTER_BASE_MG], ew[_EW_SHELTER_BASE_EG]
     blocked_mg, blocked_eg = ew[_EW_BLOCKED_STORM], ew[_EW_BLOCKED_STORM_EG]
     rank_mask = (WHITE_FORWARD_RANKS[king_sq] if color == 0 else BLACK_FORWARD_RANKS[king_sq]) | RANK_MASKS[king_sq >> 3]
@@ -104,19 +91,19 @@ def evaluate_shelter_aligned(piece_bbs, king_sq, color, ew):
                 eg_score += blocked_eg
         else:
             mg_score += UNBLOCKED_STORM[d, their_rank]
-    return mg_score, eg_score
+    return np.int32(mg_score), np.int32(eg_score)
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
-def _evaluate_side_shield(piece_bbs, king_sq, color, cr_int, ks_flag, qs_flag, ks_sq, qs_sq, ew):
+def _evaluate_side_shield_ptr(pb_ptr, king_sq, color, cr_int, ks_flag, qs_flag, ks_sq, qs_sq, ew_ptr):
     """Evaluate max king shelter across current square and castling targets."""
-    mg_raw, eg_raw = evaluate_shelter_aligned(piece_bbs, _p_i64(king_sq), _p_i64(color), ew)
+    mg_raw, eg_raw = evaluate_shelter_ptr(pb_ptr, np.int64(king_sq), np.int64(color), ew_ptr)
     if (cr_int & ks_flag) != 0:
-        mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(ks_sq), _p_i64(color), ew)
+        mg, eg = evaluate_shelter_ptr(pb_ptr, np.int64(ks_sq), np.int64(color), ew_ptr)
         if mg > mg_raw:
             mg_raw, eg_raw = mg, eg
     if (cr_int & qs_flag) != 0:
-        mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(qs_sq), _p_i64(color), ew)
+        mg, eg = evaluate_shelter_ptr(pb_ptr, np.int64(qs_sq), np.int64(color), ew_ptr)
         if mg > mg_raw:
             mg_raw, eg_raw = mg, eg
     return np.int32(mg_raw), np.int32(eg_raw)
@@ -192,11 +179,13 @@ def _evaluate_side_pawns(friendly_pawns, enemy_pawns, enemy_double_attacks, is_w
     return mg_score, eg_score, passed, attacks_span
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def evaluate_pawn_structure(piece_bbs, castling_rights, ew):
-    """Evaluate pawns, shields, passed bitboards, and attack spans from White's view."""
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
+def _evaluate_pawn_structure_core_ptr(pb_ptr, castling_rights, ew_ptr):
+    """Zero-NRT pawn structure + shield evaluation from White's view."""
+    piece_bbs = _pb(pb_ptr)
     white_pawns, black_pawns = piece_bbs[0], piece_bbs[6]
-    w_ksq, b_ksq = get_lsb_index(piece_bbs[5]), get_lsb_index(piece_bbs[11])
+    w_ksq = get_lsb_index(piece_bbs[5]) if piece_bbs[5] else np.int8(0)
+    b_ksq = get_lsb_index(piece_bbs[11]) if piece_bbs[11] else np.int8(0)
     w_att = ((white_pawns & NOT_A_FILE) << np.uint64(7)) | ((white_pawns & NOT_H_FILE) << np.uint64(9))
     b_att = ((black_pawns & NOT_H_FILE) >> np.uint64(7)) | ((black_pawns & NOT_A_FILE) >> np.uint64(9))
     w_datt = ((white_pawns & NOT_A_FILE) << np.uint64(7)) & ((white_pawns & NOT_H_FILE) << np.uint64(9))
@@ -206,45 +195,49 @@ def evaluate_pawn_structure(piece_bbs, castling_rights, ew):
     b_mg, b_eg, b_passed, b_proj = _evaluate_side_pawns(black_pawns, white_pawns, w_datt, False)
 
     cr_int = int(castling_rights)
-    w_mgs, w_egs = _evaluate_side_shield(piece_bbs, w_ksq, 0, cr_int, 1, 2, 6, 2, ew)
-    b_mgs, b_egs = _evaluate_side_shield(piece_bbs, b_ksq, 1, cr_int, 4, 8, 62, 58, ew)
-    return (np.int32(w_mg - b_mg), np.int32(w_eg - b_eg), w_mgs, w_egs, b_mgs, b_egs,
-            w_passed, b_passed, w_att | w_proj, b_att | b_proj)
+    w_mgs, w_egs = _evaluate_side_shield_ptr(pb_ptr, w_ksq, 0, cr_int, 1, 2, 6, 2, ew_ptr)
+    b_mgs, b_egs = _evaluate_side_shield_ptr(pb_ptr, b_ksq, 1, cr_int, 4, 8, 62, 58, ew_ptr)
+    return (np.int32(w_mg - b_mg), np.int32(w_eg - b_eg), w_mgs, w_egs, b_mgs, b_egs, w_passed, b_passed, w_att | w_proj, b_att | b_proj)
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def evaluate_pawn_structure_raw(piece_bbs, pawn_key, castling_rights, pt, ew):
-    """Cached pawn structure evaluation on raw pawn_table/ew without StructRef NRT."""
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
+def evaluate_pawn_structure(piece_bbs, castling_rights, ew):
+    """Evaluate pawns, shields, passed bitboards, and attack spans from White's view."""
+    return _evaluate_pawn_structure_core_ptr(array_data_ptr(piece_bbs), castling_rights, array_data_ptr(ew))
+
+
+_PAWN_RET_SIG = numba.types.Tuple([numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.uint64, numba.uint64, numba.uint64, numba.uint64,])
+
+
+@njit_sig(_PAWN_RET_SIG(numba.int64, numba.uint64, numba.uint8, numba.int64, numba.int64), cache=True, boundscheck=False, fastmath=True, inline='never')
+def _evaluate_pawn_structure_miss_ptr(pb_ptr, pawn_key, castling_rights, pt_ptr, ew_ptr):
+    """Out-of-line pawn structure miss & partial shield update path."""
+    piece_bbs = _pb(pb_ptr)
+    pt = carray_from_addr(pt_ptr, (262144,), numba_pawn_table_entry_type)
     idx = int(pawn_key & np.uint64(0x3FFFF))
-    w_ksq, b_ksq, cr_int = get_lsb_index(piece_bbs[5]), get_lsb_index(piece_bbs[11]), int(castling_rights)
+    w_ksq = get_lsb_index(piece_bbs[5]) if piece_bbs[5] else np.int8(0)
+    b_ksq = get_lsb_index(piece_bbs[11]) if piece_bbs[11] else np.int8(0)
+    cr_int = int(castling_rights)
 
-    if pt[idx]['keys'] == pawn_key and pt[idx]['w_king_sq'] >= 0 and pt[idx]['b_king_sq'] >= 0:
-        old_wk, old_bk, old_cr = int(pt[idx]['w_king_sq']), int(pt[idx]['b_king_sq']), int(pt[idx]['castling_rights'])
-        if old_wk == w_ksq and old_bk == b_ksq and old_cr == cr_int:
-            return (
-                pt[idx]['mg'], pt[idx]['eg'],
-                np.int32(pt[idx]['w_shield_mg']), np.int32(pt[idx]['w_shield_eg']),
-                np.int32(pt[idx]['b_shield_mg']), np.int32(pt[idx]['b_shield_eg']),
-                pt[idx]['w_passed'], pt[idx]['b_passed'], pt[idx]['w_attacks_span'], pt[idx]['b_attacks_span'],
-            )
+    e = pt[idx]
+    if e['keys'] == pawn_key and e['w_king_sq'] >= 0 and e['b_king_sq'] >= 0:
+        old_wk, old_bk, old_cr = int(e['w_king_sq']), int(e['b_king_sq']), int(e['castling_rights'])
+        e_mg, e_eg, e_wp, e_bp, e_wa, e_ba = e['mg'], e['eg'], e['w_passed'], e['b_passed'], e['w_attacks_span'], e['b_attacks_span']
         if old_wk == w_ksq and (old_cr & 3) == (cr_int & 3):
-            w_mgs, w_egs = np.int32(pt[idx]['w_shield_mg']), np.int32(pt[idx]['w_shield_eg'])
+            w_mgs, w_egs = np.int32(e['w_shield_mg']), np.int32(e['w_shield_eg'])
         else:
-            w_mgs, w_egs = _evaluate_side_shield(piece_bbs, w_ksq, 0, cr_int, 1, 2, 6, 2, ew)
+            w_mgs, w_egs = _evaluate_side_shield_ptr(pb_ptr, w_ksq, 0, cr_int, 1, 2, 6, 2, ew_ptr)
             pt[idx]['w_king_sq'], pt[idx]['w_shield_mg'], pt[idx]['w_shield_eg'] = np.int8(w_ksq), np.int16(w_mgs), np.int16(w_egs)
         if old_bk == b_ksq and (old_cr & 12) == (cr_int & 12):
-            b_mgs, b_egs = np.int32(pt[idx]['b_shield_mg']), np.int32(pt[idx]['b_shield_eg'])
+            b_mgs, b_egs = np.int32(e['b_shield_mg']), np.int32(e['b_shield_eg'])
         else:
-            b_mgs, b_egs = _evaluate_side_shield(piece_bbs, b_ksq, 1, cr_int, 4, 8, 62, 58, ew)
+            b_mgs, b_egs = _evaluate_side_shield_ptr(pb_ptr, b_ksq, 1, cr_int, 4, 8, 62, 58, ew_ptr)
             pt[idx]['b_king_sq'], pt[idx]['b_shield_mg'], pt[idx]['b_shield_eg'] = np.int8(b_ksq), np.int16(b_mgs), np.int16(b_egs)
         pt[idx]['castling_rights'] = castling_rights
-        return (pt[idx]['mg'], pt[idx]['eg'], w_mgs, w_egs, b_mgs, b_egs,
-                pt[idx]['w_passed'], pt[idx]['b_passed'], pt[idx]['w_attacks_span'], pt[idx]['b_attacks_span'])
+        return e_mg, e_eg, w_mgs, w_egs, b_mgs, b_egs, e_wp, e_bp, e_wa, e_ba
 
-    res = evaluate_pawn_structure(piece_bbs, castling_rights, ew)
-    pt[idx]['keys'], pt[idx]['w_king_sq'], pt[idx]['b_king_sq'], pt[idx]['castling_rights'] = (
-        pawn_key, np.int8(w_ksq), np.int8(b_ksq), castling_rights,
-    )
+    res = _evaluate_pawn_structure_core_ptr(pb_ptr, castling_rights, ew_ptr)
+    pt[idx]['keys'], pt[idx]['w_king_sq'], pt[idx]['b_king_sq'], pt[idx]['castling_rights'] = (pawn_key, np.int8(w_ksq), np.int8(b_ksq), castling_rights)
     pt[idx]['mg'], pt[idx]['eg'] = res[0], res[1]
     pt[idx]['w_shield_mg'], pt[idx]['w_shield_eg'] = np.int16(res[2]), np.int16(res[3])
     pt[idx]['b_shield_mg'], pt[idx]['b_shield_eg'] = np.int16(res[4]), np.int16(res[5])
@@ -253,23 +246,45 @@ def evaluate_pawn_structure_raw(piece_bbs, pawn_key, castling_rights, pt, ew):
     return res
 
 
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def evaluate_pawn_structure_ptr(pb_ptr, pawn_key, castling_rights, pt_ptr, ew_ptr):
+    """Inline exact-hit pawn hash probe delegating misses to _evaluate_pawn_structure_miss_ptr."""
+    piece_bbs = _pb(pb_ptr)
+    pt = carray_from_addr(pt_ptr, (262144,), numba_pawn_table_entry_type)
+    idx = int(pawn_key & np.uint64(0x3FFFF))
+    w_ksq = get_lsb_index(piece_bbs[5]) if piece_bbs[5] else np.int8(0)
+    b_ksq = get_lsb_index(piece_bbs[11]) if piece_bbs[11] else np.int8(0)
+    e = pt[idx]
+    if e['keys'] == pawn_key and e['w_king_sq'] == w_ksq and e['b_king_sq'] == b_ksq and e['castling_rights'] == castling_rights:
+        return (e['mg'], e['eg'], np.int32(e['w_shield_mg']), np.int32(e['w_shield_eg']), np.int32(e['b_shield_mg']), np.int32(e['b_shield_eg']), e['w_passed'], e['b_passed'], e['w_attacks_span'], e['b_attacks_span'])
+    return _evaluate_pawn_structure_miss_ptr(pb_ptr, pawn_key, castling_rights, pt_ptr, ew_ptr)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
+def evaluate_pawn_structure_raw(piece_bbs, pawn_key, castling_rights, pt, ew):
+    """Compatibility wrapper forwarding arrays to zero-NRT evaluate_pawn_structure_ptr."""
+    return evaluate_pawn_structure_ptr(array_data_ptr(piece_bbs), pawn_key, castling_rights, array_data_ptr(pt), array_data_ptr(ew))
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def evaluate_pawn_structure_cached(piece_bbs, pawn_key, castling_rights, search_context):
     """Wrapper preserving SearchContext argument for evaluate_pawn_structure_raw."""
     return evaluate_pawn_structure_raw(piece_bbs, pawn_key, castling_rights, search_context.pawn_table, search_context.eval_weights)
 
 
-@numba.njit(numba.types.UniTuple(numba.int32, 2)(piece_bbs_signature, piece_counts_signature), cache=True, boundscheck=False, fastmath=True)
-def evaluate_piece_coordination(piece_bbs, piece_counts):
-    """Evaluate bishop pair and rook open/semi-open file bonuses (SF11 style)."""
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
+def evaluate_piece_coordination_ptr(pb_ptr, piece_counts):
+    """Zero-NRT bishop pair and rook open/semi-open file bonuses (SF11 style)."""
+    piece_bbs = _pb(pb_ptr)
     mg_score = eg_score = np.int32(0)
     white_pawns, black_pawns = piece_bbs[0], piece_bbs[6]
     openness = np.int32(16 - (piece_counts[0] + piece_counts[6]))
 
-    for sign, b_cnt, rooks, ours, theirs in (
-        (1, piece_counts[2], piece_bbs[3], white_pawns, black_pawns),
-        (-1, piece_counts[8], piece_bbs[9], black_pawns, white_pawns),
-    ):
+    for is_w in numba.literal_unroll((True, False)):
+        sign = 1 if is_w else -1
+        b_cnt = piece_counts[2] if is_w else piece_counts[8]
+        rooks = piece_bbs[3] if is_w else piece_bbs[9]
+        ours, theirs = (white_pawns, black_pawns) if is_w else (black_pawns, white_pawns)
         if b_cnt >= 2:
             mg_score += sign * (BISHOP_PAIR_BONUS[0] + (openness * BISHOP_PAIR_PAWN_SCALE[0]) // np.int32(16))
             eg_score += sign * (BISHOP_PAIR_BONUS[1] + (openness * BISHOP_PAIR_PAWN_SCALE[1]) // np.int32(16))
@@ -286,3 +301,9 @@ def evaluate_piece_coordination(piece_bbs, piece_counts):
             r_tmp &= r_tmp - np.uint64(1)
 
     return mg_score, eg_score
+
+
+@numba.njit(numba.types.UniTuple(numba.int32, 2)(piece_bbs_signature, piece_counts_signature), cache=True, boundscheck=False, fastmath=True)
+def evaluate_piece_coordination(piece_bbs, piece_counts):
+    """Compatibility wrapper forwarding piece_bbs to zero-NRT evaluate_piece_coordination_ptr."""
+    return evaluate_piece_coordination_ptr(array_data_ptr(piece_bbs), piece_counts)

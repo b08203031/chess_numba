@@ -139,7 +139,7 @@ class TestBug2LazyEvalTTIsolation(unittest.TestCase):
             corr_block.index("if not is_capture_or_promo and (max_eval > static_score) == has_best_move:"),
         )
         step21_idx = src.index("# STEP 21: Unified Move Stats Update")
-        store_idx = src.index("store_tt(", step21_idx)
+        store_idx = src.index("store_tt_raw(", step21_idx)
         self.assertIn(
             "if static_eval_is_full and raw_static_eval != -INFINITY and abs(raw_static_eval) < MATE_SCORE - MAX_PLY:",
             src[step21_idx:store_idx],
@@ -174,7 +174,7 @@ class TestBug2LazyEvalTTIsolation(unittest.TestCase):
 class TestBug3QSearchTTNoExactOverwrite(unittest.TestCase):
     def test_source_contract_qsearch_never_stores_exact_and_guards_standpat(self):
         src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
-        qs_start = src.index("def quiescence_search(")
+        qs_start = src.index("def _quiescence_search_raw(")
         qs_end = src.index("def get_next_move(", qs_start)
         qs_src = src[qs_start:qs_end]
 
@@ -182,7 +182,7 @@ class TestBug3QSearchTTNoExactOverwrite(unittest.TestCase):
         standpat_idx = qs_src.index("if best_eval >= beta:")
         self.assertNotIn("TT_FLAG_EXACT", qs_src[standpat_idx:])
         self.assertIn("if qs_tt_flag == TT_FLAG_NONE:", qs_src[standpat_idx:qs_src.index("alpha = max(alpha, best_eval)")])
-        self.assertEqual(qs_src.count("store_tt("), 3)
+        self.assertEqual(qs_src.count("store_tt_raw("), 3)
         self.assertEqual(qs_src.count("bool(qs_tt_is_pv)"), 3)
 
     def test_store_tt_depth0_exact_guard(self):
@@ -430,17 +430,17 @@ class TestBug7PromotionScoring(unittest.TestCase):
 class TestBug12QSearchRepetitionAndStack(unittest.TestCase):
     def test_bug12_source_contracts(self):
         src = (ROOT / "chess_engine" / "classical" / "search.py").read_text(encoding="utf-8")
-        qs_start = src.index("def quiescence_search(")
+        qs_start = src.index("def _quiescence_search_raw(")
         qs_end = src.index("get_next_move_return_type", qs_start)
         qs_body = src[qs_start:qs_end]
 
-        tt_probe_idx = qs_body.index("probe_tt_snapshot(")
+        tt_probe_idx = qs_body.index("probe_tt_snapshot_raw(")
         pre_tt = qs_body[:tt_probe_idx]
         self.assertIn("ss_qs[ply]['ply_hash'] = zobrist_key", pre_tt)
-        self.assertIn("if ply > 0 and halfmove_clock_qs >= 2 and _is_repetition_jit(", pre_tt)
+        self.assertIn("if ply > 0 and halfmove_clock_qs >= 2 and _is_repetition_raw(", pre_tt)
 
-        rec_call_idx = qs_body.index("score, child_q_nodes = quiescence_search(")
-        stop_check_idx = qs_body.index("if search_context.stop_flag[0]:", rec_call_idx)
+        rec_call_idx = qs_body.index("score, child_q_nodes = _quiescence_search_raw(")
+        stop_check_idx = qs_body.index("if stop_ptr[0] != 0:", rec_call_idx)
         pre_rec = qs_body[:rec_call_idx]
         for expected_pre in (
             "saved_qs_stack_move = ss_qs[ply]['move']",

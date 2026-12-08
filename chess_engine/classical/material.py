@@ -7,7 +7,10 @@ from chess_engine.classical.constants import (
     IMBALANCE_SCALE_MG, IMBALANCE_SCALE_EG,
     MG_MATERIAL_VALUES, EG_MATERIAL_VALUES,
     PHASE_MIDGAME, PHASE_ENDGAME_RATIO_NUM, PHASE_ENDGAME_RATIO_DEN,
-    MATERIAL_TABLE_MASK,
+    MATERIAL_TABLE_MASK, MATERIAL_TABLE_SIZE,
+)
+from chess_engine.classical.engine_types import (
+    int_to_ptr, carray_from_addr, array_data_ptr, numba_material_table_entry_type, njit_sig,
 )
 
 # Must match tune_eval_match.eval_weights
@@ -37,39 +40,37 @@ def _imbalance_side(ours, theirs):
     return bonus
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def compute_imbalance(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew):
-    """Compute SF11-style polynomial material imbalance using runtime ew scales."""
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
+def compute_imbalance_ptr(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew_ptr):
+    """Compute SF11 polynomial material imbalance on raw ew int32* pointer."""
     if cnt_0 == cnt_6 and cnt_1 == cnt_7 and cnt_2 == cnt_8 and cnt_3 == cnt_9 and cnt_4 == cnt_10:
         return np.int32(0), np.int32(0)
-
-    scale_mg = ew[_EW_IMB_SCALE_MG]
-    scale_eg = ew[_EW_IMB_SCALE_EG]
-    imb_div = max(np.int32(1), ew[_EW_IMB_DIV])
+    ew = int_to_ptr(ew_ptr, np.int32)
+    scale_mg, scale_eg, imb_div = ew[_EW_IMB_SCALE_MG], ew[_EW_IMB_SCALE_EG], max(np.int32(1), ew[_EW_IMB_DIV])
     w = (np.int32(1) if cnt_2 > 1 else np.int32(0), np.int32(cnt_0), np.int32(cnt_1), np.int32(cnt_2), np.int32(cnt_3), np.int32(cnt_4))
     b = (np.int32(1) if cnt_8 > 1 else np.int32(0), np.int32(cnt_6), np.int32(cnt_7), np.int32(cnt_8), np.int32(cnt_9), np.int32(cnt_10))
     raw = _trunc_div(_imbalance_side(w, b) - _imbalance_side(b, w), imb_div)
     return _trunc_div(raw * scale_mg, np.int32(100)), _trunc_div(raw * scale_eg, np.int32(100))
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def _probe_material_table_raw(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, mt):
-    """Per-thread Material Hash Table lookup/fill on raw ndarray without StructRef NRT."""
-    cnts = (cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10)
-    mat_key = np.uint64(0)
-    for i in range(10):
-        mat_key |= (np.uint64(cnts[i]) & np.uint64(0x3F)) << np.uint64(i * 6)
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
+def compute_imbalance(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew):
+    """Compute SF11-style polynomial material imbalance using runtime ew scales."""
+    return compute_imbalance_ptr(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, array_data_ptr(ew))
 
-    ew_sig = np.uint64(0x517CC1B727220A95)
-    for ew_i in range(36, 46):
-        ew_sig = (ew_sig ^ np.uint64(np.uint32(ew[ew_i]))) * np.uint64(0x9E3779B97F4A7C15)
-    ew_sig = (ew_sig ^ np.uint64(np.uint32(ew[_EW_IMB_DIV]))) * np.uint64(0x9E3779B97F4A7C15)
-    ew_sig ^= ew_sig >> np.uint64(29)
 
-    idx = int(((mat_key * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(51)) & MATERIAL_TABLE_MASK)
-    if mt[idx]['key'] == mat_key and mt[idx]['ew_sig'] == ew_sig:
-        return mt[idx]['mg_val'], mt[idx]['eg_val'], mt[idx]['npm'], mt[idx]['phase']
-
+@njit_sig(
+    numba.types.UniTuple(numba.int32, 4)(
+        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+        numba.int64, numba.int64, numba.uint64, numba.uint64, numba.int64,
+    ),
+    cache=True, boundscheck=False, fastmath=True, inline='never',
+)
+def _fill_material_table_ptr(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew_ptr, mt_ptr, mat_key, ew_sig, idx):
+    """Out-of-line material table miss fill (imbalance + phase calculation)."""
+    ew = int_to_ptr(ew_ptr, np.int32)
+    mt = carray_from_addr(mt_ptr, (MATERIAL_TABLE_SIZE,), numba_material_table_entry_type)
     mat_1_mg, mat_1_eg = ew[_MAT_EW_N_MG], ew[_MAT_EW_N_EG]
     mat_2_mg, mat_2_eg = ew[_MAT_EW_B_MG], ew[_MAT_EW_B_EG]
     mat_3_mg, mat_3_eg = ew[_MAT_EW_R_MG], ew[_MAT_EW_R_EG]
@@ -95,13 +96,56 @@ def _probe_material_table_raw(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, c
     phase_den = mid_lim - end_lim
     phase = PHASE_MIDGAME if phase_den <= 0 else np.int32(((npm_clamped - end_lim) * PHASE_MIDGAME) // phase_den)
 
-    mg_imb, eg_imb = compute_imbalance(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew)
+    mg_imb, eg_imb = compute_imbalance_ptr(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew_ptr)
     mg_val, eg_val = np.int32(mat_mg + mg_imb), np.int32(mat_eg + eg_imb)
 
     mt[idx]['key'], mt[idx]['ew_sig'] = mat_key, ew_sig
     mt[idx]['mg_val'], mt[idx]['eg_val'] = mg_val, eg_val
     mt[idx]['npm'], mt[idx]['phase'] = npm, phase
     return mg_val, eg_val, npm, phase
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _probe_material_table_ptr(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew_ptr, mt_ptr):
+    """Inline exact-hit Material Hash Table lookup delegating misses to _fill_material_table_ptr."""
+    ew = int_to_ptr(ew_ptr, np.int32)
+    mt = carray_from_addr(mt_ptr, (MATERIAL_TABLE_SIZE,), numba_material_table_entry_type)
+    mat_key = (
+        (np.uint64(cnt_0) & np.uint64(0x3F))
+        | ((np.uint64(cnt_1) & np.uint64(0x3F)) << np.uint64(6))
+        | ((np.uint64(cnt_2) & np.uint64(0x3F)) << np.uint64(12))
+        | ((np.uint64(cnt_3) & np.uint64(0x3F)) << np.uint64(18))
+        | ((np.uint64(cnt_4) & np.uint64(0x3F)) << np.uint64(24))
+        | ((np.uint64(cnt_6) & np.uint64(0x3F)) << np.uint64(30))
+        | ((np.uint64(cnt_7) & np.uint64(0x3F)) << np.uint64(36))
+        | ((np.uint64(cnt_8) & np.uint64(0x3F)) << np.uint64(42))
+        | ((np.uint64(cnt_9) & np.uint64(0x3F)) << np.uint64(48))
+        | ((np.uint64(cnt_10) & np.uint64(0x3F)) << np.uint64(54))
+    )
+
+    ew64 = int_to_ptr(ew_ptr, np.uint64)
+    ew_sig = (
+        (ew64[18] * np.uint64(0x9E3779B97F4A7C15) + ew64[19] * np.uint64(0xBF58476D1CE4E5B9))
+        ^ (ew64[20] * np.uint64(0x94D049BB133111EB) + ew64[21] * np.uint64(0xD6E8FEB86659FD93))
+        ^ (ew64[22] * np.uint64(0xA0761D6478BD642F) + np.uint64(np.uint32(ew[_EW_IMB_DIV])) * np.uint64(0xE7037ED1A0B428DB))
+    )
+    ew_sig ^= ew_sig >> np.uint64(29)
+
+    idx = int(((mat_key * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(51)) & MATERIAL_TABLE_MASK)
+    entry = mt[idx]
+    if entry['key'] == mat_key and entry['ew_sig'] == ew_sig:
+        return entry['mg_val'], entry['eg_val'], entry['npm'], entry['phase']
+    return _fill_material_table_ptr(np.int32(cnt_0), np.int32(cnt_1), np.int32(cnt_2), np.int32(cnt_3), np.int32(cnt_4), np.int32(cnt_6), np.int32(cnt_7), np.int32(cnt_8), np.int32(cnt_9), np.int32(cnt_10), np.int64(ew_ptr), np.int64(mt_ptr), mat_key, ew_sig, np.int64(idx))
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
+def _probe_material_table_raw(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, mt):
+    """Compatibility wrapper forwarding arrays to zero-NRT _probe_material_table_ptr."""
+    return _probe_material_table_ptr(
+        np.int32(cnt_0), np.int32(cnt_1), np.int32(cnt_2), np.int32(cnt_3), np.int32(cnt_4),
+        np.int32(cnt_6), np.int32(cnt_7), np.int32(cnt_8), np.int32(cnt_9), np.int32(cnt_10),
+        array_data_ptr(ew), array_data_ptr(mt),
+    )
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)

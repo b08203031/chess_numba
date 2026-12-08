@@ -1,4 +1,5 @@
 """Hardware bitboard intrinsics, packed mailbox accessors, and ray/zone tables."""
+import sys
 import numpy as np
 import numba as nb
 import llvmlite.binding as _llvm_binding
@@ -7,6 +8,9 @@ from numba.extending import intrinsic
 from numba import types
 from chess_engine.classical.constants import BB_SQUARES
 from chess_engine.classical.engine_types import piece_bbs_signature, game_state_signature
+from chess_engine.classical.transposition_table import array_data_ptr, int_to_ptr
+
+_IS_LITTLE_ENDIAN = sys.byteorder == "little"
 
 _CPU_NAME = _llvm_binding.get_host_cpu_name()
 _CPU_FEATS = _llvm_binding.get_host_cpu_features()
@@ -154,15 +158,41 @@ def count_bits(bb: np.uint64) -> np.int32:
     return count_set_bits(bb)
 
 
+@nb.njit(nb.int8(nb.int64, nb.int64), cache=True, inline='always', boundscheck=False)
+def mb_get_ptr(gs_ptr, sq):
+    """Single-byte Zero-NRT read of int8 mailbox[sq] packed at game_state + 80."""
+    if _IS_LITTLE_ENDIAN:
+        return int_to_ptr(gs_ptr + np.int64(80), np.int8)[sq]
+    gs_u64 = int_to_ptr(gs_ptr, np.uint64)
+    return nb.int8((gs_u64[10 + (sq >> 3)] >> np.uint64((sq & 7) << 3)) & np.uint64(0xFF))
+
+
+@nb.njit(nb.void(nb.int64, nb.int64, nb.int8), cache=True, inline='always', boundscheck=False)
+def mb_set_ptr(gs_ptr, sq, val):
+    """Single-byte Zero-NRT write of int8 mailbox[sq] packed at game_state + 80."""
+    if _IS_LITTLE_ENDIAN:
+        int_to_ptr(gs_ptr + np.int64(80), np.int8)[sq] = val
+        return
+    gs_u64 = int_to_ptr(gs_ptr, np.uint64)
+    idx = 10 + (sq >> 3)
+    sh = np.uint64((sq & 7) << 3)
+    gs_u64[idx] = (gs_u64[idx] & ~(np.uint64(0xFF) << sh)) | (np.uint64(np.uint8(val)) << sh)
+
+
 @nb.njit(nb.int8(game_state_signature, nb.int64), cache=True, inline='always', boundscheck=False)
 def mb_get(game_state, sq):
     """Zero-NRT register read of int8 mailbox[sq] packed inside game_state[10:18]."""
+    if _IS_LITTLE_ENDIAN:
+        return int_to_ptr(array_data_ptr(game_state) + np.int64(80), np.int8)[sq]
     return nb.int8((game_state[10 + (sq >> 3)] >> np.uint64((sq & 7) << 3)) & np.uint64(0xFF))
 
 
 @nb.njit(nb.void(game_state_signature, nb.int64, nb.int8), cache=True, inline='always', boundscheck=False)
 def mb_set(game_state, sq, val):
     """Zero-NRT register write of int8 mailbox[sq] packed inside game_state[10:18]."""
+    if _IS_LITTLE_ENDIAN:
+        int_to_ptr(array_data_ptr(game_state) + np.int64(80), np.int8)[sq] = val
+        return
     idx = 10 + (sq >> 3)
     sh = np.uint64((sq & 7) << 3)
     game_state[idx] = (game_state[idx] & ~(np.uint64(0xFF) << sh)) | (np.uint64(np.uint8(val)) << sh)
