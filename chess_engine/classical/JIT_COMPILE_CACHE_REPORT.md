@@ -713,3 +713,37 @@ Warm 剩餘 **~85 s** 當時幾乎全是 **每 process 重編 `_search` + `quies
 * **100% 位元等價下的 Numba JIT 單核上限**：平行冷編譯已透過圖拆解與多進程調度順利減半（`101.10s → 49.89–50.49s`）；而在保留 `50/50` 位元級搜尋樹等價（含全部 HCE 計算項、TT 邏輯、LMR/SEE/history 規則）下，Batch 4 的 2-process RIP 取樣顯示時間分散於 Eval（`~22.5%`）、Search/QS 控制流（`~30.2%`）、SEE/Repetition/Scorer/MoveGen/MakeUnmake（各 `3–6%`）與外層準備迴圈，單核 NPS 達 **`1.23M`（`2.229x` Old）**，距離 `2.19M` 雙倍目標受限於無損失搜尋演算法總指令數與 Python/Numba 框架常態開銷。
 
 （後續請在表格**追加**列，勿覆寫歷史數字；若方法變更請在 §5 註明。）
+
+---
+
+### 6.16 M7 位元等價純結構優化探索與上限確認（2026-12-09）
+
+> [!NOTE]
+> 目標：在 **100% 不改變搜尋樹**（50 FEN D13 `50/50`、總節點 `3,994,366`）前提下，對 M6（`718e885`）再擠 NPS。每個 batch 單一變更、須重複量測有實質增益才保留，持平或退步即回退。結論：**純結構位元等價優化已達實務上限**，僅保留 Batch 1（IR 衛生改善，NPS 持平）。
+
+#### 量測方法修正（重要）
+
+`verify_parity_50_d13.py --mode parity` 每個 FEN 固定「先跑 New、後跑 Old」，受 Alder Lake turbo／溫度漂移與 P/E-core 排程影響，會系統性偏向某一方（本輪觀察到 New/Old 比值在 `0.985x–1.082x` 間跳動）。**後續判定 `< 5%` 差異時，必須改用「綁定非 0 號 P-core（`SetThreadAffinityMask(..., 16)`）＋逐 FEN 交替先後順序」的 A/B**；CPU 0 承受大量 OS 中斷，不宜綁定。
+
+#### 實驗總表
+
+| # | 實驗 | 搜尋樹 | 實測 | 處置 |
+| :--- | :--- | :--- | :--- | :--- |
+| B1 | `engine_types.py` `make_direct_sym_caller` / `make_indirect_caller` 的 `ret_ptr` 改用未初始化 entry-block `alloca` ＋ `llvm.lifetime.start/end`（取代 `cgutils.alloca_once` 的零初始化） | `50/50` | IR：`_evaluate_position_raw` `memset 4→0`、frame `640→616 B`；`make_move_undo_raw` `memset 1→0`、frame `384→360 B`；`_search_preloop_prune_raw` `memset 13→9`、zero-store `31→15`。冷編譯 `48.06–50.84s`、warm `3.23s`、`unresolved=0`。交替 A/B：`0.999x / 1.004x / 0.989x`（持平） | **保留**（無害 IR 改善） |
+| B2 | 接上既有 16K 項 `RP_EVAL_CACHE`（512 KiB） | `50/50` | `0.996x / 0.963x` | 回退：TT 已存 `static_eval`，對唯一節點多寫 32 B 反而增加快取流量 |
+| B3 | 熱路徑摩擦合集（`sdiv` 常數化、稀疏 threat 守衛、刪除死碼 `lph_div`、QS 和棋檢查內聯、刪 56 B `ns[4..10]=0`、`_FINALIZE_RECIP` 乘移位） | `50/50` | `1.004x / 1.057x / 1.033x`、pinned `1.029x`，與 B1 持平 | 回退 |
+| B4 | 預設權重時以編譯期常數＋SWAR 走 `_evaluate_amt_ks_default_ptr`、常數 `ew_sig` 材質探測、空間項免 `idiv`（`RP_EW_IS_DEFAULT` 每次搜尋以 `np.array_equal` 判定） | `50/50` | 單獨 eval 微基準約 `-15~18 ns`（`1.10–1.14x`）；冷編譯 `53.58s`、`warnings=0`。交替 A/B：`1.025x / 1.006x`（與 B1 持平；推測雙份核心函式的 I-cache 佔用抵消收益，未另行驗證） | 回退 |
+| E-A | `_search_raw` 深度內聯融合 | — | `1.014x`，冷編譯 `+40s`（`90.5s`） | 中止 |
+| E-B | `in_check_hint` ＋延後 `their_check` | — | `0.963x` | 中止 |
+| E-C | 兩段式視窗感知 lazy eval | 改變（節點 `+13.2%`） | `0.916x` | 中止 |
+| M1 | `pawn_table` 縮至 16K / 32K 項 | — | D13 FEN 5 有 `14,573` 個唯一 pawn key，碰撞率 `33.2%` / `18.1%` | 不採用 |
+| M2 | `@numba.cfunc` C-ABI 包裝取代直呼 | — | 2 次呼叫 `3.05 ns` vs 直呼 `1.46 ns` | 不採用 |
+| M3 | `_eval_side_mob_att_core` 改 out-of-line | — | 中局 `1.08–1.46x`，殘局 `0.60x`（28 參數搬運） | 不採用 |
+| M4 | `_side_mob_lean` 合併累加器內聯 | — | `0.99–1.04x`（與 LLVM `-O3` 結果相同） | 不採用 |
+| M5 | `_score_quiets_raw` 合併 `in_lph`／內聯 `_see_ge_ptr` | — | `ply >= 5` `175→181 ns` | 不採用 |
+
+#### 核心微基準（P-core 0，B1 狀態）
+
+`eval_pos` `170.7 ns`（其中 `amt_ks` `107.5 ns`）、`pawn_struct_miss` `163.6 ns`、`score_quiets` `175.0 ns`（`ply==4` `471.1 ns`）、`movegen caps+quiets` `81.7 ns`、`make+unmake` `33.5 ns`、`store_tt`（隨機 miss）`28.9 ns`、`see_ge` `18.3 ns`、直呼開銷 `1.46 ns`。D12 節點組成：QSearch `58.5%`、主搜尋 `41.5%`。
+
+**M7 結論：** 熱路徑已無 Python/NRT/boxing，BMI2 PEXT／POPCNT／CTTZ／prefetch 均已 emit，剩餘時間花在實際計算（QS、HCE、走法排序、5 層 `cont_hist`）。要再取得明顯 NPS 提升須改變搜尋樹（剪枝、減少評估次數），並依規則以 `tools/tournament.py --time 250` 對戰衛冕者驗證。
