@@ -1,107 +1,458 @@
-# chess_engine/engine_types.py
+"""Numba StructRef definitions, stable type signatures, and zero-copy LLVM symbol dispatch."""
+import os
 import sys
+import llvmlite.binding as _llvm_binding
+from llvmlite import ir as _llvm_ir
 import numba
 import numpy as np
 from numba import types
+from numba.core import cgutils
+from numba.extending import intrinsic
 from numba.experimental import structref
-from chess_engine.classical_old.transposition_table import tt_entry_dtype, numba_tt_entry_type
+from chess_engine.classical_old.transposition_table import (
+    tt_entry_dtype,
+    numba_tt_entry_type,
+    int_to_ptr,
+    carray_from_addr,
+    array_data_ptr,
+)
 from chess_engine.classical_old.constants import (
-    MAX_PLY, CORRECTION_HISTORY_SIZE, CORRECTION_COLOR_SIZE, DIAG_SIZE, TUNE_SIZE, MATERIAL_TABLE_SIZE,
-    LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS,
-    ENABLE_NMP, ENABLE_RFP, ENABLE_RAZORING,
-    ENABLE_LMR, ENABLE_SHALLOW_SEE_PRUNING, ENABLE_LMP, ENABLE_FP,
-    ENABLE_PROBCUT, ENABLE_MULTICUT,
-    RFP_BASE_MULT, RAZORING_COEFF, FP_BASE, FP_MULTIPLIER,
-    PRUNING_CAPTURE_SEE_MARGIN, PRUNING_QUIET_SEE_MARGIN,
-    LMR_BASE_OFFSET, LMR_HISTORY_SCALE, DELTA_PRUNING_MARGIN, PROBCUT_MARGIN,
-    LMR_BAD_CAPTURE_BONUS, LMR_GOOD_CAPTURE_RELIEF, LMR_KILLER_COUNTER_RELIEF, LMP_SCALE_PERCENT,
-    QS_SEE_THRESHOLD,
-    LMR_CUTNODE_BONUS, LMR_NO_TTMOVE_BONUS, LMR_TTCAPTURE_BONUS,
-    LMR_MOVECOUNT_FACTOR, LMR_TTMOVE_REDUCTION,
-    TUNE_RFP_MULT, TUNE_RAZOR_COEFF, TUNE_FP_BASE, TUNE_FP_MULT,
-    TUNE_SEE_CAP_MARGIN, TUNE_SEE_QUIET_MARGIN, TUNE_LMR_BASE_OFFSET,
-    TUNE_LMR_HIST_SCALE, TUNE_DELTA_MARGIN, TUNE_PROBCUT_MARGIN,
-    TUNE_BAD_CAP_BONUS, TUNE_GOOD_CAP_RELIEF, TUNE_LMP_SCALE, TUNE_KILLER_RELIEF, TUNE_QS_SEE,
-    TUNE_LMR_CUTNODE, TUNE_LMR_NO_TTMOVE, TUNE_LMR_TTCAP, TUNE_LMR_MC_FACTOR, TUNE_LMR_TTMOVE_RED,
-    TUNE_PROBCUT_STYLE,
-    TUNE_LMR_TABLE_SCALE, TUNE_LMR_NOT_IMP,
-    TUNE_NMP_EVAL_DIV, TUNE_NMP_BASE, TUNE_NMP_DEPTH_COEF, TUNE_NMP_IMP_COEF,
-    TUNE_NMP_R_BASE, TUNE_NMP_R_DIV, TUNE_NMP_VERIFY_DEPTH,
-    TUNE_SINGULAR_MARGIN_BASE, TUNE_SINGULAR_TTPV_BONUS, SINGULAR_MARGIN_BASE, SINGULAR_TTPV_BONUS,
-    TUNE_RFP_BLEND_BETA, TUNE_CONT_PRUNE_THR, RFP_SCORE_BETA_WEIGHT, PRUNING_CONTINUATION_THRESHOLD,
-    TUNE_HIST_BONUS_SCALE, TUNE_HIST_BONUS_CAP, TUNE_HIST_MALUS_CAP,
-    TUNE_ORDER_KILLER_1, TUNE_ORDER_COUNTER,
-    TUNE_HIST_MALUS_DECAY, TUNE_LMR_DIV_STEP, TUNE_HIST_MALUS_SCALE,
-    TUNE_CHECK_SEE_THR, TUNE_CAP_SEE_HIST_NUM,
-    CHECK_SEE_THRESHOLD, CAP_SEE_CAPTHIST_NUM,
-    HISTORY_QUIET_MALUS_DECAY_NUM, LMR_DIVISOR_DEPTH_STEP, HISTORY_QUIET_MALUS_SCALE_NUM,
-    HISTORY_BONUS_SCALE, HISTORY_BONUS_CAP, HISTORY_MALUS_CAP,
-    QUIET_ORDER_KILLER_1, QUIET_ORDER_COUNTER,
-    LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM,
-    NMP_BASE, NMP_DEPTH_COEF, NMP_IMP_COEF, NMP_EVAL_MARGIN_DIV,
-    NMP_R_BASE, NMP_R_DIV, NMP_VERIFICATION_DEPTH,
-    PROBCUT_STYLE_MODE,
+    MAX_PLY,
+    CORRECTION_HISTORY_SIZE,
+    CORRECTION_COLOR_SIZE,
+    MATERIAL_TABLE_SIZE,
+    LOW_PLY_HISTORY_SIZE,
+    LOW_PLY_HISTORY_MOVE_SLOTS,
+    BB_SQUARES,
+    RANK_MASKS,
+    KING_FLANKS,
+    MG_MATERIAL_VALUES,
+    EG_MATERIAL_VALUES,
+    LMP_MOVE_COUNT,
+    PST_PACKED,
+    REDUCTIONS,
 )
 
-"""
-此模組定義了西洋棋引擎中使用的 Numba 類型和類別。
+# Global table of compiled native function pointers indexed by FN_* slot ids.
+_GLOBAL_FN_PTRS = np.zeros(20, dtype=np.int64)
 
-SearchContext uses StructRef (not jitclass) so Numba disk-cache keys are
-stable across processes. jitclass embeds id(class) in the type name, which
-forced a full recompile of search (~minutes) on every engine restart.
-"""
+# Strong references keeping shared read-only NumPy buffers alive for LLVM MCJIT symbols.
+_SHARED_TABLE_REFS = {}
 
-# --- Color Constants / 顏色常量 ---
+
+# Single consolidated read-only constant blob (1 external LLVM symbol for all LUTs).
+_RO_BLOB_SIZE = 262144
+_RO_BLOB = np.zeros(_RO_BLOB_SIZE, dtype=np.uint8)
+_llvm_binding.add_symbol("chess_old_ro_blob", int(_RO_BLOB.ctypes.data))
+
+_RO_LAYOUT = (
+    ("chess_old_bb_squares", 512), ("chess_old_rank_masks", 64), ("chess_old_king_flanks", 64),
+    ("chess_old_mg_mat_vals", 64), ("chess_old_eg_mat_vals", 64), ("chess_old_see_piece_values", 64),
+    ("chess_old_file_masks", 64), ("chess_old_knight_attacks", 512), ("chess_old_king_attacks", 512),
+    ("chess_old_pawn_attacks", 1024), ("chess_old_bishop_row_ptrs", 512), ("chess_old_rook_row_ptrs", 512),
+    ("chess_old_bishop_masks", 512), ("chess_old_rook_masks", 512), ("chess_old_bishop_magics", 512),
+    ("chess_old_rook_magics", 512), ("chess_old_bishop_rel_bits", 64), ("chess_old_rook_rel_bits", 64),
+    ("chess_old_rook_rays", 512), ("chess_old_bishop_rays", 512), ("chess_old_king_zones", 512),
+    ("chess_old_king_ring_masks", 4096), ("chess_old_lmp_move_count", 512), ("chess_old_reductions", 1024),
+    ("chess_old_pst_packed", 6144), ("chess_old_psq_keys", 6144), ("chess_old_rule50_keys", 128),
+    ("chess_old_ep_keys", 64), ("chess_old_castle_keys", 128), ("chess_old_castling_update_mask", 512),
+    ("chess_old_adjacent_sq_mask", 512), ("chess_old_adj_files", 64), ("chess_old_w_fwd_ranks", 512),
+    ("chess_old_b_fwd_ranks", 512), ("chess_old_w_passed_masks", 512), ("chess_old_b_passed_masks", 512),
+    ("chess_old_w_fwd_file", 512), ("chess_old_b_fwd_file", 512), ("chess_old_phalanx_mask", 512),
+    ("chess_old_w_support_mask", 512), ("chess_old_b_support_mask", 512), ("chess_old_w_bwd_mask", 512),
+    ("chess_old_b_bwd_mask", 512), ("chess_old_push_to_edges", 256), ("chess_old_push_close", 64),
+    ("chess_old_push_away", 64), ("chess_old_push_to_corners", 256), ("chess_old_krppkrp_scale", 64),
+    ("chess_old_sq_between", 32768), ("chess_old_line_bb", 32768), ("chess_old_manhattan_dist", 16384),
+    ("chess_old_manhattan_dist", 16384), ("chess_old_chebyshev_dist", 16384), ("chess_old_kpk_bitbase", 24576),
+    ("chess_old_cuckoo_keys", 65536), ("chess_old_cuckoo_moves", 16384),
+    ("chess_old_knight_mob_p", 128), ("chess_old_bishop_mob_p", 128), ("chess_old_rook_mob_p", 128),
+    ("chess_old_queen_mob_p", 256), ("chess_old_outpost_kn_p", 128), ("chess_old_outpost_bi_p", 128),
+    ("chess_old_passed_p", 128),
+)
+
+_RO_OFFSETS = {}
+_RO_CAPS = {}
+_ro_cur = 0
+for _nm, _cap in _RO_LAYOUT:
+    _RO_OFFSETS[_nm] = _ro_cur
+    _RO_CAPS[_nm] = _cap
+    _ro_cur += _cap
+assert _ro_cur <= _RO_BLOB_SIZE, f"RO_BLOB overflow: {_ro_cur} > {_RO_BLOB_SIZE}"
+
+
+def register_shared_table(sym_name: str, arr: np.ndarray) -> np.ndarray:
+    """Pin a C-contiguous NumPy array into chess_ro_blob (or bind standalone LLVM symbol)."""
+    c_arr = arr if arr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(arr)
+    _SHARED_TABLE_REFS[sym_name] = c_arr
+    off = _RO_OFFSETS.get(sym_name)
+    if off is not None:
+        cap = _RO_CAPS[sym_name]
+        if c_arr.nbytes > cap:
+            raise RuntimeError(f"RO_BLOB slot {sym_name} overflow: {c_arr.nbytes} > {cap}")
+        _RO_BLOB[off : off + c_arr.nbytes] = np.frombuffer(c_arr, dtype=np.uint8)
+    else:
+        _llvm_binding.add_symbol(sym_name, int(c_arr.ctypes.data))
+    return c_arr
+
+
+def _extend_idx_i64(builder, val, numba_ty):
+    """Cast any integer value to LLVM i64 preserving signedness."""
+    i64 = _llvm_ir.IntType(64)
+    width = val.type.width
+    if width == 64:
+        return val
+    unlit_ty = types.unliteral(numba_ty)
+    is_signed = getattr(unlit_ty, "signed", True)
+    if width < 64:
+        return builder.sext(val, i64) if is_signed else builder.zext(val, i64)
+    return builder.trunc(val, i64)
+
+
+def make_sym_loader_1d(sym_name: str, elem_ty):
+    """Build a zero-copy @intrinsic loader from chess_ro_blob (or standalone symbol)."""
+    blob_off = _RO_OFFSETS.get(sym_name, -1)
+    ns = {
+        "intrinsic": intrinsic,
+        "types": types,
+        "_llvm_ir": _llvm_ir,
+        "_extend_idx_i64": _extend_idx_i64,
+        "sym_name": sym_name,
+        "blob_off": blob_off,
+        "elem_ty": elem_ty,
+    }
+    if blob_off >= 0:
+        src = """
+@intrinsic
+def _load_1d(typingctx, idx_t):
+    if not isinstance(idx_t, types.Integer):
+        return None
+    sig = elem_ty(types.unliteral(idx_t))
+
+    def codegen(context, builder, sig, args):
+        mod = builder.module
+        i8 = _llvm_ir.IntType(8)
+        i64 = _llvm_ir.IntType(64)
+        ll_elem = context.get_data_type(elem_ty)
+        gv = mod.globals.get("chess_old_ro_blob")
+        if gv is None:
+            gv = _llvm_ir.GlobalVariable(mod, _llvm_ir.ArrayType(i8, 0), name="chess_old_ro_blob")
+            gv.linkage = "external"
+            gv.global_constant = True
+        base = builder.bitcast(gv, i8.as_pointer())
+        idx64 = _extend_idx_i64(builder, args[0], sig.args[0])
+        elem_sz = context.get_abi_sizeof(ll_elem)
+        byte_off = builder.add(_llvm_ir.Constant(i64, blob_off), builder.mul(idx64, _llvm_ir.Constant(i64, elem_sz)))
+        return builder.load(builder.bitcast(builder.gep(base, [byte_off], inbounds=True), ll_elem.as_pointer()))
+
+    return sig, codegen
+"""
+    else:
+        src = """
+@intrinsic
+def _load_1d(typingctx, idx_t):
+    if not isinstance(idx_t, types.Integer):
+        return None
+    sig = elem_ty(types.unliteral(idx_t))
+
+    def codegen(context, builder, sig, args):
+        mod = builder.module
+        ll_elem = context.get_data_type(elem_ty)
+        gv = mod.globals.get(sym_name)
+        if gv is None:
+            gv = _llvm_ir.GlobalVariable(mod, _llvm_ir.ArrayType(ll_elem, 0), name=sym_name)
+            gv.linkage = "external"
+            gv.global_constant = True
+        ptr = builder.bitcast(gv, ll_elem.as_pointer())
+        idx64 = _extend_idx_i64(builder, args[0], sig.args[0])
+        return builder.load(builder.gep(ptr, [idx64], inbounds=True))
+
+    return sig, codegen
+"""
+    exec(src, ns)
+    return ns["_load_1d"]
+
+
+def make_sym_loader_2d(sym_name: str, cols: int, elem_ty):
+    """Build a zero-copy @intrinsic loader for a 2D table via chess_ro_blob (or standalone symbol)."""
+    blob_off = _RO_OFFSETS.get(sym_name, -1)
+    ns = {
+        "intrinsic": intrinsic,
+        "types": types,
+        "_llvm_ir": _llvm_ir,
+        "_extend_idx_i64": _extend_idx_i64,
+        "sym_name": sym_name,
+        "blob_off": blob_off,
+        "cols": int(cols),
+        "elem_ty": elem_ty,
+    }
+    if blob_off >= 0:
+        src = """
+@intrinsic
+def _load_2d(typingctx, row_t, col_t):
+    if not (isinstance(row_t, types.Integer) and isinstance(col_t, types.Integer)):
+        return None
+    sig = elem_ty(types.unliteral(row_t), types.unliteral(col_t))
+
+    def codegen(context, builder, sig, args):
+        mod = builder.module
+        i8 = _llvm_ir.IntType(8)
+        i64 = _llvm_ir.IntType(64)
+        ll_elem = context.get_data_type(elem_ty)
+        gv = mod.globals.get("chess_old_ro_blob")
+        if gv is None:
+            gv = _llvm_ir.GlobalVariable(mod, _llvm_ir.ArrayType(i8, 0), name="chess_old_ro_blob")
+            gv.linkage = "external"
+            gv.global_constant = True
+        base = builder.bitcast(gv, i8.as_pointer())
+        r64 = _extend_idx_i64(builder, args[0], sig.args[0])
+        c64 = _extend_idx_i64(builder, args[1], sig.args[1])
+        flat = builder.add(builder.mul(r64, _llvm_ir.Constant(i64, cols)), c64)
+        elem_sz = context.get_abi_sizeof(ll_elem)
+        byte_off = builder.add(_llvm_ir.Constant(i64, blob_off), builder.mul(flat, _llvm_ir.Constant(i64, elem_sz)))
+        return builder.load(builder.bitcast(builder.gep(base, [byte_off], inbounds=True), ll_elem.as_pointer()))
+
+    return sig, codegen
+"""
+    else:
+        src = """
+@intrinsic
+def _load_2d(typingctx, row_t, col_t):
+    if not (isinstance(row_t, types.Integer) and isinstance(col_t, types.Integer)):
+        return None
+    sig = elem_ty(types.unliteral(row_t), types.unliteral(col_t))
+
+    def codegen(context, builder, sig, args):
+        mod = builder.module
+        i64 = _llvm_ir.IntType(64)
+        ll_elem = context.get_data_type(elem_ty)
+        gv = mod.globals.get(sym_name)
+        if gv is None:
+            gv = _llvm_ir.GlobalVariable(mod, _llvm_ir.ArrayType(ll_elem, 0), name=sym_name)
+            gv.linkage = "external"
+            gv.global_constant = True
+        ptr = builder.bitcast(gv, ll_elem.as_pointer())
+        r64 = _extend_idx_i64(builder, args[0], sig.args[0])
+        c64 = _extend_idx_i64(builder, args[1], sig.args[1])
+        flat = builder.add(builder.mul(r64, _llvm_ir.Constant(i64, cols)), c64)
+        return builder.load(builder.gep(ptr, [flat], inbounds=True))
+
+    return sig, codegen
+"""
+    exec(src, ns)
+    return ns["_load_2d"]
+
+
+def make_direct_sym_caller(sym_name: str, resty, argtys):
+    """Build a zero-NRT, zero-exception @intrinsic calling an exported @njit_sig LLVM symbol."""
+    n = len(argtys)
+    pnames = ", ".join(f"a{i}" for i in range(n))
+    ns = {
+        "intrinsic": intrinsic,
+        "types": types,
+        "cgutils": cgutils,
+        "_llvm_ir": _llvm_ir,
+        "sym_name": sym_name,
+        "resty": resty,
+        "argtys": tuple(argtys),
+    }
+    src = (
+        f"@intrinsic\n"
+        f"def _sym_call(typingctx{', ' + pnames if n else ''}):\n"
+        f"    call_sig = resty(*argtys)\n"
+        f"    def codegen(context, builder, sig, args):\n"
+        f"        mod = builder.module\n"
+        f"        cc = context.call_conv\n"
+        f"        fnty = cc.get_function_type(resty, argtys)\n"
+        f"        fn = mod.globals.get(sym_name)\n"
+        f"        if fn is None:\n"
+        f"            fn = _llvm_ir.Function(mod, fnty, name=sym_name)\n"
+        f"            fn.linkage = 'external'\n"
+        f"            fn.attributes.add('nounwind')\n"
+        f"        exc_ptr = _llvm_ir.Constant(fnty.args[1], None)\n"
+        f"        arginfo = cc._get_arg_packer(argtys)\n"
+        f"        packed = list(arginfo.as_arguments(builder, args))\n"
+        f"        ret_ptr = cgutils.alloca_once(builder, cc.get_return_type(resty).pointee)\n"
+        f"        builder.call(fn, [ret_ptr, exc_ptr] + packed, attrs=('nounwind',))\n"
+        f"        if resty == types.void:\n"
+        f"            return context.get_dummy_value()\n"
+        f"        return context.get_returned_value(builder, resty, builder.load(ret_ptr))\n"
+        f"    return call_sig, codegen\n"
+    )
+    exec(src, ns)
+    return ns["_sym_call"]
+
+
+def _register_fn_slot(disp):
+    slot = getattr(disp, "_fn_slot", None)
+    sym = getattr(disp, "_fn_sym", None)
+    if (slot is not None or sym is not None) and disp.signatures:
+        cres = disp.overloads[disp.signatures[0]]
+        ptr = cres.library.get_pointer_to_function(cres.fndesc.llvm_func_name)
+        if slot is not None:
+            _GLOBAL_FN_PTRS[slot] = np.int64(ptr)
+        if sym is not None:
+            _llvm_binding.add_symbol(sym, int(ptr))
+
+
+def make_indirect_caller(resty, argtys):
+    """Build a zero-NRT, zero-exception @intrinsic calling a Numba native-ABI function pointer."""
+    n = len(argtys)
+    pnames = ", ".join(f"a{i}" for i in range(n))
+    ns = {"intrinsic": intrinsic, "types": types, "cgutils": cgutils, "_llvm_ir": _llvm_ir, "resty": resty, "argtys": tuple(argtys)}
+    src = (
+        f"@intrinsic\n"
+        f"def _call(typingctx, addr_t{', ' + pnames if n else ''}):\n"
+        f"    call_sig = resty(types.int64, *argtys)\n"
+        f"    def codegen(context, builder, sig, args):\n"
+        f"        cc = context.call_conv\n"
+        f"        fnty = cc.get_function_type(resty, argtys)\n"
+        f"        callee = builder.inttoptr(args[0], fnty.as_pointer())\n"
+        f"        exc_ptr = _llvm_ir.Constant(fnty.args[1], None)\n"
+        f"        arginfo = cc._get_arg_packer(argtys)\n"
+        f"        packed = list(arginfo.as_arguments(builder, args[1:]))\n"
+        f"        ret_ptr = cgutils.alloca_once(builder, cc.get_return_type(resty).pointee)\n"
+        f"        builder.call(callee, [ret_ptr, exc_ptr] + packed, attrs=('nounwind',))\n"
+        f"        if resty == types.void:\n"
+        f"            return context.get_dummy_value()\n"
+        f"        return context.get_returned_value(builder, resty, builder.load(ret_ptr))\n"
+        f"    return call_sig, codegen\n"
+    )
+    exec(src, ns)
+    return ns["_call"]
+
+
+def njit_sig(sig, fn_slot=None, fn_sym=None, defer=False, **kwargs):
+    """Explicit-signature @numba.njit registering slot & symbol pointers; defers when requested."""
+    def decorator(fn):
+        disp = numba.njit(**kwargs)(fn)
+        disp._explicit_sig = sig
+        disp._fn_slot = fn_slot
+        disp._fn_sym = fn_sym
+        if not defer and not os.environ.get("CHESS_NUMBA_DEFER_EAGER"):
+            disp.compile(sig)
+            disp.disable_compile()
+            _register_fn_slot(disp)
+        return disp
+    return decorator
+
+
+def compile_explicit(*dispatchers):
+    """Compile (or load from disk cache), register slot/symbol pointers, and lock dispatchers."""
+    for disp in dispatchers:
+        sig = getattr(disp, "_explicit_sig", None)
+        if sig is not None and not disp.overloads:
+            disp.compile(sig)
+            disp.disable_compile()
+        _register_fn_slot(disp)
+
+
+# Register shared constant lookup tables (zero .rodata duplication across .nbc caches).
+register_shared_table("chess_old_bb_squares", BB_SQUARES)
+register_shared_table("chess_old_rank_masks", RANK_MASKS)
+register_shared_table("chess_old_king_flanks", KING_FLANKS)
+register_shared_table("chess_old_mg_mat_vals", MG_MATERIAL_VALUES)
+register_shared_table("chess_old_eg_mat_vals", EG_MATERIAL_VALUES)
+register_shared_table("chess_old_lmp_move_count", LMP_MOVE_COUNT)
+register_shared_table("chess_old_pst_packed", PST_PACKED)
+register_shared_table("chess_old_reductions", REDUCTIONS)
+
+_ld_bb_sq = make_sym_loader_1d("chess_old_bb_squares", types.uint64)
+_ld_rank_mask = make_sym_loader_1d("chess_old_rank_masks", types.uint64)
+_ld_king_flank = make_sym_loader_1d("chess_old_king_flanks", types.uint64)
+_ld_mg_mat = make_sym_loader_1d("chess_old_mg_mat_vals", types.int32)
+_ld_eg_mat = make_sym_loader_1d("chess_old_eg_mat_vals", types.int32)
+_ld_lmp_cnt = make_sym_loader_1d("chess_old_lmp_move_count", types.int32)
+_ld_pst_packed = make_sym_loader_2d("chess_old_pst_packed", 64, types.uint64)
+_ld_reduction = make_sym_loader_1d("chess_old_reductions", types.int32)
+
+_call_penalize_tt_sym = make_direct_sym_caller(
+    "chess_old_fn_penalize_tt",
+    types.void,
+    (types.int64, types.int64, types.uint64, types.int64),
+)
+_call_store_tt_sym = make_direct_sym_caller(
+    "chess_old_fn_store_tt",
+    types.void,
+    (types.int64, types.int64, types.uint64, types.int64, types.int64, types.int16, types.int64, types.uint16, types.uint8, types.boolean),
+)
+
+
+@intrinsic
+def as_ctx_ptr(typingctx, ctx_t):
+    """Extract raw_ptrs_addr int64 from a SearchContext StructRef or pass through int64 with zero NRT."""
+    if isinstance(ctx_t, types.Integer):
+        sig = types.int64(ctx_t)
+        def codegen(context, builder, sig, args):
+            i64 = context.get_value_type(types.int64)
+            return args[0] if args[0].type == i64 else builder.sext(args[0], i64)
+        return sig, codegen
+    if isinstance(ctx_t, types.StructRef):
+        sig = types.int64(ctx_t)
+        f_idx = list(ctx_t.get_data_type().field_dict).index("raw_ptrs_addr")
+        def codegen(context, builder, sig, args):
+            mi_wrap = cgutils.create_struct_proxy(ctx_t)(context, builder, args[0])
+            voidptr = context.nrt.meminfo_data(builder, mi_wrap.meminfo)
+            dptr = builder.bitcast(voidptr, context.get_data_type(ctx_t.get_data_type()).as_pointer())
+            return builder.load(cgutils.gep_inbounds(builder, dptr, 0, f_idx))
+        return sig, codegen
+
+
+EVAL_CACHE_SIZE = 16384
+EVAL_CACHE_MASK = EVAL_CACHE_SIZE - 1
+RAW_PTRS_LEN = 48
+RP_TT, RP_TT_LEN, RP_TT_MASK, RP_KILLER, RP_PV, RP_HIST = 0, 1, 2, 3, 4, 5
+RP_NODES_ARR, RP_STOP, RP_GHIST, RP_COUNTER, RP_SS, RP_UNDO = 6, 7, 8, 9, 10, 11
+RP_SCORES, RP_MOVES, RP_QM_TRIED, RP_QP_TRIED, RP_BAD_CAPS, RP_CONT_HIST = 12, 13, 14, 15, 16, 17
+RP_LPH, RP_PAWN_HIST, RP_PCORR, RP_MCORR, RP_NPCORR_W, RP_NPCORR_B = 18, 19, 20, 21, 22, 23
+RP_CCORR, RP_BFLY, RP_CAP_HIST, RP_CM_TRIED, RP_CA_TRIED, RP_CV_TRIED = 24, 25, 26, 27, 28, 29
+RP_CT_TRIED, RP_LIPV, RP_PAWN_TBL, RP_MAT_TBL, RP_EW = 30, 31, 32, 33, 34
+RP_NODES_SEARCHED, RP_GHIST_COUNT, RP_TT_GEN, RP_NMP_MIN_PLY, RP_LIPV_LEN, RP_EW_LEN = 35, 36, 37, 38, 39, 40
+RP_ZERO_CONT, RP_FN_TABLE, RP_EVAL_SCRATCH, RP_NODE_STATE, RP_EVAL_CACHE = 41, 42, 43, 44, 45
+FN_EVAL, FN_EVAL_AMT_KS, FN_EVAL_PASSED, FN_QS, FN_NEXT_MOVE, FN_POST_HEUR = 0, 1, 2, 3, 4, 5
+FN_PRUNE_QUIET, FN_PRUNE_CAP, FN_TT_FH, FN_TT_VERIFY, FN_PROBCUT_PREP, FN_SEARCH, FN_SCORE_QUIETS = 6, 7, 8, 9, 10, 11, 12
+FN_LMR, FN_NMP, FN_PROBCUT, FN_SINGULAR = 13, 14, 15, 16
+
+
 WHITE, BLACK = 0, 1
-
-# --- Piece Type Constants / 棋子類型常量 ---
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 0, 1, 2, 3, 4, 5
 
-
-# --- Numba Type Signatures for the Refactored Board State / 重構後棋盤狀態的 Numba 類型簽名 ---
 piece_bbs_signature = numba.uint64[::1]
 occupancy_bbs_signature = numba.uint64[::1]
 game_state_signature = numba.uint64[::1]
 piece_counts_signature = numba.types.UniTuple(numba.int32, 12)
+unmake_info_signature = numba.types.Tuple([numba.int8, numba.int8, numba.uint8, numba.uint8, numba.uint16, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64,])
 
-unmake_info_signature = numba.types.Tuple([
-    numba.int8, numba.int8, numba.uint8, numba.uint8, numba.uint16, numba.uint64, numba.uint64,
-    numba.uint64, numba.uint64, numba.uint64, numba.uint64
+undo_entry_dtype = np.dtype([('zobrist_key', np.uint64), ('pawn_key', np.uint64), ('minor_key', np.uint64), ('np_white_key', np.uint64), ('np_black_key', np.uint64), ('psqt_score', np.uint64), ('halfmove_clock', np.uint16), ('moving_piece', np.int8), ('captured_piece', np.int8), ('castling_rights', np.uint8), ('ep_square', np.uint8), ('pad', np.uint8, 10),])
+numba_undo_entry_type = numba.from_dtype(undo_entry_dtype)
+undo_stack_signature = numba.types.Array(numba_undo_entry_type, 1, 'C')
+
+search_stack_entry_dtype = np.dtype([
+    ('ply_hash', np.uint64), ('static_eval', np.int32), ('reduction', np.int32),
+    ('cutoff_cnt', np.int32), ('move_count', np.int32), ('mp_stage', np.int32),
+    ('mp_current_idx', np.int32), ('mp_captures_end', np.int32), ('mp_quiets_end', np.int32),
+    ('mp_bad_captures_count', np.int32), ('mp_bad_captures_idx', np.int32),
+    ('move', np.uint16), ('piece', np.int8), ('captured_piece', np.int8),
+    ('tt_hit', np.bool_), ('move_is_capture', np.bool_), ('tt_pv', np.bool_),
+    ('pad', np.uint8, 9),
 ])
+numba_search_stack_entry_type = numba.from_dtype(search_stack_entry_dtype)
+search_stack_signature = numba.types.Array(numba_search_stack_entry_type, 1, 'C')
 
-# --- Search Context / 搜尋上下文 (StructRef) ---
-# Field order is part of the type; keep stable for disk cache.
-# Prefer C-contiguous array types so typeof(constructed ctx) matches the
-# signature type used in @njit (layout mismatches create extra overloads).
 pawn_table_entry_dtype = np.dtype([
-    ('keys', np.uint64),            # 8B (offset 0)
-    ('w_passed', np.uint64),        # 8B (offset 8)
-    ('b_passed', np.uint64),        # 8B (offset 16)
-    ('w_attacks_span', np.uint64),  # 8B (offset 24)
-    ('b_attacks_span', np.uint64),  # 8B (offset 32)
-    ('mg', np.int32),               # 4B (offset 40)
-    ('eg', np.int32),               # 4B (offset 44)
-    ('w_shield_mg', np.int16),      # 2B (offset 48)
-    ('w_shield_eg', np.int16),      # 2B (offset 50)
-    ('b_shield_mg', np.int16),      # 2B (offset 52)
-    ('b_shield_eg', np.int16),      # 2B (offset 54)
-    ('w_king_sq', np.int8),         # 1B (offset 56)
-    ('b_king_sq', np.int8),         # 1B (offset 57)
-    ('castling_rights', np.uint8),  # 1B (offset 58)
-    ('padding', np.uint8, 5),       # 5B (offset 59..63) -> 64 bytes
+    ('keys', np.uint64), ('w_passed', np.uint64), ('b_passed', np.uint64),
+    ('w_attacks_span', np.uint64), ('b_attacks_span', np.uint64),
+    ('mg', np.int32), ('eg', np.int32),
+    ('w_shield_mg', np.int16), ('w_shield_eg', np.int16),
+    ('b_shield_mg', np.int16), ('b_shield_eg', np.int16),
+    ('w_king_sq', np.int8), ('b_king_sq', np.int8),
+    ('castling_rights', np.uint8), ('padding', np.uint8, 5),
 ])
 numba_pawn_table_entry_type = numba.from_dtype(pawn_table_entry_dtype)
 
-material_table_entry_dtype = np.dtype([
-    ('key', np.uint64),     # 8B: packed 10 piece counts (sentinel 0xFFFFFFFFFFFFFFFF)
-    ('ew_sig', np.uint64),  # 8B: signature of material/imbalance eval_weights[36..45, 63]
-    ('mg_val', np.int32),   # 4B: material_mg + imbalance_mg
-    ('eg_val', np.int32),   # 4B: material_eg + imbalance_eg
-    ('npm', np.int32),      # 4B: w_npm + b_npm
-    ('phase', np.int32),    # 4B: 0..PHASE_MIDGAME
-])
+material_table_entry_dtype = np.dtype([('key', np.uint64), ('ew_sig', np.uint64), ('mg_val', np.int32), ('eg_val', np.int32), ('npm', np.int32), ('phase', np.int32),])
 numba_material_table_entry_type = numba.from_dtype(material_table_entry_dtype)
 
+# Field order is part of the StructRef cache key; keep C-contiguous layouts exact.
 search_context_spec = [
     ('transposition_table', numba.types.Array(numba_tt_entry_type, 1, 'C')),
     ('killer_moves', numba.uint16[::1]),
@@ -113,24 +464,15 @@ search_context_spec = [
     ('stop_flag', numba.boolean[::1]),
     ('game_history', numba.uint64[::1]),
     ('game_history_count', numba.int32),
-    ('ply_path_stack', numba.uint64[::1]),
     ('tt_generation', numba.uint8),
     ('counter_moves', numba.uint16[:, ::1]),
-    ('move_stack', numba.uint16[::1]),
-    ('piece_stack', numba.int8[::1]),
-    ('static_eval_stack', numba.int32[::1]),
-
+    ('search_stack', search_stack_signature),
+    ('undo_stack', undo_stack_signature),
     ('move_scores', numba.int32[:, ::1]),
     ('moves_buffer', numba.uint16[:, ::1]),
     ('quiet_moves_tried', numba.uint16[:, ::1]),
     ('quiet_pieces_tried', numba.int8[:, ::1]),
     ('bad_captures', numba.uint16[:, ::1]),
-    ('mp_stage', numba.int32[::1]),
-    ('mp_current_idx', numba.int32[::1]),
-    ('mp_captures_end', numba.int32[::1]),
-    ('mp_quiets_end', numba.int32[::1]),
-    ('mp_bad_captures_count', numba.int32[::1]),
-    ('mp_bad_captures_idx', numba.int32[::1]),
     ('continuation_history', numba.int16[:, :, :, :, ::1]),
     ('low_ply_history', numba.int16[:, ::1]),
     ('pawn_history', numba.int16[:, :, ::1]),
@@ -145,400 +487,175 @@ search_context_spec = [
     ('capture_aggressor_tried', numba.int8[:, ::1]),
     ('capture_victim_tried', numba.int8[:, ::1]),
     ('capture_tosq_tried', numba.int8[:, ::1]),
-    ('enable_nmp', numba.boolean),
     ('nmp_min_ply', numba.int32),
-    ('enable_rfp', numba.boolean),
-    ('enable_razoring', numba.boolean),
-    ('enable_lmr', numba.boolean),
-    ('enable_see_pruning', numba.boolean),
-    ('enable_lmp', numba.boolean),
-    ('enable_fp', numba.boolean),
-    ('enable_probcut', numba.boolean),
-    ('enable_multicut', numba.boolean),
-    ('cutoff_cnt', numba.int32[::1]),
-    ('move_count_stack', numba.int32[::1]),
-    ('tt_hit_stack', numba.boolean[::1]),
-    ('move_is_capture_stack', numba.boolean[::1]),
-    ('captured_piece_stack', numba.int8[::1]),
-    ('reduction_stack', numba.int32[::1]),
-    ('tt_pv_stack', numba.boolean[::1]),
-    # SF followPV: previous iterative-deepening PV path for IIR / quiet-prune exemption
-    ('follow_pv_stack', numba.boolean[::1]),
     ('last_iteration_pv', numba.uint16[::1]),
     ('last_iteration_pv_len', numba.int32),
     ('pawn_table', numba.types.Array(numba_pawn_table_entry_type, 1, 'C')),
     ('material_table', numba.types.Array(numba_material_table_entry_type, 1, 'C')),
-    ('diag_stats', numba.uint64[::1]),
-    ('tune', numba.int32[::1]),
-    # Runtime HCE weights for match-SPSA (live under Numba when mutated in-place)
     ('eval_weights', numba.int32[::1]),
-    # Opt-in: production searches avoid diagnostic hot-path memory writes.
-    ('diag_enabled', numba.boolean),
+    ('raw_ptrs', numba.int64[::1]),
+    ('raw_ptrs_addr', numba.int64),
+    ('zero_cont', numba.int16[::1]),
+    ('eval_scratch', numba.uint64[::1]),
+    ('node_state', numba.uint64[:, ::1]),
+    ('eval_cache', numba.uint64[:, ::1]),
 ]
-
 _SEARCH_CONTEXT_FIELD_NAMES = [name for name, _ in search_context_spec]
 
 
 class SearchContextProxy(structref.StructRefProxy):
-    """
-    Python-side proxy for the search context StructRef.
-    njit sees fields via structref.register; pure-Python attribute access is
-    wired below (StructRef does not auto-mirror fields to Python).
-    """
+    """Python-side proxy for the disk-cached SearchContext StructRef."""
 
     def __new__(cls, *args):
-        if cls is SearchContextProxy and len(args) == len(_SEARCH_CONTEXT_FIELD_NAMES):
-            return _construct_search_context_proxy(*args)
+        if cls is SearchContextProxy and len(args) == len(_SEARCH_CONTEXT_FIELD_NAMES): return _construct_search_context_proxy(*args)
         return structref.StructRefProxy.__new__(cls, *args)
 
 
 @structref.register
 class SearchContextType(types.StructRef):
+    """StructRef type dropping literal specializations for stable disk-cache keys."""
+
     def preprocess_fields(self, fields):
-        # Drop literal specializations so cache keys stay stable.
         return tuple((name, types.unliteral(typ)) for name, typ in fields)
 
 
 structref.define_proxy(SearchContextProxy, SearchContextType, _SEARCH_CONTEXT_FIELD_NAMES)
-
-# Fixed type used in @njit signatures (stable across processes).
 search_context_type = SearchContextType(tuple(search_context_spec))
 
 
 @numba.njit(cache=True)
 def _construct_search_context_proxy(
-    transposition_table, killer_moves, pv_table, history_table, nodes_searched,
-    nodes_searched_array, end_time, stop_flag, game_history, game_history_count,
-    ply_path_stack, tt_generation, counter_moves, move_stack, piece_stack,
-    static_eval_stack, move_scores, moves_buffer, quiet_moves_tried,
-    quiet_pieces_tried, bad_captures, mp_stage,
-    mp_current_idx, mp_captures_end, mp_quiets_end, mp_bad_captures_count,
-    mp_bad_captures_idx, continuation_history, low_ply_history, pawn_history,
-    pawn_correction_history, minor_correction_history,
-    non_pawn_correction_history_white, non_pawn_correction_history_black,
-    continuation_correction_history, butterfly_history, capture_history,
-    capture_moves_tried, capture_aggressor_tried, capture_victim_tried,
-    capture_tosq_tried, enable_nmp, nmp_min_ply, enable_rfp, enable_razoring,
-    enable_lmr, enable_see_pruning, enable_lmp, enable_fp, enable_probcut,
-    enable_multicut, cutoff_cnt, move_count_stack, tt_hit_stack,
-    move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
-    last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
-    diag_stats, tune, eval_weights, diag_enabled,
+    transposition_table, killer_moves, pv_table, history_table, nodes_searched, nodes_searched_array,
+    end_time, stop_flag, game_history, game_history_count, tt_generation, counter_moves,
+    search_stack, undo_stack, move_scores, moves_buffer, quiet_moves_tried, quiet_pieces_tried,
+    bad_captures, continuation_history, low_ply_history, pawn_history, pawn_correction_history,
+    minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black,
+    continuation_correction_history, butterfly_history, capture_history, capture_moves_tried,
+    capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
+    last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
+    raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
     return SearchContextProxy(
-        transposition_table, killer_moves, pv_table, history_table, nodes_searched,
-        nodes_searched_array, end_time, stop_flag, game_history, game_history_count,
-        ply_path_stack, tt_generation, counter_moves, move_stack, piece_stack,
-        static_eval_stack, move_scores, moves_buffer, quiet_moves_tried,
-        quiet_pieces_tried, bad_captures, mp_stage,
-        mp_current_idx, mp_captures_end, mp_quiets_end, mp_bad_captures_count,
-        mp_bad_captures_idx, continuation_history, low_ply_history, pawn_history,
-        pawn_correction_history, minor_correction_history,
-        non_pawn_correction_history_white, non_pawn_correction_history_black,
-        continuation_correction_history, butterfly_history, capture_history,
-        capture_moves_tried, capture_aggressor_tried, capture_victim_tried,
-        capture_tosq_tried, enable_nmp, nmp_min_ply, enable_rfp, enable_razoring,
-        enable_lmr, enable_see_pruning, enable_lmp, enable_fp, enable_probcut,
-        enable_multicut, cutoff_cnt, move_count_stack, tt_hit_stack,
-        move_is_capture_stack, captured_piece_stack, reduction_stack, tt_pv_stack, follow_pv_stack,
-        last_iteration_pv, last_iteration_pv_len, pawn_table, material_table,
-        diag_stats, tune, eval_weights, diag_enabled,
+        transposition_table, killer_moves, pv_table, history_table, nodes_searched, nodes_searched_array,
+        end_time, stop_flag, game_history, game_history_count, tt_generation, counter_moves,
+        search_stack, undo_stack, move_scores, moves_buffer, quiet_moves_tried, quiet_pieces_tried,
+        bad_captures, continuation_history, low_ply_history, pawn_history, pawn_correction_history,
+        minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black,
+        continuation_correction_history, butterfly_history, capture_history, capture_moves_tried,
+        capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
+        last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
+        raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache,
     )
 
 
-# --- Pure-Python field accessors (required by UCI / iterative_deepening aging) ---
-# Static typed getters/setters grouped by Numba field type keep real source
-# locators for disk caching (cache=True) while avoiding 96 separate .nbc blobs.
 _SCALAR_FIELDS = {
-    "nodes_searched", "end_time", "game_history_count", "tt_generation", "diag_enabled",
-    "enable_nmp", "nmp_min_ply", "enable_rfp", "enable_razoring", "enable_lmr",
-    "enable_see_pruning", "enable_lmp", "enable_fp", "enable_probcut",
-    "enable_multicut",
-    "last_iteration_pv_len",
+    "nodes_searched", "end_time", "game_history_count", "tt_generation",
+    "nmp_min_ply", "last_iteration_pv_len",
 }
 
 
 @numba.njit(cache=True, nogil=True)
-def _sc_get_u64(self):
-    return self.nodes_searched
-
-
+def _sc_get_u64(self): return np.uint64(self.raw_ptrs[35])
 @numba.njit(cache=True, nogil=True)
-def _sc_set_u64(self, value):
-    self.nodes_searched = value
-
-
+def _sc_set_u64(self, value): self.raw_ptrs[35] = np.int64(value)
 @numba.njit(cache=True, nogil=True)
-def _sc_get_f64(self):
-    return self.end_time
-
-
+def _sc_get_f64(self): return self.end_time
 @numba.njit(cache=True, nogil=True)
-def _sc_set_f64(self, value):
-    self.end_time = value
-
-
+def _sc_set_f64(self, value): self.end_time = value
 @numba.njit(cache=True, nogil=True)
-def _sc_get_u8(self):
-    return self.tt_generation
-
-
+def _sc_get_u8(self): return np.uint8(self.raw_ptrs[37])
 @numba.njit(cache=True, nogil=True)
-def _sc_set_u8(self, value):
-    self.tt_generation = value
-
-
+def _sc_set_u8(self, value): self.raw_ptrs[37] = np.int64(value)
 @numba.njit(cache=True, nogil=True)
 def _sc_get_i32(self, idx):
-    if idx == 0:
-        return self.game_history_count
-    elif idx == 1:
-        return self.nmp_min_ply
-    else:
-        return self.last_iteration_pv_len
-
-
+    return np.int32(self.raw_ptrs[36 if idx == 0 else (38 if idx == 1 else 39)])
 @numba.njit(cache=True, nogil=True)
 def _sc_set_i32(self, idx, value):
-    if idx == 0:
-        self.game_history_count = value
-    elif idx == 1:
-        self.nmp_min_ply = value
-    else:
-        self.last_iteration_pv_len = value
-
-
+    self.raw_ptrs[36 if idx == 0 else (38 if idx == 1 else 39)] = np.int64(value)
 @numba.njit(cache=True, nogil=True)
-def _sc_get_bool(self, idx):
-    if idx == 0:
-        return self.enable_nmp
-    elif idx == 1:
-        return self.enable_rfp
-    elif idx == 2:
-        return self.enable_razoring
-    elif idx == 3:
-        return self.enable_lmr
-    elif idx == 4:
-        return self.enable_see_pruning
-    elif idx == 5:
-        return self.enable_lmp
-    elif idx == 6:
-        return self.enable_fp
-    elif idx == 7:
-        return self.enable_probcut
-    elif idx == 8:
-        return self.enable_multicut
-    else:
-        return self.diag_enabled
-
-
+def _sc_get_tt(self): return self.transposition_table
 @numba.njit(cache=True, nogil=True)
-def _sc_set_bool(self, idx, value):
-    if idx == 0:
-        self.enable_nmp = value
-    elif idx == 1:
-        self.enable_rfp = value
-    elif idx == 2:
-        self.enable_razoring = value
-    elif idx == 3:
-        self.enable_lmr = value
-    elif idx == 4:
-        self.enable_see_pruning = value
-    elif idx == 5:
-        self.enable_lmp = value
-    elif idx == 6:
-        self.enable_fp = value
-    elif idx == 7:
-        self.enable_probcut = value
-    elif idx == 8:
-        self.enable_multicut = value
-    else:
-        self.diag_enabled = value
-
-
+def _sc_get_pawn_table(self): return self.pawn_table
 @numba.njit(cache=True, nogil=True)
-def _sc_get_tt(self):
-    return self.transposition_table
-
-
+def _sc_get_material_table(self): return self.material_table
 @numba.njit(cache=True, nogil=True)
-def _sc_get_pawn_table(self):
-    return self.pawn_table
-
-
+def _sc_get_search_stack(self): return self.search_stack
 @numba.njit(cache=True, nogil=True)
-def _sc_get_material_table(self):
-    return self.material_table
-
-
-@numba.njit(cache=True, nogil=True)
-def _sc_get_i8_1d(self, idx):
-    if idx == 0:
-        return self.piece_stack
-    else:
-        return self.captured_piece_stack
-
-
+def _sc_get_undo_stack(self): return self.undo_stack
 @numba.njit(cache=True, nogil=True)
 def _sc_get_i8_2d(self, idx):
-    if idx == 0:
-        return self.quiet_pieces_tried
-    elif idx == 1:
-        return self.capture_aggressor_tried
-    elif idx == 2:
-        return self.capture_victim_tried
-    else:
-        return self.capture_tosq_tried
-
-
+    if idx == 0: return self.quiet_pieces_tried
+    if idx == 1: return self.capture_aggressor_tried
+    return self.capture_victim_tried if idx == 2 else self.capture_tosq_tried
 @numba.njit(cache=True, nogil=True)
-def _sc_get_u16_1d(self, idx):
-    if idx == 0:
-        return self.killer_moves
-    elif idx == 1:
-        return self.move_stack
-    else:
-        return self.last_iteration_pv
-
-
+def _sc_get_u16_1d(self, idx): return self.killer_moves if idx == 0 else self.last_iteration_pv
 @numba.njit(cache=True, nogil=True)
 def _sc_get_u16_2d(self, idx):
-    if idx == 0:
-        return self.pv_table
-    elif idx == 1:
-        return self.counter_moves
-    elif idx == 2:
-        return self.moves_buffer
-    elif idx == 3:
-        return self.quiet_moves_tried
-    elif idx == 4:
-        return self.bad_captures
-    else:
-        return self.capture_moves_tried
-
-
+    if idx == 0: return self.pv_table
+    if idx == 1: return self.counter_moves
+    if idx == 2: return self.moves_buffer
+    if idx == 3: return self.quiet_moves_tried
+    return self.bad_captures if idx == 4 else self.capture_moves_tried
 @numba.njit(cache=True, nogil=True)
 def _sc_get_i16_1d(self, idx):
-    if idx == 0:
-        return self.pawn_correction_history
-    elif idx == 1:
-        return self.minor_correction_history
-    elif idx == 2:
-        return self.non_pawn_correction_history_white
-    else:
-        return self.non_pawn_correction_history_black
-
-
+    if idx == 0: return self.pawn_correction_history
+    if idx == 1: return self.minor_correction_history
+    if idx == 2: return self.non_pawn_correction_history_white
+    return self.non_pawn_correction_history_black if idx == 3 else self.zero_cont
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i16_2d(self):
-    return self.low_ply_history
-
-
+def _sc_get_i16_2d(self): return self.low_ply_history
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i16_3d(self):
-    return self.pawn_history
-
-
+def _sc_get_i16_3d(self): return self.pawn_history
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i16_4d(self):
-    return self.continuation_correction_history
-
-
+def _sc_get_i16_4d(self): return self.continuation_correction_history
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i16_5d(self):
-    return self.continuation_history
-
-
+def _sc_get_i16_5d(self): return self.continuation_history
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i32_1d(self, idx):
-    if idx == 0:
-        return self.static_eval_stack
-    elif idx == 1:
-        return self.mp_stage
-    elif idx == 2:
-        return self.mp_current_idx
-    elif idx == 3:
-        return self.mp_captures_end
-    elif idx == 4:
-        return self.mp_quiets_end
-    elif idx == 5:
-        return self.mp_bad_captures_count
-    elif idx == 6:
-        return self.mp_bad_captures_idx
-    elif idx == 7:
-        return self.cutoff_cnt
-    elif idx == 8:
-        return self.move_count_stack
-    elif idx == 9:
-        return self.reduction_stack
-    elif idx == 10:
-        return self.tune
-    else:
-        return self.eval_weights
-
-
+def _sc_get_i32_1d(self): return self.eval_weights
 @numba.njit(cache=True, nogil=True)
 def _sc_get_i32_2d(self, idx):
-    if idx == 0:
-        return self.history_table
-    elif idx == 1:
-        return self.move_scores
-    else:
-        return self.butterfly_history
-
-
+    return self.history_table if idx == 0 else (self.move_scores if idx == 1 else self.butterfly_history)
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i32_3d(self):
-    return self.capture_history
-
-
+def _sc_get_i32_3d(self): return self.capture_history
 @numba.njit(cache=True, nogil=True)
 def _sc_get_u64_1d(self, idx):
-    if idx == 0:
-        return self.nodes_searched_array
-    elif idx == 1:
-        return self.game_history
-    elif idx == 2:
-        return self.ply_path_stack
-    else:
-        return self.diag_stats
-
-
+    if idx == 0: return self.nodes_searched_array
+    return self.game_history if idx == 1 else self.eval_scratch
 @numba.njit(cache=True, nogil=True)
-def _sc_get_bool_1d(self, idx):
-    if idx == 0:
-        return self.stop_flag
-    elif idx == 1:
-        return self.tt_hit_stack
-    elif idx == 2:
-        return self.move_is_capture_stack
-    elif idx == 3:
-        return self.tt_pv_stack
-    else:
-        return self.follow_pv_stack
+def _sc_get_u64_2d(self, idx): return self.node_state if idx == 0 else self.eval_cache
+@numba.njit(cache=True, nogil=True)
+def _sc_get_raw_ptrs(self): return self.raw_ptrs
+@numba.njit(cache=True, nogil=True)
+def _sc_get_raw_ptrs_addr(self): return self.raw_ptrs_addr
+@numba.njit(cache=True, nogil=True)
+def _sc_get_bool_1d(self): return self.stop_flag
 
 
-def _coerce_u64(value):
-    return value if type(value) is np.uint64 else np.uint64(int(value) & 0xFFFFFFFFFFFFFFFF)
+@numba.njit(cache=True, inline='always')
+def _pb(p): return carray_from_addr(p, (12,), np.uint64)
+@numba.njit(cache=True, inline='always')
+def _ob(p): return carray_from_addr(p, (3,), np.uint64)
+@numba.njit(cache=True, inline='always')
+def _gs(p): return carray_from_addr(p, (18,), np.uint64)
+@numba.njit(cache=True, inline='always')
+def _ptrs(ctx_ptr): return int_to_ptr(ctx_ptr, np.int64)
+@numba.njit(cache=True, inline='always')
+def _ctx_ss(ptrs): return carray_from_addr(ptrs[RP_SS], (MAX_PLY + 4,), numba_search_stack_entry_type)
+@numba.njit(cache=True, inline='always')
+def _ctx_undo(ptrs): return carray_from_addr(ptrs[RP_UNDO], (MAX_PLY + 4,), numba_undo_entry_type)
+@numba.njit(cache=True, inline='always')
+def _ctx_tt(ptrs): return carray_from_addr(ptrs[RP_TT], (ptrs[RP_TT_LEN],), numba_tt_entry_type)
+@numba.njit(cache=True, inline='always')
+def _ctx_ew(ptrs): return int_to_ptr(ptrs[RP_EW], np.int32)
+@numba.njit(cache=True, inline='always')
+def _fn_addr(ctx_ptr, slot): return int_to_ptr(_ptrs(ctx_ptr)[RP_FN_TABLE], np.int64)[slot]
 
 
-def _coerce_f64(value):
-    return value if type(value) is float else float(value)
-
-
-def _coerce_i32(value):
-    if type(value) is np.int32:
-        return value
-    return np.int32(((int(value) + 0x80000000) & 0xFFFFFFFF) - 0x80000000)
-
-
-def _coerce_u8(value):
-    return value if type(value) is np.uint8 else np.uint8(int(value) & 0xFF)
-
-
-def _coerce_bool(value):
-    return value if type(value) is bool else bool(value)
+def _coerce_u64(v): return v if type(v) is np.uint64 else np.uint64(int(v) & 0xFFFFFFFFFFFFFFFF)
+def _coerce_f64(v): return v if type(v) is float else float(v)
+def _coerce_i32(v): return v if type(v) is np.int32 else np.int32(((int(v) + 0x80000000) & 0xFFFFFFFF) - 0x80000000)
+def _coerce_u8(v): return v if type(v) is np.uint8 else np.uint8(int(v) & 0xFF)
 
 
 _SCALAR_ACCESSOR_GROUPS = (
@@ -546,502 +663,202 @@ _SCALAR_ACCESSOR_GROUPS = (
     (_sc_get_f64, _sc_set_f64, _coerce_f64, ("end_time",)),
     (_sc_get_u8, _sc_set_u8, _coerce_u8, ("tt_generation",)),
     (_sc_get_i32, _sc_set_i32, _coerce_i32, ("game_history_count", "nmp_min_ply", "last_iteration_pv_len")),
-    (
-        _sc_get_bool,
-        _sc_set_bool,
-        _coerce_bool,
-        (
-            "enable_nmp", "enable_rfp", "enable_razoring", "enable_lmr",
-            "enable_see_pruning", "enable_lmp", "enable_fp", "enable_probcut",
-            "enable_multicut", "diag_enabled",
-        ),
-    ),
 )
-
 _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_tt, ("transposition_table",)),
     (_sc_get_pawn_table, ("pawn_table",)),
     (_sc_get_material_table, ("material_table",)),
-    (_sc_get_i8_1d, ("piece_stack", "captured_piece_stack")),
-    (
-        _sc_get_i8_2d,
-        (
-            "quiet_pieces_tried", "capture_aggressor_tried",
-            "capture_victim_tried", "capture_tosq_tried",
-        ),
-    ),
-    (_sc_get_u16_1d, ("killer_moves", "move_stack", "last_iteration_pv")),
-    (
-        _sc_get_u16_2d,
-        (
-            "pv_table", "counter_moves", "moves_buffer",
-            "quiet_moves_tried", "bad_captures", "capture_moves_tried",
-        ),
-    ),
-    (
-        _sc_get_i16_1d,
-        (
-            "pawn_correction_history", "minor_correction_history",
-            "non_pawn_correction_history_white", "non_pawn_correction_history_black",
-        ),
-    ),
+    (_sc_get_search_stack, ("search_stack",)),
+    (_sc_get_undo_stack, ("undo_stack",)),
+    (_sc_get_i8_2d, ("quiet_pieces_tried", "capture_aggressor_tried", "capture_victim_tried", "capture_tosq_tried")),
+    (_sc_get_u16_1d, ("killer_moves", "last_iteration_pv")),
+    (_sc_get_u16_2d, ("pv_table", "counter_moves", "moves_buffer", "quiet_moves_tried", "bad_captures", "capture_moves_tried")),
+    (_sc_get_i16_1d, ("pawn_correction_history", "minor_correction_history", "non_pawn_correction_history_white", "non_pawn_correction_history_black", "zero_cont")),
     (_sc_get_i16_2d, ("low_ply_history",)),
     (_sc_get_i16_3d, ("pawn_history",)),
     (_sc_get_i16_4d, ("continuation_correction_history",)),
     (_sc_get_i16_5d, ("continuation_history",)),
-    (
-        _sc_get_i32_1d,
-        (
-            "static_eval_stack", "mp_stage", "mp_current_idx", "mp_captures_end",
-            "mp_quiets_end", "mp_bad_captures_count", "mp_bad_captures_idx",
-            "cutoff_cnt", "move_count_stack", "reduction_stack",
-            "tune", "eval_weights",
-        ),
-    ),
+    (_sc_get_i32_1d, ("eval_weights",)),
     (_sc_get_i32_2d, ("history_table", "move_scores", "butterfly_history")),
     (_sc_get_i32_3d, ("capture_history",)),
-    (
-        _sc_get_u64_1d,
-        ("nodes_searched_array", "game_history", "ply_path_stack", "diag_stats"),
-    ),
-    (
-        _sc_get_bool_1d,
-        ("stop_flag", "tt_hit_stack", "move_is_capture_stack", "tt_pv_stack", "follow_pv_stack"),
-    ),
+    (_sc_get_u64_1d, ("nodes_searched_array", "game_history", "eval_scratch")),
+    (_sc_get_u64_2d, ("node_state", "eval_cache")),
+    (_sc_get_bool_1d, ("stop_flag",)),
+    (_sc_get_raw_ptrs, ("raw_ptrs",)),
+    (_sc_get_raw_ptrs_addr, ("raw_ptrs_addr",)),
 )
 
 
 def _make_prop(getter, idx=None, setter=None, coercer=None):
     if idx is None:
-        if setter is None:
-            return property(lambda self, _g=getter: _g(self))
-        return property(
-            lambda self, _g=getter: _g(self),
-            lambda self, value, _s=setter, _c=coercer: _s(self, _c(value)),
-        )
+        if setter is None: return property(lambda self, _g=getter: _g(self))
+        return property(lambda self, _g=getter: _g(self), lambda self, v, _s=setter, _c=coercer: _s(self, _c(v)))
     idx_i32 = np.int32(idx)
-    if setter is None:
-        return property(lambda self, _g=getter, _i=idx_i32: _g(self, _i))
-    return property(
-        lambda self, _g=getter, _i=idx_i32: _g(self, _i),
-        lambda self, value, _s=setter, _i=idx_i32, _c=coercer: _s(self, _i, _c(value)),
-    )
+    if setter is None: return property(lambda self, _g=getter, _i=idx_i32: _g(self, _i))
+    return property(lambda self, _g=getter, _i=idx_i32: _g(self, _i), lambda self, v, _s=setter, _i=idx_i32, _c=coercer: _s(self, _i, _c(v)))
 
 
 def _install_python_field_accessors():
     """Bind cached StructRef property accessors onto SearchContextProxy."""
-    registered_scalars = set()
-    registered_arrays = set()
-
+    reg_scalars, reg_arrays = set(), set()
     for getter, setter, coercer, names in _SCALAR_ACCESSOR_GROUPS:
-        use_index = len(names) > 1
+        use_idx = len(names) > 1
         for idx, name in enumerate(names):
-            registered_scalars.add(name)
-            setattr(
-                SearchContextProxy,
-                name,
-                _make_prop(getter, idx if use_index else None, setter, coercer),
-            )
-
+            reg_scalars.add(name)
+            setattr(SearchContextProxy, name, _make_prop(getter, idx if use_idx else None, setter, coercer))
     for getter, names in _ARRAY_ACCESSOR_GROUPS:
-        use_index = len(names) > 1
+        use_idx = len(names) > 1
         for idx, name in enumerate(names):
-            registered_arrays.add(name)
-            # Arrays: return live reference so in-place mutation works from Python.
-            setattr(
-                SearchContextProxy,
-                name,
-                _make_prop(getter, idx if use_index else None),
-            )
+            reg_arrays.add(name)
+            setattr(SearchContextProxy, name, _make_prop(getter, idx if use_idx else None))
+    if reg_scalars != _SCALAR_FIELDS or (reg_scalars | reg_arrays) != set(_SEARCH_CONTEXT_FIELD_NAMES):
+        raise RuntimeError("SearchContext accessor mismatch")
 
-    if registered_scalars != _SCALAR_FIELDS:
-        raise RuntimeError(f"Scalar accessor mismatch: {registered_scalars ^ _SCALAR_FIELDS}")
-    all_fields = set(_SEARCH_CONTEXT_FIELD_NAMES)
-    if (registered_scalars | registered_arrays) != all_fields:
-        raise RuntimeError(
-            f"SearchContext accessor mismatch: {(registered_scalars | registered_arrays) ^ all_fields}"
-        )
-
-    # Backward-compatible Python array views into the AoS pawn_table.
-    for _pt_field in (
-        "keys", "w_king_sq", "b_king_sq", "castling_rights",
-        "mg", "eg", "w_shield_mg", "w_shield_eg", "b_shield_mg", "b_shield_eg",
-        "w_passed", "b_passed", "w_attacks_span", "b_attacks_span",
+    for _f in ("keys", "w_king_sq", "b_king_sq", "castling_rights", "mg", "eg", "w_shield_mg", "w_shield_eg", "b_shield_mg", "b_shield_eg", "w_passed", "b_passed", "w_attacks_span", "b_attacks_span"):
+        setattr(SearchContextProxy, f"pawn_table_{_f}", property(lambda self, _f=_f: _sc_get_pawn_table(self)[_f]))
+    for _attr, _ssf in (
+        ("ply_path_stack", "ply_hash"), ("static_eval_stack", "static_eval"),
+        ("reduction_stack", "reduction"), ("cutoff_cnt", "cutoff_cnt"),
+        ("move_count_stack", "move_count"), ("mp_stage", "mp_stage"),
+        ("mp_current_idx", "mp_current_idx"), ("mp_captures_end", "mp_captures_end"),
+        ("mp_quiets_end", "mp_quiets_end"), ("mp_bad_captures_count", "mp_bad_captures_count"),
+        ("mp_bad_captures_idx", "mp_bad_captures_idx"), ("move_stack", "move"),
+        ("piece_stack", "piece"), ("captured_piece_stack", "captured_piece"),
+        ("tt_hit_stack", "tt_hit"), ("move_is_capture_stack", "move_is_capture"),
+        ("tt_pv_stack", "tt_pv"),
     ):
-        setattr(
-            SearchContextProxy,
-            f"pawn_table_{_pt_field}",
-            property(lambda self, _f=_pt_field: _sc_get_pawn_table(self)[_f]),
-        )
+        setattr(SearchContextProxy, _attr, property(lambda self, _f=_ssf: _sc_get_search_stack(self)[_f]))
 
 
 _install_python_field_accessors()
 
 
-def SearchContext(
-    transposition_table, killer_moves, pv_table, history_table, butterfly_history,
-    continuation_history, capture_history, pawn_history, pawn_correction_history,
-    minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black,
-    continuation_correction_history=None, enable_diagnostics=False, stop_flag=None
-):
-    """
-    Build a SearchContext StructRef. Allocation stays in pure Python so construction
-    does not require a process-specific jitclass compile.
-    """
+def _pad_1d(arr, target_len):
+    if arr.shape[0] < target_len:
+        out = np.zeros(target_len, dtype=arr.dtype)
+        out[0:arr.shape[0]] = arr
+        return out
+    return np.ascontiguousarray(arr)
+
+
+def SearchContext(transposition_table, killer_moves, pv_table, history_table, butterfly_history, continuation_history, capture_history, pawn_history, pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black, continuation_correction_history=None, stop_flag=None):
+    """Allocate C-contiguous buffers and construct a SearchContext StructRef."""
     if continuation_history.shape[0] < 5:
-        new_shape = (5,) + continuation_history.shape[1:]
-        new_continuation_history = np.zeros(new_shape, dtype=np.int16)
-        new_continuation_history[0:continuation_history.shape[0]] = continuation_history
-        continuation_history = new_continuation_history
-
-    if pawn_correction_history.shape[0] < CORRECTION_COLOR_SIZE:
-        new_pawn_correction = np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16)
-        new_pawn_correction[0:pawn_correction_history.shape[0]] = pawn_correction_history
-        pawn_correction_history = new_pawn_correction
-
-    if minor_correction_history.shape[0] < CORRECTION_COLOR_SIZE:
-        new_minor_correction = np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16)
-        new_minor_correction[0:minor_correction_history.shape[0]] = minor_correction_history
-        minor_correction_history = new_minor_correction
-
+        out = np.zeros((5,) + continuation_history.shape[1:], dtype=np.int16)
+        out[0:continuation_history.shape[0]] = continuation_history
+        continuation_history = out
+    pawn_correction_history = _pad_1d(pawn_correction_history, CORRECTION_COLOR_SIZE)
+    minor_correction_history = _pad_1d(minor_correction_history, CORRECTION_COLOR_SIZE)
     if continuation_correction_history is None:
         continuation_correction_history = np.zeros((12, 64, 12, 64), dtype=np.int16)
+    stop_flag = np.array([False], dtype=np.bool_) if stop_flag is None else np.ascontiguousarray(stop_flag)
 
-    # Ensure C-contiguous so typeof matches search_context_type layouts.
-    transposition_table = np.ascontiguousarray(transposition_table)
-    killer_moves = np.ascontiguousarray(killer_moves)
-    pv_table = np.ascontiguousarray(pv_table)
-    history_table = np.ascontiguousarray(history_table)
-    butterfly_history = np.ascontiguousarray(butterfly_history)
-    continuation_history = np.ascontiguousarray(continuation_history)
-    capture_history = np.ascontiguousarray(capture_history)
-    pawn_history = np.ascontiguousarray(pawn_history)
-    pawn_correction_history = np.ascontiguousarray(pawn_correction_history)
-    minor_correction_history = np.ascontiguousarray(minor_correction_history)
-    non_pawn_correction_history_white = np.ascontiguousarray(non_pawn_correction_history_white)
-    non_pawn_correction_history_black = np.ascontiguousarray(non_pawn_correction_history_black)
-    continuation_correction_history = np.ascontiguousarray(continuation_correction_history)
-
-    low_ply_history = np.zeros((LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS), dtype=np.int16)
-    nodes_searched = np.uint64(0)
-    # [0] publishes current iteration progress to Python; [1] is the optional
-    # in-JIT node budget for this iteration (0 disables fixed-node stopping).
-    nodes_searched_array = np.zeros(2, dtype=np.uint64)
-    end_time = 0.0
-    if stop_flag is None:
-        stop_flag = np.array([False], dtype=np.bool_)
-    else:
-        stop_flag = np.ascontiguousarray(stop_flag)
-
-    game_history = np.zeros(1024, dtype=np.uint64)
-    game_history_count = np.int32(0)
-    ply_path_stack = np.zeros(MAX_PLY, dtype=np.uint64)
-    tt_generation = np.uint8(0)
-
-    counter_moves = np.zeros((12, 64), dtype=np.uint16)
-    move_stack = np.zeros(MAX_PLY, dtype=np.uint16)
-    piece_stack = np.full(MAX_PLY, -1, dtype=np.int8)
-    static_eval_stack = np.zeros(MAX_PLY, dtype=np.int32)
-
-    move_scores = np.zeros((MAX_PLY, 256), dtype=np.int32)
-    moves_buffer = np.zeros((MAX_PLY, 256), dtype=np.uint16)
-    quiet_moves_tried = np.zeros((MAX_PLY, 64), dtype=np.uint16)
-    quiet_pieces_tried = np.zeros((MAX_PLY, 64), dtype=np.int8)
-    capture_moves_tried = np.zeros((MAX_PLY, 64), dtype=np.uint16)
-    capture_aggressor_tried = np.zeros((MAX_PLY, 64), dtype=np.int8)
-    capture_victim_tried = np.zeros((MAX_PLY, 64), dtype=np.int8)
-    capture_tosq_tried = np.zeros((MAX_PLY, 64), dtype=np.int8)
-    bad_captures = np.zeros((MAX_PLY, 256), dtype=np.uint16)
-
-    mp_stage = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_current_idx = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_captures_end = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_quiets_end = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_bad_captures_count = np.zeros(MAX_PLY, dtype=np.int32)
-    mp_bad_captures_idx = np.zeros(MAX_PLY, dtype=np.int32)
-
-    cutoff_cnt = np.zeros(MAX_PLY, dtype=np.int32)
-    move_count_stack = np.zeros(MAX_PLY, dtype=np.int32)
-    tt_hit_stack = np.zeros(MAX_PLY, dtype=np.bool_)
-    move_is_capture_stack = np.zeros(MAX_PLY, dtype=np.bool_)
-    captured_piece_stack = np.full(MAX_PLY, -1, dtype=np.int8)
-    reduction_stack = np.zeros(MAX_PLY, dtype=np.int32)
-    tt_pv_stack = np.zeros(MAX_PLY, dtype=np.bool_)
-    follow_pv_stack = np.zeros(MAX_PLY, dtype=np.bool_)
-    last_iteration_pv = np.zeros(MAX_PLY, dtype=np.uint16)
-    last_iteration_pv_len = np.int32(0)
+    search_stack = np.zeros(MAX_PLY + 4, dtype=search_stack_entry_dtype)
+    search_stack['piece'].fill(-1)
+    search_stack['captured_piece'].fill(-1)
 
     pawn_table = np.zeros(262144, dtype=pawn_table_entry_dtype)
     pawn_table['keys'].fill(np.uint64(0xFFFFFFFFFFFFFFFF))
     pawn_table['w_king_sq'].fill(-1)
     pawn_table['b_king_sq'].fill(-1)
-
     material_table = np.zeros(MATERIAL_TABLE_SIZE, dtype=material_table_entry_dtype)
     material_table['key'].fill(np.uint64(0xFFFFFFFFFFFFFFFF))
 
-    diag_stats = np.zeros(DIAG_SIZE, dtype=np.uint64)
-    diag_enabled = bool(enable_diagnostics)
-    tune = np.zeros(TUNE_SIZE, dtype=np.int32)
-    # Bug #17: never silently degrade to a short/zero weight table. evaluation.py reads indices up
-    # to 98 under boundscheck=False, so a 64-long (or all-zero) fallback means out-of-bounds reads
-    # and a meaningless evaluation. Fail loudly instead.
     try:
-        from chess_engine.classical import constants as _classical_constants
+        from chess_engine.classical_old import constants as _classical_constants
         from tune_eval_match.eval_weights import default_eval_weights
         eval_weights = np.ascontiguousarray(default_eval_weights(_classical_constants), dtype=np.int32)
     except Exception as exc:
-        raise RuntimeError(
-            "SearchContext requires tune_eval_match.eval_weights.default_eval_weights() "
-            "(runtime HCE weight table); refusing to fall back to an invalid table."
-        ) from exc
+        raise RuntimeError("SearchContext requires tune_eval_match.eval_weights.default_eval_weights()") from exc
     if eval_weights.shape[0] < 128:
-        raise RuntimeError(
-            f"eval_weights table too short ({eval_weights.shape[0]} < 128); "
-            "evaluation.py indexes up to slot 98 with bounds checking disabled."
-        )
-    tune[TUNE_RFP_MULT] = RFP_BASE_MULT
-    tune[TUNE_RAZOR_COEFF] = RAZORING_COEFF
-    tune[TUNE_FP_BASE] = FP_BASE
-    tune[TUNE_FP_MULT] = FP_MULTIPLIER
-    tune[TUNE_SEE_CAP_MARGIN] = PRUNING_CAPTURE_SEE_MARGIN
-    tune[TUNE_SEE_QUIET_MARGIN] = PRUNING_QUIET_SEE_MARGIN
-    tune[TUNE_LMR_BASE_OFFSET] = LMR_BASE_OFFSET
-    tune[TUNE_LMR_HIST_SCALE] = LMR_HISTORY_SCALE
-    tune[TUNE_DELTA_MARGIN] = DELTA_PRUNING_MARGIN
-    tune[TUNE_PROBCUT_MARGIN] = PROBCUT_MARGIN
-    tune[TUNE_BAD_CAP_BONUS] = LMR_BAD_CAPTURE_BONUS
-    tune[TUNE_GOOD_CAP_RELIEF] = LMR_GOOD_CAPTURE_RELIEF
-    tune[TUNE_LMP_SCALE] = LMP_SCALE_PERCENT
-    tune[TUNE_KILLER_RELIEF] = LMR_KILLER_COUNTER_RELIEF
-    tune[TUNE_QS_SEE] = QS_SEE_THRESHOLD
-    tune[TUNE_LMR_CUTNODE] = LMR_CUTNODE_BONUS
-    tune[TUNE_LMR_NO_TTMOVE] = LMR_NO_TTMOVE_BONUS
-    tune[TUNE_LMR_TTCAP] = LMR_TTCAPTURE_BONUS
-    tune[TUNE_LMR_MC_FACTOR] = LMR_MOVECOUNT_FACTOR
-    tune[TUNE_LMR_TTMOVE_RED] = LMR_TTMOVE_REDUCTION
-    tune[TUNE_NMP_EVAL_DIV] = NMP_EVAL_MARGIN_DIV
-    tune[TUNE_SINGULAR_MARGIN_BASE] = SINGULAR_MARGIN_BASE
-    tune[TUNE_SINGULAR_TTPV_BONUS] = SINGULAR_TTPV_BONUS
-    tune[TUNE_PROBCUT_STYLE] = PROBCUT_STYLE_MODE
-    tune[TUNE_LMR_TABLE_SCALE] = LMR_TABLE_SCALE_PERCENT
-    tune[TUNE_LMR_NOT_IMP] = LMR_NOT_IMP_NUM
-    tune[TUNE_NMP_BASE] = NMP_BASE
-    tune[TUNE_NMP_DEPTH_COEF] = NMP_DEPTH_COEF
-    tune[TUNE_NMP_IMP_COEF] = NMP_IMP_COEF
-    tune[TUNE_RFP_BLEND_BETA] = RFP_SCORE_BETA_WEIGHT
-    tune[TUNE_NMP_R_BASE] = NMP_R_BASE
-    tune[TUNE_NMP_R_DIV] = NMP_R_DIV
-    tune[TUNE_NMP_VERIFY_DEPTH] = NMP_VERIFICATION_DEPTH
-    tune[TUNE_CONT_PRUNE_THR] = PRUNING_CONTINUATION_THRESHOLD
-    tune[TUNE_HIST_BONUS_SCALE] = HISTORY_BONUS_SCALE
-    tune[TUNE_HIST_BONUS_CAP] = HISTORY_BONUS_CAP
-    tune[TUNE_HIST_MALUS_CAP] = HISTORY_MALUS_CAP
-    tune[TUNE_ORDER_KILLER_1] = QUIET_ORDER_KILLER_1
-    tune[TUNE_ORDER_COUNTER] = QUIET_ORDER_COUNTER
-    tune[TUNE_HIST_MALUS_DECAY] = HISTORY_QUIET_MALUS_DECAY_NUM
-    tune[TUNE_LMR_DIV_STEP] = LMR_DIVISOR_DEPTH_STEP
-    tune[TUNE_HIST_MALUS_SCALE] = HISTORY_QUIET_MALUS_SCALE_NUM
-    tune[TUNE_CHECK_SEE_THR] = CHECK_SEE_THRESHOLD
-    tune[TUNE_CAP_SEE_HIST_NUM] = CAP_SEE_CAPTHIST_NUM
+        raise RuntimeError(f"eval_weights table too short ({eval_weights.shape[0]} < 128)")
 
-    # Optional runtime override for match A/B (does not re-JIT search).
-    import os
-    env_scale = os.environ.get("CHESS_LMR_TABLE_SCALE")
-    if env_scale is not None and str(env_scale).strip() != "":
-        try:
-            tune[TUNE_LMR_TABLE_SCALE] = int(env_scale)
-        except ValueError:
-            pass
-
-    # Positional args MUST match search_context_spec order.
-    ctx = SearchContextProxy(
-        transposition_table,
-        killer_moves,
-        pv_table,
-        history_table,
-        nodes_searched,
-        nodes_searched_array,
-        end_time,
-        stop_flag,
-        game_history,
-        game_history_count,
-        ply_path_stack,
-        tt_generation,
-        counter_moves,
-        move_stack,
-        piece_stack,
-        static_eval_stack,
-        move_scores,
-        moves_buffer,
-        quiet_moves_tried,
-        quiet_pieces_tried,
-        bad_captures,
-        mp_stage,
-        mp_current_idx,
-        mp_captures_end,
-        mp_quiets_end,
-        mp_bad_captures_count,
-        mp_bad_captures_idx,
-        continuation_history,
-        low_ply_history,
-        pawn_history,
-        pawn_correction_history,
-        minor_correction_history,
-        non_pawn_correction_history_white,
-        non_pawn_correction_history_black,
-        continuation_correction_history,
-        butterfly_history,
-        capture_history,
-        capture_moves_tried,
-        capture_aggressor_tried,
-        capture_victim_tried,
-        capture_tosq_tried,
-        bool(ENABLE_NMP),
-        np.int32(0),
-        bool(ENABLE_RFP),
-        bool(ENABLE_RAZORING),
-        bool(ENABLE_LMR),
-        bool(ENABLE_SHALLOW_SEE_PRUNING),
-        bool(ENABLE_LMP),
-        bool(ENABLE_FP),
-        bool(ENABLE_PROBCUT),
-        bool(ENABLE_MULTICUT),
-        cutoff_cnt,
-        move_count_stack,
-        tt_hit_stack,
-        move_is_capture_stack,
-        captured_piece_stack,
-        reduction_stack,
-        tt_pv_stack,
-        follow_pv_stack,
-        last_iteration_pv,
-        last_iteration_pv_len,
-        pawn_table,
-        material_table,
-        diag_stats,
-        tune,
-        eval_weights,
-        diag_enabled,
+    nodes_searched_array = np.zeros(2, dtype=np.uint64)
+    tt_c = np.ascontiguousarray(transposition_table)
+    km_c = np.ascontiguousarray(killer_moves)
+    pv_c = np.ascontiguousarray(pv_table)
+    hi_c = np.ascontiguousarray(history_table)
+    gh_c = np.zeros(1024, dtype=np.uint64)
+    cm_c = np.zeros((12, 64), dtype=np.uint16)
+    un_c = np.zeros(MAX_PLY + 4, dtype=undo_entry_dtype)
+    ms_c = np.zeros((MAX_PLY, 256), dtype=np.int32)
+    mb_c = np.zeros((MAX_PLY, 256), dtype=np.uint16)
+    qm_c = np.zeros((MAX_PLY, 64), dtype=np.uint16)
+    qp_c = np.zeros((MAX_PLY, 64), dtype=np.int8)
+    bc_c = np.zeros((MAX_PLY, 256), dtype=np.uint16)
+    ch_c = np.ascontiguousarray(continuation_history)
+    lph_c = np.zeros((LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS), dtype=np.int16)
+    ph_c = np.ascontiguousarray(pawn_history)
+    npw_c = np.ascontiguousarray(non_pawn_correction_history_white)
+    npb_c = np.ascontiguousarray(non_pawn_correction_history_black)
+    cch_c = np.ascontiguousarray(continuation_correction_history)
+    bf_c = np.ascontiguousarray(butterfly_history)
+    caph_c = np.ascontiguousarray(capture_history)
+    cmt_c = np.zeros((MAX_PLY, 64), dtype=np.uint16)
+    cat_c = np.zeros((MAX_PLY, 64), dtype=np.int8)
+    cvt_c = np.zeros((MAX_PLY, 64), dtype=np.int8)
+    ctt_c = np.zeros((MAX_PLY, 64), dtype=np.int8)
+    lipv_c = np.zeros(MAX_PLY, dtype=np.uint16)
+    zero_cont = np.zeros(12 * 64, dtype=np.int16)
+    eval_scratch = np.zeros(140, dtype=np.uint64)
+    node_state = np.zeros((MAX_PLY + 4, 32), dtype=np.uint64)
+    eval_cache = np.zeros((EVAL_CACHE_SIZE, 4), dtype=np.uint64)
+    raw_ptrs = np.array([
+        tt_c.ctypes.data, len(tt_c), len(tt_c) - 1, km_c.ctypes.data, pv_c.ctypes.data, hi_c.ctypes.data,
+        nodes_searched_array.ctypes.data, stop_flag.ctypes.data, gh_c.ctypes.data, cm_c.ctypes.data,
+        search_stack.ctypes.data, un_c.ctypes.data, ms_c.ctypes.data, mb_c.ctypes.data, qm_c.ctypes.data,
+        qp_c.ctypes.data, bc_c.ctypes.data, ch_c.ctypes.data, lph_c.ctypes.data, ph_c.ctypes.data,
+        pawn_correction_history.ctypes.data, minor_correction_history.ctypes.data, npw_c.ctypes.data, npb_c.ctypes.data,
+        cch_c.ctypes.data, bf_c.ctypes.data, caph_c.ctypes.data, cmt_c.ctypes.data, cat_c.ctypes.data,
+        cvt_c.ctypes.data, ctt_c.ctypes.data, lipv_c.ctypes.data, pawn_table.ctypes.data,
+        material_table.ctypes.data, eval_weights.ctypes.data, 0, 0, 0, 0, 0, len(eval_weights), zero_cont.ctypes.data,
+        _GLOBAL_FN_PTRS.ctypes.data, eval_scratch.ctypes.data, node_state.ctypes.data, eval_cache.ctypes.data, 0, 0,
+    ], dtype=np.int64)
+    return SearchContextProxy(
+        tt_c, km_c, pv_c, hi_c, np.uint64(0), nodes_searched_array, 0.0, stop_flag, gh_c, np.int32(0), np.uint8(0),
+        cm_c, search_stack, un_c, ms_c, mb_c, qm_c, qp_c, bc_c, ch_c, lph_c, ph_c, pawn_correction_history,
+        minor_correction_history, npw_c, npb_c, cch_c, bf_c, caph_c, cmt_c, cat_c, cvt_c, ctt_c, np.int32(0),
+        lipv_c, np.int32(0), pawn_table, material_table, eval_weights, raw_ptrs, np.int64(raw_ptrs.ctypes.data),
+        zero_cont, eval_scratch, node_state, eval_cache,
     )
-    return ctx
 
 
 def create_smp_helper_context(main_context):
-    """
-    Create a thread-private SearchContext for a Lazy SMP helper worker.
-    Wraps main_context.transposition_table, main_context.stop_flag, and SF19
-    SharedHistories (pawn_history, continuation_history, pawn_correction_history,
-    minor_correction_history, non_pawn_correction_history_white,
-    non_pawn_correction_history_black) via np.frombuffer so each helper thread
-    owns an independent Numba NRT_MemInfo header (preventing atomic refcount
-    contention across CPU cores) while sharing physical memory.
-    """
-    main_tt = main_context.transposition_table
-    main_stop = main_context.stop_flag
-    shared_tt = np.frombuffer(main_tt.data, dtype=tt_entry_dtype)
-    shared_stop_flag = np.frombuffer(main_stop.data, dtype=np.bool_)
-
-    killer_moves = np.zeros(MAX_PLY * 2, dtype=np.uint16)
-    pv_table = np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16)
-    history_table = np.zeros((12, 64), dtype=np.int32)
-    butterfly_history = np.zeros((64, 64), dtype=np.int32)
-    capture_history = np.zeros((12, 64, 6), dtype=np.int32)
-    continuation_correction_history = np.zeros((12, 64, 12, 64), dtype=np.int16)
-
-    # SF19 SharedHistories: zero-copy physical memory sharing with distinct NRT_MemInfo headers.
-    shared_cont = np.frombuffer(
-        main_context.continuation_history.data, dtype=np.int16
-    ).reshape(main_context.continuation_history.shape)
-    shared_pawn_hist = np.frombuffer(
-        main_context.pawn_history.data, dtype=np.int16
-    ).reshape(main_context.pawn_history.shape)
-    shared_pawn_corr = np.frombuffer(
-        main_context.pawn_correction_history.data, dtype=np.int16
-    ).reshape(main_context.pawn_correction_history.shape)
-    shared_minor_corr = np.frombuffer(
-        main_context.minor_correction_history.data, dtype=np.int16
-    ).reshape(main_context.minor_correction_history.shape)
-    shared_np_corr_w = np.frombuffer(
-        main_context.non_pawn_correction_history_white.data, dtype=np.int16
-    ).reshape(main_context.non_pawn_correction_history_white.shape)
-    shared_np_corr_b = np.frombuffer(
-        main_context.non_pawn_correction_history_black.data, dtype=np.int16
-    ).reshape(main_context.non_pawn_correction_history_black.shape)
-
+    """Create a thread-private SearchContext sharing TT, stop_flag, and SF19 SharedHistories."""
+    def _alias(arr): return np.frombuffer(arr.data, dtype=arr.dtype).reshape(arr.shape)
     helper_ctx = SearchContext(
-        shared_tt,
-        killer_moves,
-        pv_table,
-        history_table,
-        butterfly_history,
-        shared_cont,
-        capture_history,
-        shared_pawn_hist,
-        shared_pawn_corr,
-        shared_minor_corr,
-        shared_np_corr_w,
-        shared_np_corr_b,
-        continuation_correction_history,
-        enable_diagnostics=False,
-        stop_flag=shared_stop_flag,
+        np.frombuffer(main_context.transposition_table.data, dtype=tt_entry_dtype),
+        np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
+        np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32),
+        _alias(main_context.continuation_history), np.zeros((12, 64, 6), dtype=np.int32),
+        _alias(main_context.pawn_history), _alias(main_context.pawn_correction_history),
+        _alias(main_context.minor_correction_history),
+        _alias(main_context.non_pawn_correction_history_white),
+        _alias(main_context.non_pawn_correction_history_black),
+        np.zeros((12, 64, 12, 64), dtype=np.int16),
+        stop_flag=np.frombuffer(main_context.stop_flag.data, dtype=np.bool_),
     )
-    helper_ctx.tune[:] = main_context.tune[:]
     helper_ctx.eval_weights[:] = main_context.eval_weights[:]
-    helper_ctx.enable_nmp = bool(main_context.enable_nmp)
-    helper_ctx.enable_rfp = bool(main_context.enable_rfp)
-    helper_ctx.enable_razoring = bool(main_context.enable_razoring)
-    helper_ctx.enable_lmr = bool(main_context.enable_lmr)
-    helper_ctx.enable_see_pruning = bool(main_context.enable_see_pruning)
-    helper_ctx.enable_lmp = bool(main_context.enable_lmp)
-    helper_ctx.enable_fp = bool(main_context.enable_fp)
-    helper_ctx.enable_probcut = bool(main_context.enable_probcut)
-    helper_ctx.enable_multicut = bool(main_context.enable_multicut)
-    helper_ctx.diag_enabled = False
     return helper_ctx
 
 
 def reset_search_context(ctx, reset_shared=True):
-    """
-    Reset thread-local history tables, stacks, pawn/material hash tables, and counters on ctx
-    (used on ucinewgame for both main and Lazy SMP helper contexts).
-    Pass reset_shared=False for helpers to avoid redundant resets of SharedHistories buffers.
-    """
-    ctx.killer_moves.fill(0)
-    ctx.pv_table.fill(0)
-    ctx.history_table.fill(0)
-    ctx.butterfly_history.fill(0)
-    ctx.capture_history.fill(0)
-    ctx.continuation_correction_history.fill(0)
+    """Reset per-game/thread histories, stacks, and hash tables on ctx (ucinewgame)."""
+    for arr in (ctx.killer_moves, ctx.pv_table, ctx.history_table, ctx.butterfly_history, ctx.capture_history, ctx.continuation_correction_history, ctx.counter_moves, ctx.low_ply_history, ctx.last_iteration_pv, ctx.nodes_searched_array, ctx.game_history, ctx.eval_scratch, ctx.node_state, ctx.eval_cache):
+        arr.fill(0)
     if reset_shared:
-        ctx.continuation_history.fill(0)
+        for arr in (ctx.continuation_history, ctx.pawn_correction_history, ctx.minor_correction_history, ctx.non_pawn_correction_history_white, ctx.non_pawn_correction_history_black):
+            arr.fill(0)
         ctx.pawn_history.fill(-1238)
-        ctx.pawn_correction_history.fill(0)
-        ctx.minor_correction_history.fill(0)
-        ctx.non_pawn_correction_history_white.fill(0)
-        ctx.non_pawn_correction_history_black.fill(0)
-    ctx.counter_moves.fill(0)
-    ctx.low_ply_history.fill(0)
-    ctx.move_stack.fill(0)
-    ctx.piece_stack.fill(-1)
-    ctx.static_eval_stack.fill(0)
-    ctx.reduction_stack.fill(0)
-    ctx.tt_pv_stack.fill(False)
-    ctx.follow_pv_stack.fill(False)
-    ctx.last_iteration_pv.fill(0)
+    ss = ctx.search_stack
+    ss.view(np.uint8).fill(0)
+    ss['piece'].fill(-1)
+    ss['captured_piece'].fill(-1)
     ctx.last_iteration_pv_len = np.int32(0)
     ctx.nodes_searched = np.uint64(0)
-    ctx.nodes_searched_array.fill(0)
-    # Bug #29: per-game state that used to survive ucinewgame.
-    ctx.game_history.fill(0)
     ctx.game_history_count = np.int32(0)
     ctx.tt_generation = np.uint8(0)
     ctx.nmp_min_ply = np.int32(0)
-    ctx.diag_stats.fill(0)
-    ctx.cutoff_cnt.fill(0)
-    ctx.move_count_stack.fill(0)
-    ctx.tt_hit_stack.fill(False)
-    ctx.move_is_capture_stack.fill(False)
-    ctx.captured_piece_stack.fill(-1)
     ctx.pawn_table_keys.fill(np.uint64(0xFFFFFFFFFFFFFFFF))
     ctx.pawn_table_w_king_sq.fill(-1)
     ctx.pawn_table_b_king_sq.fill(-1)
@@ -1050,3 +867,17 @@ def reset_search_context(ctx, reset_shared=True):
     search_mod = sys.modules.get(__package__ + ".search")
     if search_mod is not None and hasattr(search_mod, "_reset_cached_helper_contexts"):
         search_mod._reset_cached_helper_contexts(ctx)
+
+
+def create_default_search_context(tt_mb: int = 1):
+    """Allocate default buffers and build a SearchContext for tests/eval."""
+    from chess_engine.classical_old.transposition_table import create_transposition_table
+    return SearchContext(
+        create_transposition_table(tt_mb),
+        np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
+        np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32),
+        np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
+        np.full((8192, 12, 64), -1238, dtype=np.int16),
+        np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+        np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+    )

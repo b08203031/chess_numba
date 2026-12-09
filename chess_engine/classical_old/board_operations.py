@@ -1,431 +1,444 @@
-# chess_engine/board_operations.py
-
+"""Board make/unmake, null-move toggle, Zobrist/PSQT/mailbox incremental updates."""
 import numpy as np
 import numba
+from numba import types
 from chess_engine.classical_old.move import (
-    get_from_square, get_to_square, get_special_move_flag, get_promotion_piece,
-    SPECIAL_MOVE_FLAG_PROMOTION, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_CASTLING
+    get_from_square,
+    get_to_square,
+    get_special_move_flag,
+    get_promotion_piece,
+    SPECIAL_MOVE_FLAG_PROMOTION,
+    SPECIAL_MOVE_FLAG_EN_PASSANT,
+    SPECIAL_MOVE_FLAG_CASTLING,
 )
 from chess_engine.classical_old.zobrist import (
-    PIECE_SQUARE_KEYS, SIDE_TO_MOVE_KEY, EN_PASSANT_FILE_KEYS, CASTLING_RIGHTS_KEYS
+    PIECE_SQUARE_KEYS,
+    SIDE_TO_MOVE_KEY,
+    EN_PASSANT_FILE_KEYS,
+    CASTLING_RIGHTS_KEYS,
+    _ld_psq_key,
+    _ld_castle_key,
+    _ld_ep_key,
 )
 from chess_engine.classical_old.engine_types import (
-    piece_bbs_signature, occupancy_bbs_signature, game_state_signature, unmake_info_signature
+    piece_bbs_signature,
+    occupancy_bbs_signature,
+    game_state_signature,
+    unmake_info_signature,
+    undo_entry_dtype,
+    undo_stack_signature,
+    _pb,
+    _ob,
+    _gs,
+    _ld_pst_packed,
+    array_data_ptr,
+    int_to_ptr,
+    njit_sig,
+    register_shared_table,
+    make_sym_loader_1d,
+    make_direct_sym_caller,
 )
+from chess_engine.classical_old.bitboard_utils import mb_get_ptr, mb_set_ptr
 from chess_engine.classical_old.constants import (
-    PAWN_KEY_INDEX, MINOR_KEY_INDEX, NON_PAWN_KEY_WHITE_INDEX, NON_PAWN_KEY_BLACK_INDEX,
-    PSQT_SCORE_INDEX, PST_PACKED, BB_SQUARES,
+    PAWN_KEY_INDEX,
+    MINOR_KEY_INDEX,
+    NON_PAWN_KEY_WHITE_INDEX,
+    NON_PAWN_KEY_BLACK_INDEX,
+    PSQT_SCORE_INDEX,
+    BB_SQUARES,
 )
 
-# --- Piece Type Constants / 棋子類型常量 ---
 PAWN, ROOK, KING = 0, 3, 5
 WHITE, BLACK = 0, 1
-
-# --- Castling Rights Constants / 王車易位權限常量 ---
 WK_CASTLE, WQ_CASTLE, BK_CASTLE, BQ_CASTLE = 1, 2, 4, 8
 ALL_CASTLING_RIGHTS = 15
 
-# --- Pre-computed Castling Update Masks / 預計算易位權更新掩碼 ---
-# Used to quickly update castling rights when a piece moves to or from a specific square.
-# 用於當棋子移動到或移出特定方格時快速更新易位權限。
 CASTLING_UPDATE_MASK = np.full(64, ALL_CASTLING_RIGHTS, dtype=np.uint64)
-CASTLING_UPDATE_MASK[0]  -= WQ_CASTLE
-CASTLING_UPDATE_MASK[4]  -= (WK_CASTLE | WQ_CASTLE)
-CASTLING_UPDATE_MASK[7]  -= WK_CASTLE
-CASTLING_UPDATE_MASK[56] -= BQ_CASTLE
-CASTLING_UPDATE_MASK[60] -= (BK_CASTLE | BQ_CASTLE)
-CASTLING_UPDATE_MASK[63] -= BK_CASTLE
+for _sq, _loss in ((0, WQ_CASTLE), (4, WK_CASTLE | WQ_CASTLE), (7, WK_CASTLE), (56, BQ_CASTLE), (60, BK_CASTLE | BQ_CASTLE), (63, BK_CASTLE)):
+    CASTLING_UPDATE_MASK[_sq] -= _loss
 
-# --- Pre-computed Horizontal Neighbor Masks for Conditional EP (512 B << 1 MB cache limit) ---
 _ADJACENT_SQ_MASK = np.zeros(64, dtype=np.uint64)
 for _sq in range(64):
-    _f = _sq & 7
-    if _f > 0:
+    if (_sq & 7) > 0:
         _ADJACENT_SQ_MASK[_sq] |= np.uint64(1) << np.uint64(_sq - 1)
-    if _f < 7:
+    if (_sq & 7) < 7:
         _ADJACENT_SQ_MASK[_sq] |= np.uint64(1) << np.uint64(_sq + 1)
+
+register_shared_table("chess_old_castling_update_mask", CASTLING_UPDATE_MASK)
+register_shared_table("chess_old_adjacent_sq_mask", _ADJACENT_SQ_MASK)
+_ld_castle_update = make_sym_loader_1d("chess_old_castling_update_mask", types.uint64)
+_ld_adj_sq_mask = make_sym_loader_1d("chess_old_adjacent_sq_mask", types.uint64)
+
+make_undo_return_signature = numba.types.UniTuple(numba.int8, 2)
+
+
+@numba.njit(cache=True, inline='always')
+def _sq_bit(sq):
+    return np.uint64(1) << np.uint64(sq)
+
 
 @numba.jit(numba.int8(piece_bbs_signature, numba.uint8, numba.uint8), nopython=True, cache=True, inline='always')
 def find_piece_type_for_square(piece_bbs: np.ndarray, square: int, color: int) -> int:
-    """
-    尋找給定方格上是哪種棋子。
-
-    Args:
-        piece_bbs (np.ndarray): 棋子位元棋盤。
-        square (int): 方格索引。
-        color (int): 棋子顏色 (0: 白, 1: 黑)。
-
-    Returns:
-        int: 棋子類型索引 (0-5)，如果沒有找到則返回 -1。
-    """
+    """Bitboard fallback piece lookup (0-5 or -1) for callers without mailbox."""
     bit = BB_SQUARES[square]
     start_index = color * 6
     for i in range(6):
-        if piece_bbs[start_index + i] & bit:
-            return i
+        if piece_bbs[start_index + i] & bit: return i
     return -1
 
-@numba.jit(unmake_info_signature(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16), nopython=True, cache=True, boundscheck=False, fastmath=True)
-def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.ndarray, move: np.uint16):
-    """
-    執行一步棋，直接修改棋盤狀態陣列（In-Place）。
-    
-    此函數負責：
-    1. 更新棋子位元棋盤和佔用位元棋盤。
-    2. 處理吃子、升變、吃過路兵和王車易位。
-    3. 增量更新 Zobrist 哈希鍵值。
-    4. 更新遊戲狀態（行棋方、易位權、吃過路兵方格、半步鐘）。
 
-    Args:
-        piece_bbs (np.ndarray): 12 個棋子的位元棋盤。
-        occupancy_bbs (np.ndarray): 3 個佔用位元棋盤（白、黑、全）。
-        game_state (np.ndarray): 遊戲狀態陣列。
-        move (np.uint16): 要執行的移動。
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _xor_hash_keys(side, pt, diff_key, pawn_key, minor_key, np_w_key, np_b_key):
+    """Apply Zobrist key delta to pawn/minor/non-pawn hash accumulators."""
+    if pt == PAWN: return pawn_key ^ diff_key, minor_key, np_w_key, np_b_key
+    if pt == 1 or pt == 2: minor_key ^= diff_key
+    if side == WHITE: np_w_key ^= diff_key
+    else: np_b_key ^= diff_key
+    return pawn_key, minor_key, np_w_key, np_b_key
 
-    Returns:
-        tuple: unmake_info，包含撤銷這步棋所需的信息。
-               (moving_piece_type, captured_piece_type, old_castling_rights, old_ep_square, old_halfmove_clock, old_zobrist_key, old_pawn_key, old_minor_key, old_non_pawn_key_white, old_non_pawn_key_black)
-    """
+
+_MAKE_SPECIAL_RET = numba.types.Tuple([
+    numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.boolean, numba.int8,
+])
+_MAKE_SPECIAL_ARGS = (
+    numba.int64, numba.int64, numba.int64, numba.uint16,
+    numba.int64, numba.int64, numba.int64, numba.uint64, numba.uint64,
+    numba.int64, numba.uint64,
+    numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64,
+    numba.boolean, numba.int8,
+)
+_call_make_special_sym = make_direct_sym_caller("chess_old_fn_make_special", _MAKE_SPECIAL_RET, _MAKE_SPECIAL_ARGS)
+
+
+@njit_sig(_MAKE_SPECIAL_RET(*_MAKE_SPECIAL_ARGS), fn_sym="chess_old_fn_make_special", cache=True, boundscheck=False, fastmath=True, inline='never')
+def _make_special_move_raw(
+    pb_ptr, ob_ptr, gs_ptr, move,
+    from_sq, to_sq, flag, side, opp_side,
+    moving_bb_idx, to_bit,
+    key, psqt, pawn_key, minor_key, np_w_key, np_b_key,
+    is_capture, captured_pt,
+):
+    """Out-of-line promotion, en-passant, and castling handler for make_move_undo_raw."""
+    piece_bbs, occupancy_bbs = int_to_ptr(pb_ptr, np.uint64), int_to_ptr(ob_ptr, np.uint64)
+    if flag == SPECIAL_MOVE_FLAG_PROMOTION:
+        promo_pt = get_promotion_piece(move) + 1
+        promo_bb_idx = side * 6 + promo_pt
+        piece_bbs[moving_bb_idx] ^= to_bit
+        piece_bbs[promo_bb_idx] |= to_bit
+        mb_set_ptr(gs_ptr, to_sq, np.int8(promo_bb_idx))
+        from_k = _ld_psq_key(moving_bb_idx, to_sq)
+        promo_k = _ld_psq_key(promo_bb_idx, to_sq)
+        key ^= from_k ^ promo_k
+        psqt = np.uint64(psqt - _ld_pst_packed(moving_bb_idx, to_sq) + _ld_pst_packed(promo_bb_idx, to_sq))
+        pawn_key ^= from_k
+        pawn_key, minor_key, np_w_key, np_b_key = _xor_hash_keys(side, promo_pt, promo_k, pawn_key, minor_key, np_w_key, np_b_key)
+    elif flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
+        is_capture = True
+        captured_pt = np.int8(PAWN)
+        cap_pawn_idx = opp_side * 6 + PAWN
+        cap_pawn_sq = to_sq + (8 if side == BLACK else -8)
+        cap_mask = _sq_bit(cap_pawn_sq)
+        piece_bbs[cap_pawn_idx] &= ~cap_mask
+        occupancy_bbs[opp_side] &= ~cap_mask
+        occupancy_bbs[2] ^= cap_mask
+        mb_set_ptr(gs_ptr, cap_pawn_sq, np.int8(-1))
+        ep_k = _ld_psq_key(cap_pawn_idx, cap_pawn_sq)
+        key ^= ep_k
+        pawn_key ^= ep_k
+        psqt = np.uint64(psqt - _ld_pst_packed(cap_pawn_idx, cap_pawn_sq))
+    elif flag == SPECIAL_MOVE_FLAG_CASTLING:
+        ks = to_sq > from_sq
+        r_from, r_to = ((7, 5) if ks else (0, 3)) if side == WHITE else ((63, 61) if ks else (56, 59))
+        r_idx = side * 6 + ROOK
+        r_mask = _sq_bit(r_from) | _sq_bit(r_to)
+        r_zdiff = _ld_psq_key(r_idx, r_from) ^ _ld_psq_key(r_idx, r_to)
+        piece_bbs[r_idx] ^= r_mask
+        occupancy_bbs[side] ^= r_mask
+        occupancy_bbs[2] ^= r_mask
+        mb_set_ptr(gs_ptr, r_from, np.int8(-1))
+        mb_set_ptr(gs_ptr, r_to, np.int8(r_idx))
+        key ^= r_zdiff
+        psqt = np.uint64(psqt - _ld_pst_packed(r_idx, r_from) + _ld_pst_packed(r_idx, r_to))
+        pawn_key, minor_key, np_w_key, np_b_key = _xor_hash_keys(side, ROOK, r_zdiff, pawn_key, minor_key, np_w_key, np_b_key)
+    return key, psqt, pawn_key, minor_key, np_w_key, np_b_key, is_capture, captured_pt
+
+
+_UNMAKE_SPECIAL_ARGS = (
+    numba.int64, numba.int64, numba.int64, numba.uint16,
+    numba.int64, numba.int64, numba.int64, numba.uint64, numba.uint64,
+    numba.int64, numba.int64, numba.uint64, numba.uint64, numba.uint64,
+)
+_call_unmake_special_sym = make_direct_sym_caller("chess_old_fn_unmake_special", numba.void, _UNMAKE_SPECIAL_ARGS)
+
+
+@njit_sig(numba.void(*_UNMAKE_SPECIAL_ARGS), fn_sym="chess_old_fn_unmake_special", cache=True, boundscheck=False, fastmath=True, inline='never')
+def _unmake_special_move_raw(
+    pb_ptr, ob_ptr, gs_ptr, move,
+    from_sq, to_sq, flag, side, opp_side,
+    moving_pt, captured_pt, from_bit, to_bit, move_mask,
+):
+    """Out-of-line promotion, en-passant, and castling undo handler."""
+    piece_bbs, occupancy_bbs = int_to_ptr(pb_ptr, np.uint64), int_to_ptr(ob_ptr, np.uint64)
+    if flag == SPECIAL_MOVE_FLAG_PROMOTION:
+        moving_pt = PAWN
+    moving_bb_idx = side * 6 + moving_pt
+    if flag != SPECIAL_MOVE_FLAG_PROMOTION:
+        piece_bbs[moving_bb_idx] ^= move_mask
+        occupancy_bbs[side] ^= move_mask
+        occupancy_bbs[2] ^= move_mask
+        mb_set_ptr(gs_ptr, from_sq, np.int8(moving_bb_idx))
+        mb_set_ptr(gs_ptr, to_sq, np.int8(-1))
+    else:
+        promo_bb_idx = side * 6 + get_promotion_piece(move) + 1
+        piece_bbs[promo_bb_idx] &= ~to_bit
+        piece_bbs[moving_bb_idx] |= from_bit
+        occupancy_bbs[side] &= ~to_bit
+        occupancy_bbs[side] |= from_bit
+        mb_set_ptr(gs_ptr, from_sq, np.int8(moving_bb_idx))
+        mb_set_ptr(gs_ptr, to_sq, np.int8(-1))
+        occupancy_bbs[2] ^= from_bit if captured_pt != -1 else move_mask
+
+    if flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
+        cap_pawn_idx = opp_side * 6 + PAWN
+        cap_pawn_sq = to_sq + (8 if side == BLACK else -8)
+        cap_mask = _sq_bit(cap_pawn_sq)
+        piece_bbs[cap_pawn_idx] |= cap_mask
+        occupancy_bbs[opp_side] |= cap_mask
+        occupancy_bbs[2] ^= cap_mask
+        mb_set_ptr(gs_ptr, cap_pawn_sq, np.int8(cap_pawn_idx))
+    elif flag == SPECIAL_MOVE_FLAG_CASTLING:
+        ks = to_sq > from_sq
+        r_from, r_to = ((7, 5) if ks else (0, 3)) if side == WHITE else ((63, 61) if ks else (56, 59))
+        r_idx = side * 6 + ROOK
+        r_mask = _sq_bit(r_from) | _sq_bit(r_to)
+        piece_bbs[r_idx] ^= r_mask
+        occupancy_bbs[side] ^= r_mask
+        occupancy_bbs[2] ^= r_mask
+        mb_set_ptr(gs_ptr, r_to, np.int8(-1))
+        mb_set_ptr(gs_ptr, r_from, np.int8(r_idx))
+
+    if captured_pt != -1 and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
+        cap_bb_idx = opp_side * 6 + captured_pt
+        piece_bbs[cap_bb_idx] |= to_bit
+        occupancy_bbs[opp_side] |= to_bit
+        mb_set_ptr(gs_ptr, to_sq, np.int8(cap_bb_idx))
+        if flag != SPECIAL_MOVE_FLAG_PROMOTION:
+            occupancy_bbs[2] ^= to_bit
+
+
+_MAKE_UNDO_ARGS = (numba.int64, numba.int64, numba.int64, numba.uint16, numba.int64, numba.int64)
+_UNMAKE_UNDO_ARGS = (numba.int64, numba.int64, numba.int64, numba.uint16, numba.int64, numba.int64)
+_call_make_move_undo_sym = make_direct_sym_caller("chess_old_fn_make_move_undo", make_undo_return_signature, _MAKE_UNDO_ARGS)
+_call_unmake_move_undo_sym = make_direct_sym_caller("chess_old_fn_unmake_move_undo", numba.void, _UNMAKE_UNDO_ARGS)
+
+
+@njit_sig(make_undo_return_signature(*_MAKE_UNDO_ARGS), fn_sym="chess_old_fn_make_move_undo", cache=True, boundscheck=False, fastmath=True, inline='never')
+def make_move_undo_raw(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr, ply):
+    """Zero-NRT make_move_undo operating directly on int64 pointers."""
+    piece_bbs = int_to_ptr(pb_ptr, np.uint64)
+    occupancy_bbs = int_to_ptr(ob_ptr, np.uint64)
+    game_state = int_to_ptr(gs_ptr, np.uint64)
+    u64 = int_to_ptr(undo_ptr + np.int64(ply) * np.int64(64), np.uint64)
+
     side = game_state[0]
-    current_castling_rights = game_state[1]
-    current_ep_square = game_state[2]
-    current_halfmove_clock = game_state[3]
-    zobrist_key = game_state[4]
+    opp_side = 1 - side
+    cur_castle = game_state[1]
+    cur_ep = game_state[2]
+    cur_hm = game_state[3]
+    key = game_state[4]
+    pawn_key = game_state[PAWN_KEY_INDEX]
+    minor_key = game_state[MINOR_KEY_INDEX]
+    np_w_key = game_state[NON_PAWN_KEY_WHITE_INDEX]
+    np_b_key = game_state[NON_PAWN_KEY_BLACK_INDEX]
+    psqt = game_state[PSQT_SCORE_INDEX]
 
-    original_zobrist_key = zobrist_key
-    key = zobrist_key
+    u64[0] = key
+    u64[1] = pawn_key
+    u64[2] = minor_key
+    u64[3] = np_w_key
+    u64[4] = np_b_key
+    u64[5] = psqt
 
     from_sq = get_from_square(move)
     to_sq = get_to_square(move)
     flag = get_special_move_flag(move)
 
-    moving_piece_type = find_piece_type_for_square(piece_bbs, from_sq, side)
-    
-    # [DEBUG PRINTS]
-    # print("  [JIT make_move] side =", side, "from =", from_sq, "to =", to_sq, "piece =", moving_piece_type)
-    
-    moving_piece_bb_idx = side * 6 + moving_piece_type
+    moving_bb_idx = int(mb_get_ptr(gs_ptr, from_sq))
+    if moving_bb_idx < 0:
+        moving_pt = find_piece_type_for_square(_pb(pb_ptr), from_sq, side)
+        moving_bb_idx = side * 6 + moving_pt
+    else:
+        moving_pt = moving_bb_idx - (6 if side == BLACK else 0)
 
-    captured_piece_type = np.int8(-1)
+    captured_pt = np.int8(-1)
+    cap_bb_idx = int(mb_get_ptr(gs_ptr, to_sq))
 
-    # --- Piece Movement / 棋子移動 ---
-    move_mask = BB_SQUARES[from_sq] | BB_SQUARES[to_sq]
-    # Update Zobrist key for moving piece (remove from 'from', add to 'to') / 更新移動棋子的 Zobrist 鍵（從 'from' 移除，添加到 'to'）
-    key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, from_sq]
-    key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, to_sq]
-    piece_bbs[moving_piece_bb_idx] ^= move_mask
+    from_bit = _sq_bit(from_sq)
+    to_bit = _sq_bit(to_sq)
+    move_mask = from_bit | to_bit
+    move_zdiff = _ld_psq_key(moving_bb_idx, from_sq) ^ _ld_psq_key(moving_bb_idx, to_sq)
+    key ^= move_zdiff
+    piece_bbs[moving_bb_idx] ^= move_mask
     occupancy_bbs[side] ^= move_mask
     occupancy_bbs[2] ^= move_mask
+    mb_set_ptr(gs_ptr, from_sq, np.int8(-1))
+    mb_set_ptr(gs_ptr, to_sq, np.int8(moving_bb_idx))
 
-    # --- Pawn/Minor/Non-Pawn Key & PSQT Score Update (Movement) ---
-    pawn_key = game_state[PAWN_KEY_INDEX]
-    minor_key = game_state[MINOR_KEY_INDEX]
-    np_white_key = game_state[NON_PAWN_KEY_WHITE_INDEX]
-    np_black_key = game_state[NON_PAWN_KEY_BLACK_INDEX]
-    psqt_score = game_state[PSQT_SCORE_INDEX]
-    
-    old_pawn_key = pawn_key
-    old_minor_key = minor_key
-    old_np_white_key = np_white_key
-    old_np_black_key = np_black_key
-    old_psqt_score = psqt_score
-
-    psqt_score = np.uint64(psqt_score - PST_PACKED[moving_piece_bb_idx, from_sq] + PST_PACKED[moving_piece_bb_idx, to_sq])
-
-    if moving_piece_type == PAWN:
-        pawn_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, from_sq]
-        pawn_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, to_sq]
-    else:
-        # It's a non-pawn piece
-        if moving_piece_type in (1, 2): # Knight or Bishop
-            minor_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, from_sq]
-            minor_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, to_sq]
-        
-        if side == WHITE:
-            np_white_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, from_sq]
-            np_white_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, to_sq]
-        else:
-            np_black_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, from_sq]
-            np_black_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, to_sq]
+    psqt = np.uint64(psqt - _ld_pst_packed(moving_bb_idx, from_sq) + _ld_pst_packed(moving_bb_idx, to_sq))
+    pawn_key, minor_key, np_w_key, np_b_key = _xor_hash_keys(side, moving_pt, move_zdiff, pawn_key, minor_key, np_w_key, np_b_key)
 
     is_capture = False
-    # --- Standard Capture / 標準吃子 ---
-    if occupancy_bbs[1 - side] & BB_SQUARES[to_sq]:
+    if cap_bb_idx >= 0:
         is_capture = True
-        opponent_color = 1 - side
-        captured_piece_type = find_piece_type_for_square(piece_bbs, to_sq, opponent_color)
-        captured_piece_bb_idx = opponent_color * 6 + captured_piece_type
+        captured_pt = np.int8(cap_bb_idx - (6 if opp_side == BLACK else 0))
+        cap_zkey = _ld_psq_key(cap_bb_idx, to_sq)
+        piece_bbs[cap_bb_idx] &= ~to_bit
+        occupancy_bbs[opp_side] &= ~to_bit
+        occupancy_bbs[2] ^= to_bit
+        key ^= cap_zkey
+        psqt = np.uint64(psqt - _ld_pst_packed(cap_bb_idx, to_sq))
+        pawn_key, minor_key, np_w_key, np_b_key = _xor_hash_keys(opp_side, captured_pt, cap_zkey, pawn_key, minor_key, np_w_key, np_b_key)
 
-        capture_mask = BB_SQUARES[to_sq]
-        piece_bbs[captured_piece_bb_idx] &= ~capture_mask
-        occupancy_bbs[opponent_color] &= ~capture_mask
-        # Update Zobrist key for captured piece (remove) / 更新被吃棋子的 Zobrist 鍵（移除）
-        key ^= PIECE_SQUARE_KEYS[captured_piece_bb_idx, to_sq]
-        occupancy_bbs[2] ^= capture_mask
-        psqt_score = np.uint64(psqt_score - PST_PACKED[captured_piece_bb_idx, to_sq])
-        
-        # --- Pawn/Minor/Non-Pawn Key Update (Capture) ---
-        if captured_piece_type == PAWN:
-            pawn_key ^= PIECE_SQUARE_KEYS[captured_piece_bb_idx, to_sq]
-        else:
-            if captured_piece_type in (1, 2): # Knight or Bishop
-                minor_key ^= PIECE_SQUARE_KEYS[captured_piece_bb_idx, to_sq]
-            
-            if opponent_color == WHITE:
-                np_white_key ^= PIECE_SQUARE_KEYS[captured_piece_bb_idx, to_sq]
-            else:
-                np_black_key ^= PIECE_SQUARE_KEYS[captured_piece_bb_idx, to_sq]
+    if flag != 0:
+        key, psqt, pawn_key, minor_key, np_w_key, np_b_key, is_capture, captured_pt = _call_make_special_sym(
+            pb_ptr, ob_ptr, gs_ptr, np.uint16(move),
+            np.int64(from_sq), np.int64(to_sq), np.int64(flag), side, opp_side,
+            np.int64(moving_bb_idx), to_bit,
+            key, psqt, pawn_key, minor_key, np_w_key, np_b_key,
+            is_capture, captured_pt,
+        )
 
-    # --- Handle Special Moves / 處理特殊移動 ---
-    if flag == SPECIAL_MOVE_FLAG_PROMOTION:
-        promo_piece_type = get_promotion_piece(move) + 1
-        promo_piece_bb_idx = side * 6 + promo_piece_type
+    new_castle = cur_castle
+    if cur_castle != 0:
+        new_castle = cur_castle & _ld_castle_update(from_sq) & _ld_castle_update(to_sq)
+        if new_castle != cur_castle:
+            key ^= _ld_castle_key(cur_castle) ^ _ld_castle_key(new_castle)
 
-        # Correctly handle promotion: remove the pawn from the 'to' square and add the new piece.
-        # The pawn was already moved by the initial XOR, so we XOR it again at 'to_sq' to remove it.
-        # 正確處理升變：從 'to' 方格移除兵並添加新棋子。
-        # 兵已經通過初始 XOR 移動了，所以我們在 'to_sq' 再次 XOR 以將其移除。
-        piece_bbs[moving_piece_bb_idx] ^= BB_SQUARES[to_sq]
-        piece_bbs[promo_piece_bb_idx] |= BB_SQUARES[to_sq]
-        
-        # The key was updated for a pawn moving to 'to_sq'. We need to reverse that and apply the key for the promoted piece.
-        # 鍵值已更新為兵移動到 'to_sq'。我們需要撤銷該操作並應用升變後棋子的鍵值。
-        key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, to_sq]
-        key ^= PIECE_SQUARE_KEYS[promo_piece_bb_idx, to_sq]
-        psqt_score = np.uint64(psqt_score - PST_PACKED[moving_piece_bb_idx, to_sq] + PST_PACKED[promo_piece_bb_idx, to_sq])
-        
-        # --- Pawn/Minor/Non-Pawn Key Update (Promotion) ---
-        # The pawn moved to 'to_sq' (XORed in by standard move logic), but then it was promoted.
-        # So we must remove the pawn from 'to_sq' in the pawn key.
-        pawn_key ^= PIECE_SQUARE_KEYS[moving_piece_bb_idx, to_sq]
-        
-        # We must add the new promoted piece to the minor/non-pawn keys
-        if promo_piece_type in (1, 2):
-            minor_key ^= PIECE_SQUARE_KEYS[promo_piece_bb_idx, to_sq]
-        if side == WHITE:
-            np_white_key ^= PIECE_SQUARE_KEYS[promo_piece_bb_idx, to_sq]
-        else:
-            np_black_key ^= PIECE_SQUARE_KEYS[promo_piece_bb_idx, to_sq]
-
-    elif flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-        is_capture = True
-        captured_piece_type = np.int8(PAWN)
-        opponent_color = 1 - side
-        captured_pawn_bb_idx = opponent_color * 6 + PAWN
-        captured_pawn_sq = to_sq + (8 if side == BLACK else -8)
-        capture_mask = BB_SQUARES[captured_pawn_sq]
-
-        piece_bbs[captured_pawn_bb_idx] &= ~capture_mask
-        occupancy_bbs[opponent_color] &= ~capture_mask
-        # Update Zobrist key for captured pawn (remove) / 更新被吃過路兵的 Zobrist 鍵（移除）
-        key ^= PIECE_SQUARE_KEYS[captured_pawn_bb_idx, captured_pawn_sq]
-        
-        # --- Pawn Key Update (En Passant) ---
-        # Captured pawn removed from captured_pawn_sq
-        pawn_key ^= PIECE_SQUARE_KEYS[captured_pawn_bb_idx, captured_pawn_sq]
-        occupancy_bbs[2] ^= capture_mask
-        psqt_score = np.uint64(psqt_score - PST_PACKED[captured_pawn_bb_idx, captured_pawn_sq])
-
-    elif flag == SPECIAL_MOVE_FLAG_CASTLING:
-        king_side_castle = to_sq > from_sq
-        rook_from_sq, rook_to_sq = ((7, 5) if king_side_castle else (0, 3)) if side == WHITE else ((63, 61) if king_side_castle else (56, 59))
-        rook_bb_idx = side * 6 + ROOK
-        rook_move_mask = BB_SQUARES[rook_from_sq] | BB_SQUARES[rook_to_sq]
-
-        piece_bbs[rook_bb_idx] ^= rook_move_mask
-        occupancy_bbs[side] ^= rook_move_mask
-        # Update Zobrist key for moving rook / 更新移動車的 Zobrist 鍵
-        key ^= PIECE_SQUARE_KEYS[rook_bb_idx, rook_from_sq]
-        key ^= PIECE_SQUARE_KEYS[rook_bb_idx, rook_to_sq]
-        psqt_score = np.uint64(psqt_score - PST_PACKED[rook_bb_idx, rook_from_sq] + PST_PACKED[rook_bb_idx, rook_to_sq])
-        
-        # Castling only involves King and Rook (both non-pawns). King is already updated in main movement block.
-        # We need to update the Rook in the non_pawn_key.
-        if side == WHITE:
-            np_white_key ^= PIECE_SQUARE_KEYS[rook_bb_idx, rook_from_sq]
-            np_white_key ^= PIECE_SQUARE_KEYS[rook_bb_idx, rook_to_sq]
-        else:
-            np_black_key ^= PIECE_SQUARE_KEYS[rook_bb_idx, rook_from_sq]
-            np_black_key ^= PIECE_SQUARE_KEYS[rook_bb_idx, rook_to_sq]
-        occupancy_bbs[2] ^= rook_move_mask
-
-    # --- Update Game State (Castling, EP, etc.) / 更新遊戲狀態 ---
-    new_castling_rights = current_castling_rights & CASTLING_UPDATE_MASK[from_sq] & CASTLING_UPDATE_MASK[to_sq]
-    if new_castling_rights != current_castling_rights:
-        key ^= CASTLING_RIGHTS_KEYS[current_castling_rights]
-        key ^= CASTLING_RIGHTS_KEYS[new_castling_rights]
-
-    new_ep_square = np.uint64(64)
-    if moving_piece_type == PAWN:
-        # Bug #13 (Polyglot/SF aligned): only record EP square & hash when an
-        # adjacent enemy pawn stands next to the double-pushed pawn.
-        if side == WHITE and (to_sq - from_sq) == 16:
-            if (piece_bbs[6] & _ADJACENT_SQ_MASK[to_sq]) != np.uint64(0):
-                new_ep_square = np.uint64(from_sq + 8)
-        elif side == BLACK and (from_sq - to_sq) == 16:
-            if (piece_bbs[0] & _ADJACENT_SQ_MASK[to_sq]) != np.uint64(0):
-                new_ep_square = np.uint64(from_sq - 8)
-
-    if new_ep_square != current_ep_square:
-        if current_ep_square != 64:
-            key ^= EN_PASSANT_FILE_KEYS[np.uint64(current_ep_square) % 8]
-        if new_ep_square != 64:
-            key ^= EN_PASSANT_FILE_KEYS[new_ep_square % 8]
+    new_ep = np.uint64(64)
+    if moving_pt == PAWN:
+        if side == WHITE and (to_sq - from_sq) == 16 and (piece_bbs[6] & _ld_adj_sq_mask(to_sq)) != np.uint64(0):
+            new_ep = np.uint64(from_sq + 8)
+        elif side == BLACK and (from_sq - to_sq) == 16 and (piece_bbs[0] & _ld_adj_sq_mask(to_sq)) != np.uint64(0):
+            new_ep = np.uint64(from_sq - 8)
+    if cur_ep != new_ep:
+        if cur_ep != 64:
+            key ^= _ld_ep_key(cur_ep & np.uint64(7))
+        if new_ep != 64:
+            key ^= _ld_ep_key(new_ep & np.uint64(7))
 
     key ^= SIDE_TO_MOVE_KEY
-    new_halfmove_clock = np.uint64(0) if (moving_piece_type == PAWN or is_capture) else current_halfmove_clock + 1
-
-    game_state[0] = 1 - side
-    game_state[1] = new_castling_rights
-    game_state[2] = new_ep_square
-    game_state[3] = new_halfmove_clock
+    game_state[0] = opp_side
+    game_state[1] = new_castle
+    game_state[2] = new_ep
+    game_state[3] = np.uint64(0) if (moving_pt == PAWN or is_capture) else cur_hm + 1
     game_state[4] = key
     game_state[PAWN_KEY_INDEX] = pawn_key
     game_state[MINOR_KEY_INDEX] = minor_key
-    game_state[NON_PAWN_KEY_WHITE_INDEX] = np_white_key
-    game_state[NON_PAWN_KEY_BLACK_INDEX] = np_black_key
-    game_state[PSQT_SCORE_INDEX] = psqt_score
+    game_state[NON_PAWN_KEY_WHITE_INDEX] = np_w_key
+    game_state[NON_PAWN_KEY_BLACK_INDEX] = np_b_key
+    game_state[PSQT_SCORE_INDEX] = psqt
 
-    return (
-        np.int8(moving_piece_type),
-        captured_piece_type,
-        np.uint8(current_castling_rights),
-        np.uint8(current_ep_square),
-        np.uint16(current_halfmove_clock),
-        original_zobrist_key,
-        old_pawn_key,
-        old_minor_key,
-        old_np_white_key,
-        old_np_black_key,
-        old_psqt_score,
+    u64[6] = (
+        np.uint64(np.uint16(cur_hm))
+        | (np.uint64(np.uint8(np.int8(moving_pt))) << np.uint64(16))
+        | (np.uint64(np.uint8(captured_pt)) << np.uint64(24))
+        | (np.uint64(np.uint8(cur_castle)) << np.uint64(32))
+        | (np.uint64(np.uint8(cur_ep)) << np.uint64(40))
     )
+    return np.int8(moving_pt), captured_pt
 
-@numba.jit(numba.void(
-    piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16, unmake_info_signature
-), nopython=True, cache=True, boundscheck=False, fastmath=True)
-def unmake_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.ndarray, move: np.uint16, unmake_info: tuple):
-    """
-    撤銷一步棋，將棋盤狀態恢復到移動前的狀態。
-    這必須嚴格是 `make_move` 的逆操作。
 
-    Args:
-        piece_bbs (np.ndarray): 12 個棋子的位元棋盤。
-        occupancy_bbs (np.ndarray): 3 個佔用位元棋盤。
-        game_state (np.ndarray): 遊戲狀態陣列。
-        move (np.uint16): 要撤銷的移動。
-        unmake_info (tuple): `make_move` 返回的撤銷信息。
-    """
-    moving_piece_type, captured_piece_type, old_castling_rights, old_ep_square, old_halfmove_clock, old_zobrist_key, old_pawn_key, old_minor_key, old_np_white_key, old_np_black_key, old_psqt_score = unmake_info
-
+@njit_sig(numba.void(*_UNMAKE_UNDO_ARGS), fn_sym="chess_old_fn_unmake_move_undo", cache=True, boundscheck=False, fastmath=True, inline='never')
+def unmake_move_undo_raw(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr, ply):
+    """Zero-NRT unmake_move_undo operating directly on int64 pointers."""
+    piece_bbs, occupancy_bbs, game_state = int_to_ptr(pb_ptr, np.uint64), int_to_ptr(ob_ptr, np.uint64), int_to_ptr(gs_ptr, np.uint64)
+    u64 = int_to_ptr(undo_ptr + np.int64(ply) * np.int64(64), np.uint64)
+    w6 = u64[6]
+    moving_pt = int(np.int8(np.uint8((w6 >> np.uint64(16)) & np.uint64(0xFF))))
+    captured_pt = int(np.int8(np.uint8((w6 >> np.uint64(24)) & np.uint64(0xFF))))
     side = 1 - game_state[0]
+    opp_side = 1 - side
+    from_sq, to_sq, flag = get_from_square(move), get_to_square(move), get_special_move_flag(move)
+    from_bit, to_bit = _sq_bit(from_sq), _sq_bit(to_sq)
+    move_mask = from_bit | to_bit
 
-    from_sq = get_from_square(move)
-    to_sq = get_to_square(move)
-    flag = get_special_move_flag(move)
-
-    if flag == SPECIAL_MOVE_FLAG_PROMOTION:
-        moving_piece_type = PAWN
-
-    moving_piece_bb_idx = side * 6 + moving_piece_type
-
-    # --- Restore Piece Movement / 恢復棋子移動 ---
-    move_mask = BB_SQUARES[from_sq] | BB_SQUARES[to_sq]
-    # For promotions, the standard XOR trick is incorrect because the piece type changes.
-    # It is handled entirely within the promotion block below.
-    # 對於升變，標準 XOR 技巧是不正確的，因為棋子類型改變了。它完全在下面的升變區塊中處理。
-    if flag != SPECIAL_MOVE_FLAG_PROMOTION:
-        piece_bbs[moving_piece_bb_idx] ^= move_mask
+    if flag == 0:
+        moving_bb_idx = side * 6 + moving_pt
+        piece_bbs[moving_bb_idx] ^= move_mask
         occupancy_bbs[side] ^= move_mask
         occupancy_bbs[2] ^= move_mask
-
-    # --- Restore Special Moves / 恢復特殊移動 ---
-    if flag == SPECIAL_MOVE_FLAG_PROMOTION:
-        promo_piece_type = get_promotion_piece(move) + 1
-        promo_piece_bb_idx = side * 6 + promo_piece_type
-
-        # Manually reverse the promotion:
-        # 手動撤銷升變：
-        # 1. Remove the promoted piece from the to_square.
-        # 1. 從 'to' 方格移除升變後的棋子。
-        promo_mask = BB_SQUARES[to_sq]
-        piece_bbs[promo_piece_bb_idx] &= ~promo_mask
-
-        # 2. Place the pawn back on the from_square.
-        # 2. 將兵放回 'from' 方格。
-        pawn_mask = BB_SQUARES[from_sq]
-        piece_bbs[moving_piece_bb_idx] |= pawn_mask
-
-        # 3. Update occupancy accordingly.
-        # 3. 相應更新佔用位元棋盤。
-        occupancy_bbs[side] &= ~promo_mask  # The bit for the 'to' square is removed
-        occupancy_bbs[side] |= pawn_mask   # The bit for the 'from' square is added
-        
-        # For occupancy_bbs[2]: if it was a capture promotion, to_sq remains occupied. Else it is quiet.
-        if captured_piece_type != -1:
-            occupancy_bbs[2] ^= pawn_mask
+        mb_set_ptr(gs_ptr, from_sq, np.int8(moving_bb_idx))
+        if captured_pt != -1:
+            cap_bb_idx = opp_side * 6 + captured_pt
+            piece_bbs[cap_bb_idx] |= to_bit
+            occupancy_bbs[opp_side] |= to_bit
+            occupancy_bbs[2] ^= to_bit
+            mb_set_ptr(gs_ptr, to_sq, np.int8(cap_bb_idx))
         else:
-            occupancy_bbs[2] ^= move_mask
+            mb_set_ptr(gs_ptr, to_sq, np.int8(-1))
+    else:
+        _call_unmake_special_sym(
+            pb_ptr, ob_ptr, gs_ptr, np.uint16(move),
+            np.int64(from_sq), np.int64(to_sq), np.int64(flag), side, opp_side,
+            np.int64(moving_pt), np.int64(captured_pt), from_bit, to_bit, move_mask,
+        )
 
-    elif flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-        opponent_color = 1 - side
-        captured_pawn_bb_idx = opponent_color * 6 + PAWN
-        captured_pawn_sq = to_sq + (8 if side == BLACK else -8)
-        capture_mask = BB_SQUARES[captured_pawn_sq]
-
-        piece_bbs[captured_pawn_bb_idx] |= capture_mask
-        occupancy_bbs[opponent_color] |= capture_mask
-        occupancy_bbs[2] ^= capture_mask
-
-    elif flag == SPECIAL_MOVE_FLAG_CASTLING:
-        king_side_castle = to_sq > from_sq
-        rook_from_sq, rook_to_sq = ((7, 5) if king_side_castle else (0, 3)) if side == WHITE else ((63, 61) if king_side_castle else (56, 59))
-        rook_bb_idx = side * 6 + ROOK
-        rook_move_mask = BB_SQUARES[rook_from_sq] | BB_SQUARES[rook_to_sq]
-
-        piece_bbs[rook_bb_idx] ^= rook_move_mask
-        occupancy_bbs[side] ^= rook_move_mask
-        occupancy_bbs[2] ^= rook_move_mask
-
-    # --- Restore Captured Piece / 恢復被吃棋子 ---
-    if captured_piece_type != -1 and flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
-        opponent_color = 1 - side
-        captured_piece_bb_idx = opponent_color * 6 + captured_piece_type
-        capture_mask = BB_SQUARES[to_sq]
-
-        piece_bbs[captured_piece_bb_idx] |= capture_mask
-        occupancy_bbs[opponent_color] |= capture_mask
-        if flag != SPECIAL_MOVE_FLAG_PROMOTION:
-            occupancy_bbs[2] ^= capture_mask
-
-    # --- Restore Game State / 恢復遊戲狀態 ---
     game_state[0] = side
-    game_state[1] = old_castling_rights
-    game_state[2] = old_ep_square
-    game_state[3] = old_halfmove_clock
-    game_state[4] = old_zobrist_key
-    game_state[PAWN_KEY_INDEX] = old_pawn_key
-    game_state[MINOR_KEY_INDEX] = old_minor_key
-    game_state[NON_PAWN_KEY_WHITE_INDEX] = old_np_white_key
-    game_state[NON_PAWN_KEY_BLACK_INDEX] = old_np_black_key
-    game_state[PSQT_SCORE_INDEX] = old_psqt_score
+    game_state[1] = (w6 >> np.uint64(32)) & np.uint64(0xFF)
+    game_state[2] = (w6 >> np.uint64(40)) & np.uint64(0xFF)
+    game_state[3] = w6 & np.uint64(0xFFFF)
+    game_state[4] = u64[0]
+    game_state[PAWN_KEY_INDEX] = u64[1]
+    game_state[MINOR_KEY_INDEX] = u64[2]
+    game_state[NON_PAWN_KEY_WHITE_INDEX] = u64[3]
+    game_state[NON_PAWN_KEY_BLACK_INDEX] = u64[4]
+    game_state[PSQT_SCORE_INDEX] = u64[5]
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def make_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, ply):
+    """Execute move in-place, record undo_stack[ply], return (moved_pt, cap_pt)."""
+    return make_move_undo_raw(array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), np.uint16(move), array_data_ptr(undo_stack), np.int64(ply))
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def unmake_move_undo(piece_bbs, occupancy_bbs, game_state, move, undo_stack, ply):
+    """Undo move in-place from undo_stack[ply], restoring bitboards, mailbox[64], and game_state."""
+    unmake_move_undo_raw(array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), np.uint16(move), array_data_ptr(undo_stack), np.int64(ply))
+
+
+@njit_sig(unmake_info_signature(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16), cache=True, boundscheck=False, fastmath=True)
+def make_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.ndarray, move: np.uint16):
+    """Legacy tuple-returning wrapper delegating to make_move_undo."""
+    buf = np.empty(1, dtype=undo_entry_dtype)
+    make_move_undo(piece_bbs, occupancy_bbs, game_state, move, buf, 0)
+    u = buf[0]
+    return (u['moving_piece'], u['captured_piece'], u['castling_rights'], u['ep_square'], u['halfmove_clock'], u['zobrist_key'], u['pawn_key'], u['minor_key'], u['np_white_key'], u['np_black_key'], u['psqt_score'])
+
+
+@njit_sig(numba.void(piece_bbs_signature, occupancy_bbs_signature, game_state_signature, numba.uint16, unmake_info_signature), cache=True, boundscheck=False, fastmath=True)
+def unmake_move(piece_bbs: np.ndarray, occupancy_bbs: np.ndarray, game_state: np.ndarray, move: np.uint16, unmake_info: tuple):
+    """Legacy tuple-accepting wrapper delegating to unmake_move_undo."""
+    buf = np.empty(1, dtype=undo_entry_dtype)
+    u = buf[0]
+    (u['moving_piece'], u['captured_piece'], u['castling_rights'], u['ep_square'], u['halfmove_clock'], u['zobrist_key'], u['pawn_key'], u['minor_key'], u['np_white_key'], u['np_black_key'], u['psqt_score']) = unmake_info
+    unmake_move_undo(piece_bbs, occupancy_bbs, game_state, move, buf, 0)
+
+
+@numba.njit(numba.void(numba.int64), cache=True, boundscheck=False, fastmath=True, inline='always')
+def make_null_move_raw(gs_ptr):
+    """Execute null move in-place via raw pointer (0 NRT)."""
+    game_state = _gs(gs_ptr)
+    ep = game_state[2]
+    key = game_state[4] ^ SIDE_TO_MOVE_KEY
+    if ep != 64:
+        key ^= _ld_ep_key(ep & np.uint64(7))
+    game_state[0] = 1 - game_state[0]
+    game_state[2] = 64
+    game_state[4] = key
+
 
 @numba.jit(numba.void(game_state_signature), nopython=True, cache=True, boundscheck=False, fastmath=True)
 def make_null_move(game_state: np.ndarray):
-    """
-    執行空著（Null Move），直接修改遊戲狀態。
-    空著切換行棋方並清除吃過路兵方格，保留半步鐘（Bug #22，對齊 SF19 Position::do_null_move）。
-
-    Args:
-        game_state (np.ndarray): 遊戲狀態陣列。
-    """
-    side_to_move = game_state[0]
-    en_passant_square = game_state[2]
-    zobrist_key = game_state[4]
-
-    new_key = zobrist_key ^ SIDE_TO_MOVE_KEY
-    if en_passant_square != 64:
-        new_key ^= EN_PASSANT_FILE_KEYS[en_passant_square % 8]
-
-    game_state[0] = 1 - side_to_move
-    game_state[2] = 64
-    game_state[4] = new_key
+    """Execute null move in-place (toggle side, clear EP, preserve halfmove clock)."""
+    make_null_move_raw(array_data_ptr(game_state))

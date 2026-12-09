@@ -1,80 +1,25 @@
-# chess_engine/constants.py
+"""Engine constants, HCE tables, and search/ordering thresholds."""
 
 import numpy as np
 import math
-
-"""
-此模組定義了西洋棋引擎中使用的所有常量。
-包含了棋盤表示、棋子值、位置分數（PST）、搜尋參數、剪枝開關以及位元棋盤的輔助常量。
-"""
-
-# =============================================================================
-# --- Basic Definitions / 基本定義 ---
-# =============================================================================
-
-# --- MovePicker Stages ---
-STAGE_TT_MOVE       = 0
-STAGE_GEN_CAPTURES  = 1
+STAGE_TT_MOVE = 0
+STAGE_GEN_CAPTURES = 1
 STAGE_GOOD_CAPTURES = 2
-STAGE_GEN_QUIETS    = 3
-STAGE_GOOD_QUIETS   = 4
-STAGE_BAD_CAPTURES  = 5
-STAGE_BAD_QUIETS    = 6
-STAGE_DONE          = 7
-
-WHITE, BLACK = 0, 1
-PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 0, 1, 2, 3, 4, 5
-
-# =============================================================================
-# --- Material Values (Tapered) / 棋子材質值（漸進式） ---
-# =============================================================================
-# Values are in centipawns / 單位為分（centipawns）
-
-# Index mapping for pieces / 棋子索引映射
-# PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING
-#  0  ,   1   ,   2   ,  3  ,   4  ,  5
-
-# 中局（Middle Game）材質值 / 殘局（End Game）材質值
-# Pawn: keep ~100cp human anchor (MG=100, EG=120).
-# N/B/R/Q: SF11 display scale = internal * 100 / PawnValueEg(213)
-#   SF types.h → N 367/401, B 387/430, R 599/648, Q 1192/1259.
-# Passed / path / prox use the same *100/213 so pass/N matches SF relative strength.
-# Index: PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING
+STAGE_GEN_QUIETS = 3
+STAGE_GOOD_QUIETS = 4
+STAGE_BAD_CAPTURES = 5
+STAGE_BAD_QUIETS = 6
+STAGE_DONE = 7
+(WHITE, BLACK) = (0, 1)
+(PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING) = (0, 1, 2, 3, 4, 5)
 MG_MATERIAL_VALUES = np.array([100, 358, 366, 562, 1179, 0], dtype=np.int32)
 EG_MATERIAL_VALUES = np.array([117, 419, 435, 695, 1315, 0], dtype=np.int32)
-# =============================================================================
-# --- Game Phase Calculation (SF11 npm taper) / 遊戲階段計算 ---
-# =============================================================================
-# SF11: phase = ((clamp(npm, EndgameLimit, MidgameLimit) - EndgameLimit) * 128)
-#              / (MidgameLimit - EndgameLimit)
-# Keep the phase scale coupled to the tuned MG N/B/R/Q values:
-#   MidgameLimit = full two-side starting non-pawn material
-#   EndgameLimit = MidgameLimit * SF11(3915 / 15258), rounded
-# This preserves phase(startpos)=128 when Texel/SPSA changes material values.
 PHASE_MIDGAME = np.int32(128)
-MAX_PHASE = PHASE_MIDGAME  # alias used by tapered blend
+MAX_PHASE = PHASE_MIDGAME
 PHASE_ENDGAME_RATIO_NUM = np.int32(3915)
 PHASE_ENDGAME_RATIO_DEN = np.int32(15258)
-MIDGAME_LIMIT = np.int32(2 * (
-    2 * int(MG_MATERIAL_VALUES[KNIGHT])
-    + 2 * int(MG_MATERIAL_VALUES[BISHOP])
-    + 2 * int(MG_MATERIAL_VALUES[ROOK])
-    + int(MG_MATERIAL_VALUES[QUEEN])
-))
-ENDGAME_LIMIT = np.int32(
-    (int(MIDGAME_LIMIT) * int(PHASE_ENDGAME_RATIO_NUM)
-     + int(PHASE_ENDGAME_RATIO_DEN) // 2)
-    // int(PHASE_ENDGAME_RATIO_DEN)
-)
-
-# =============================================================================
-# --- Piece-Square Tables (PSTs) / 棋子位置分數表 ---
-# =============================================================================
-# White's perspective; Black uses sq ^ 56. Flat 8x8, index 0=A1, 63=H8.
-# Shape (6, 64): PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING.
-# Single source of truth for evaluation (no per-piece PAWN_PST_* tables).
-# 白方視角；黑方 sq^56。形狀 (6,64)。評估唯一 PST 來源。
-
+MIDGAME_LIMIT = np.int32(2 * (2 * int(MG_MATERIAL_VALUES[KNIGHT]) + 2 * int(MG_MATERIAL_VALUES[BISHOP]) + 2 * int(MG_MATERIAL_VALUES[ROOK]) + int(MG_MATERIAL_VALUES[QUEEN])))
+ENDGAME_LIMIT = np.int32((int(MIDGAME_LIMIT) * int(PHASE_ENDGAME_RATIO_NUM) + int(PHASE_ENDGAME_RATIO_DEN) // 2) // int(PHASE_ENDGAME_RATIO_DEN))
 PST_MG = np.array([
     [0, 0, 0, 0, 0, 0, 0, 0, -9, -10, -7, -6, -7, -8, 10, 4, -14, -23, -18, -11, -11, -5, -12, -6, -6, -16, -5, 6, 9, 0, 11, -11, 7, -1, -10, 16, 19, 10, 1, 11, 9, 11, 17, 27, 32, 16, 9, 16, 51, 49, 51, 49, 53, 45, 50, 49, 0, 0, 0, 0, 0, 0, 0, 0],
     [-46, -32, -33, -30, -20, -25, -35, -52, -43, -22, -13, -6, -8, -3, -18, -24, -28, -7, -3, 6, 10, 5, 3, -15, -18, 4, 13, 18, 15, 16, 1, -12, -26, 1, 12, 14, 13, 20, 7, -21, -28, -5, 11, 17, 13, 3, -5, -18, -46, -27, -4, 0, 0, -3, -20, -44, -40, -44, -41, -26, -32, -30, -45, -49],
@@ -91,28 +36,17 @@ PST_EG = np.array([
     [-61, -54, -47, -31, -35, -45, -56, -70, -54, -35, -32, -16, -22, -35, -31, -60, -43, -16, -12, -8, -8, -12, -23, -41, -32, -6, -4, 10, 14, 3, -6, -23, -28, 3, 8, 20, 20, 15, 1, -14, -42, -16, -8, -1, 6, -8, -20, -31, -45, -33, -18, -7, 2, -18, -25, -51, -70, -51, -39, -33, -34, -40, -42, -75],
     [-52, -31, -23, -23, -38, -31, -33, -63, -25, -26, -11, -10, -10, -10, -19, -33, -39, -12, 7, 9, 7, 3, -8, -30, -29, -8, 31, 31, 23, 22, -2, -24, -20, 1, 33, 41, 38, 38, 6, -27, -26, -7, 30, 28, 29, 27, -8, -25, -29, -6, -3, -2, -6, -7, -11, -31, -57, -40, -39, -24, -9, -24, -34, -48],
 ], dtype=np.int32)
-
-# Packed incremental PST table (6,144 B << 1 MB Numba cache limit):
-# White (0..5): +(eg << 32 | mg), Black (6..11): -(eg << 32 | mg) at sq^56.
-# Pure PST only (material values stay in eval_weights / material hash table).
 PST_PACKED = np.zeros((12, 64), dtype=np.uint64)
+
 for _pt in range(6):
     for _sq in range(64):
         _w_mg = int(PST_MG[_pt, _sq])
         _w_eg = int(PST_EG[_pt, _sq])
-        PST_PACKED[_pt, _sq] = np.uint64(((_w_eg << 32) + _w_mg) & 0xFFFFFFFFFFFFFFFF)
+        PST_PACKED[_pt, _sq] = np.uint64((_w_eg << 32) + _w_mg & 18446744073709551615)
         _b_mg = -int(PST_MG[_pt, _sq ^ 56])
         _b_eg = -int(PST_EG[_pt, _sq ^ 56])
-        PST_PACKED[_pt + 6, _sq] = np.uint64(((_b_eg << 32) + _b_mg) & 0xFFFFFFFFFFFFFFFF)
-# =============================================================================
-# --- Other Evaluation Constants / 其他評估常量 ---
-# =============================================================================
+        PST_PACKED[_pt + 6, _sq] = np.uint64((_b_eg << 32) + _b_mg & 18446744073709551615)
 
-# --- Initiative / Complexity Constants (SF11-inspired) ---
-# Dynamic complexity-based score dampening, prevents draw-drift in simple endgames.
-# 動態複雜度主動權修正，防止簡單殘局中的和棋漂移。
-
-# Middlegame (MG) weights - scaled by Pawn ratio MG = 100/128 ≈ 0.78 / 中局主動權/複雜度係數
 INITIATIVE_PASSED_WEIGHT_MG = 7
 INITIATIVE_PAWN_WEIGHT_MG = 11
 INITIATIVE_OUTFLANKING_WEIGHT_MG = 5
@@ -120,10 +54,8 @@ INITIATIVE_INFILTRATION_WEIGHT_MG = 10
 INITIATIVE_BOTH_FLANKS_WEIGHT_MG = 14
 INITIATIVE_ALMOST_UNWIN_WEIGHT_MG = 30
 INITIATIVE_OFFSET_MG = -76
-INITIATIVE_MG_OFFSET = np.int32(39)              # +50 * 0.78 ≈ 39 / 主動權分數修正偏置
-
-# Endgame (EG) weights - scaled by Pawn ratio EG = 120/213 ≈ 0.563 / 殘局主動權/複雜度係數
-INITIATIVE_PASSED_WEIGHT_EG = np.int32(7)      # 9  * 0.563 ≈ 5 / 通路兵權重
+INITIATIVE_MG_OFFSET = np.int32(39)
+INITIATIVE_PASSED_WEIGHT_EG = np.int32(7)
 INITIATIVE_PAWN_WEIGHT_EG = 4
 INITIATIVE_OUTFLANKING_WEIGHT_EG = 3
 INITIATIVE_INFILTRATION_WEIGHT_EG = 8
@@ -131,24 +63,13 @@ INITIATIVE_BOTH_FLANKS_WEIGHT_EG = 17
 INITIATIVE_ALMOST_UNWIN_WEIGHT_EG = 25
 INITIATIVE_OFFSET_EG = -48
 TEMPO_BONUS = 19
-LAZY_EVAL_THRESHOLD = np.int32(1100)             # Dynamic evaluation exit threshold / 動態評估提早結束閥值 (SF11 1400 scaled by 100/128)
-PINNED_UNCOMPUTED_SENTINEL = np.uint64(18446744073709551615)  # Sentinel when evaluation exits early without computing pins
-
-# --- King-Pawn Endgame Specifics / 王兵殘局特定常數 ---
+LAZY_EVAL_THRESHOLD = np.int32(1100)
+PINNED_UNCOMPUTED_SENTINEL = np.uint64(18446744073709551615)
 UNSTOPPABLE_PAWN_BONUS = 800
 KING_PAWN_PROXIMITY_FACTOR = 3
 SPACE_THRESHOLD = 6000
 SPACE_BONUS_DIVISOR = 15
 SPACE_SCALE_DIVISOR = 6
-# =============================================================================
-# --- Mobility Constants / 機動性常量 ---
-# =============================================================================
-# Bonus for piece mobility, calculated as: (move_count - base_moves) * weight.
-# This rewards active pieces and penalizes pieces that are blocked or restricted.
-# 棋子機動性獎勵，原本的計算方式為：(移動次數 - 基礎移動數) * 權重，現已改為查表。
-# 這獎勵活躍的棋子，懲罰被阻擋或受限的棋子。
-
-# --- Knight Mobility (SF11 MobilityBonus × Pawn ratio MG×0.585 EG×0.42) --- max 8 squares
 KNIGHT_MOBILITY_BONUS = np.array([
     [-17, -26],
     [-12, -19],
@@ -223,24 +144,10 @@ QUEEN_MOBILITY_BONUS = np.array([
     [73, 92],
     [77, 93],
 ], dtype=np.int32)
-# =============================================================================
-# --- Piece Coordination Constants / 棋子協同常量 ---
-# =============================================================================
-
-# --- Bishop Pair / 雙象優勢 ---
-# Bonus for having both bishops. This bonus is generally stronger in open positions.
-# 擁有雙象的獎勵。這個獎勵在開放局面中通常更強。
 BISHOP_PAIR_BONUS = np.array([9, 14], dtype=np.int32)
 BISHOP_PAIR_PAWN_SCALE = np.array([17, 32], dtype=np.int32)
 ROOK_ON_SEMI_OPEN_FILE_BONUS = np.array([16, 2], dtype=np.int32)
 ROOK_ON_OPEN_FILE_BONUS = np.array([30, 18], dtype=np.int32)
-# =============================================================================
-# --- Pawn Structure Constants / 兵型結構常量 ---
-# =============================================================================
-
-# --- Passed Pawns / 通路兵 ---
-# SF11 PassedRank * 100/PawnValueEg(213) — same display scale as N/B/R/Q material.
-# Index = rank (0..7); ranks 1 and 8 unused for pawns.
 PASSED_PAWN_BONUS = np.array([
     [0, 0],
     [0, 14],
@@ -253,8 +160,6 @@ PASSED_PAWN_BONUS = np.array([
 ], dtype=np.int32)
 PASSED_FILE_BONUS = np.array([11, 6], dtype=np.int32)
 CANDIDATE_PASSER_DIVISOR = 2
-
-# Path Safety (SF11 35/20/9/+5 * 100/213) — was *3/5; now same display scale as material
 PASSED_PATH_SAFE_NONE_ATTACK = 10
 PASSED_PATH_SAFE_EDGE_ATTACK = 6
 PASSED_PATH_SAFE_BLOCK_ONLY = 2
@@ -277,16 +182,6 @@ CONNECTED_SUPPORT_WEIGHT = 15
 CONNECTED_SUPPORT_WEIGHT_EG = 4
 PASSED_CONNECTED_BONUS = np.array([0, 0, 2, 3, 7, 22, 54, 0], dtype=np.int32)
 PASSED_PHALANX_BONUS = np.array([0, 0, 5, 12, 23, 40, 75, 0], dtype=np.int32)
-# =============================================================================
-# --- Outpost Constants / 前哨常量 ---
-# =============================================================================
-# Bonus for knights and bishops on outpost squares (supported by pawn, not attacked by pawn).
-# 前哨方格上的騎士和主教的獎勵（由兵支持，且未被兵攻擊）。
-
-# Outpost Bonuses by Rank (0-7).
-# Indices: Rank 0 to Rank 7.
-# Values: [MG, EG]
-# 騎士前哨獎勵
 OUTPOST_BONUS_KNIGHT = np.array([
     [0, 0],
     [0, 0],
@@ -297,48 +192,15 @@ OUTPOST_BONUS_KNIGHT = np.array([
     [21, 1],
     [0, 0],
 ], dtype=np.int32)
-OUTPOST_BONUS_BISHOP = np.array([
-    [0, 0],
-    [0, 0],
-    [4, 6],
-    [23, 13],
-    [25, 20],
-    [25, 21],
-    [8, 1],
-    [0, 0],
-], dtype=np.int32)
+OUTPOST_BONUS_BISHOP = np.array([[0, 0], [0, 0], [4, 6], [23, 13], [25, 20], [25, 21], [8, 1], [0, 0]], dtype=np.int32)
 REACHABLE_OUTPOST_BONUS = np.array([13, 6], dtype=np.int32)
-# =============================================================================
-# --- King Safety Constants (NEW - based on Chessprogramming Wiki) / 王的安全常量 ---
-# =============================================================================
-
-# --- King danger (SF11 structure, OUR ~100cp score space) ---
-#
-# SF11 builds kingDanger in an intermediate unit space where attack weights
-# (81, 1080, 185, ...) were co-tuned with SF internal S() scores (pawn MG=128).
-# Our engine uses ~100cp material/mobility/shelter. To avoid mixing units:
-#
-#   1. Scale ALL pure SF danger coefficients by MG_SCORE_SCALE = 100/128.
-#   2. Feed pure mobility MG and shelter MG already in our score units (no lift).
-#   3. Convert kd -> penalty with algebra for kd_us = (100/128)*kd_sf:
-#        pen_mg = kd² * 128 / (4096 * 100)
-#        pen_eg = kd * 120 * 128 / (16 * 213 * 100)
-#        threshold = 100 * 100 / 128
-#
-# Product term: attackersCount * attackersWeight (pawns seed count only, weight 0).
-# Indices: NO_PIECE, PAWN, KNIGHT, BISHOP, ROOK, QUEEN  (SF KingAttackWeights)
-
-_MG_SCALE_NUM = 100  # our pawn MG
-_MG_SCALE_DEN = 128  # SF pawn MG
+_MG_SCALE_NUM = 100
+_MG_SCALE_DEN = 128
 
 def _sf_danger_to_ours(sf_val: int) -> np.int32:
-    return np.int32((int(sf_val) * _MG_SCALE_NUM) // _MG_SCALE_DEN)
+    return np.int32(int(sf_val) * _MG_SCALE_NUM // _MG_SCALE_DEN)
 
 KING_ATTACK_WEIGHTS = np.array([0, 0, 56, 19, 29, 20], dtype=np.int32)
-
-# Safe checks (SF raw -> our danger space)
-# G4 match-SPSA best (L2 accept iter 19, score 0.526 vs prior; frozen 2026-07-20).
-# Source: tournament_analysis/spsa_eval best_params / G4_FROZEN_INT.
 SAFE_CHECK_QUEEN = 356
 SAFE_CHECK_ROOK = 451
 SAFE_CHECK_BISHOP = 358
@@ -348,28 +210,15 @@ KING_DANGER_UNSAFE_CHECK = 80
 KING_DANGER_BLOCKERS = 43
 KING_DANGER_ATTACK_ON_KING_SQ = 51
 KING_DANGER_NO_QUEEN = 539
-# Rookless attackers need substantially more no-queen suppression than rook
-# attackers.  This single split removes the opposite Texel gradients of rook
-# endings and minor-only endings without material-combination special cases.
 KING_DANGER_NO_QUEEN_ROOKLESS = 867
 KING_DANGER_KNIGHT_DEF = 79
 KING_DANGER_OFFSET = 0
 KING_DANGER_THRESHOLD = 66
-# Match-SPSA A-block best (L2 iter 74, score 0.534; source spsa_eval_a123/best_params.json).
-# Was _MG_SCALE_DEN (=128). Passed/material/passed_rank blocks had no L2 accept.
 KING_DANGER_OUT_MG_NUM = np.int32(120)
-KING_DANGER_OUT_MG_DEN = np.int32(4096 * _MG_SCALE_NUM)   # 409600
-KING_DANGER_OUT_EG_NUM = np.int32(17076)    # 128*120
-KING_DANGER_OUT_EG_DEN = np.int32(_MG_SCALE_NUM * 16 * 213)  # 100*16*213
-
-# King tropism removed (was dead code: computed but never added to final score;
-# kingDanger already captures approach-to-king via ring attacks / safe checks).
-# --- Phase 4: Advanced & Dynamic / 進階與動態 ---
-# Match-SPSA A: fixed-point integer scale (100 == 1.0; aligned with evaluation.py & eval_weights.py)
+KING_DANGER_OUT_MG_DEN = np.int32(4096 * _MG_SCALE_NUM)
+KING_DANGER_OUT_EG_NUM = np.int32(17076)
+KING_DANGER_OUT_EG_DEN = np.int32(_MG_SCALE_NUM * 16 * 213)
 EG_SAFETY_SCALE = 110
-
-# --- SF11-aligned King Shelter & Storm Tables ---
-# ShelterStrength: friendly pawn shield defense values (MG)
 SHELTER_STRENGTH = np.array([
     [16, 55, 58, 44, 30, 20, 32, 0],
     [-24, 32, 20, -30, -21, -7, -47, 0],
@@ -392,55 +241,17 @@ KING_FLANK_ATTACK_DEN = np.int32(8)
 KING_SHELTER_FEEDBACK_NUM = np.int32(6)
 KING_SHELTER_FEEDBACK_DEN = np.int32(8)
 KING_FLANK_DEFENSE_MULT = np.int32(4)
-
-# --- Pawnless Flank & Flank Attacks (SF11-inspired) ---
-# Match-SPSA A best: was [-14,-51] / [-2,0]
 PAWNLESS_FLANK = np.array([-12, -56], dtype=np.int32)
 FLANK_ATTACKS = np.array([-2, 0], dtype=np.int32)
-# =============================================================================
-# --- Threat Evaluation Constants / 威脅評估常量 ---
-# =============================================================================
-# Derived from Stockfish 11 but simplified and scaled.
-
-# =============================================================================
-# --- Threat Evaluation Constants (SF11-inspired, scaled by Pawn ratio) ---
-# =============================================================================
-# All values scaled from SF11 by Pawn ratio: MG×0.78, EG×0.56
-
-# ThreatBySafePawn: Friendly safe pawn attacks enemy non-pawn piece.
-# 安全兵的威脅：己方安全兵攻擊敵方非兵棋子。
-# SF11 S(173, 94). Full 0.78/0.56 scale (~135,53) regressed in match play → keep damped values.
 THREAT_SAFE_PAWN = np.array([58, 41], dtype=np.int32)
 THREAT_KNIGHT_ON_QUEEN = np.array([8, 0], dtype=np.int32)
 THREAT_SLIDER_ON_QUEEN = np.array([15, 0], dtype=np.int32)
-THREAT_BY_MINOR = np.array([
-    [6, 15],
-    [24, 27],
-    [42, 29],
-    [51, 41],
-    [43, 73],
-    [0, 0],
-], dtype=np.int32)
-THREAT_BY_ROOK = np.array([
-    [4, 22],
-    [22, 28],
-    [25, 25],
-    [1, 20],
-    [38, 22],
-    [0, 0],
-], dtype=np.int32)
+THREAT_BY_MINOR = np.array([[6, 15], [24, 27], [42, 29], [51, 41], [43, 73], [0, 0]], dtype=np.int32)
+THREAT_BY_ROOK = np.array([[4, 22], [22, 28], [25, 25], [1, 20], [38, 22], [0, 0]], dtype=np.int32)
 THREAT_BY_KING = np.array([18, 33], dtype=np.int32)
 THREAT_HANGING = np.array([4, 17], dtype=np.int32)
 THREAT_RESTRICTED_PIECE = np.array([0, 0], dtype=np.int32)
 THREAT_PAWN_PUSH = np.array([11, 14], dtype=np.int32)
-
-# =============================================================================
-# --- Per-Piece Bonus/Penalty Constants (SF11-inspired, scaled by Pawn ratio) ---
-# =============================================================================
-
-# KingProtector: Penalty for minor piece being far from own king.
-# 王保護者：輕子距離己方王越遠，懲罰越重（每格切比雪夫距離）。
-# SF11 S(7, 8). P3a full scale (5,4) not kept after neutral/slightly-negative match → (4,3).
 KING_PROTECTOR = np.array([1, 1], dtype=np.int32)
 MINOR_BEHIND_PAWN = np.array([6, 19], dtype=np.int32)
 BISHOP_PAWNS_PENALTY = np.array([0, 3], dtype=np.int32)
@@ -449,22 +260,8 @@ TRAPPED_ROOK = np.array([13, 1], dtype=np.int32)
 LONG_DIAGONAL_BISHOP = np.array([22, 8], dtype=np.int32)
 ROOK_ON_QUEEN_FILE = np.array([4, 3], dtype=np.int32)
 WEAK_QUEEN = np.array([21, 2], dtype=np.int32)
-SCALE_FACTOR_NORMAL = 64              # Normal scaling (64/64 = 1.0) / 正常殘局縮放因子（無縮減）
-SCALE_FACTOR_DRAW = 0                 # Scaling for forced draw positions (0/64 = 0.0) / 強制和棋局面縮放因子
-
-# =============================================================================
-# --- Material Imbalance Polynomial Matrix (SF11 material.cpp) ---
-# --- 材質不平衡多項式矩陣 ---
-# =============================================================================
-# SF11 uses a quadratic polynomial to evaluate material imbalance beyond simple
-# piece values. The index order is: [BishopPair, Pawn, Knight, Bishop, Rook, Queen].
-# This models cross-piece-type interactions (e.g., knights are worth more with many pawns,
-# rooks are worth less when queens are present on the same side, etc.).
-#
-# Reference: stockfish_11/src/material.cpp lines 33-53
-# 公式: for pt1=0..5: bonus += count[Us][pt1] * Σ(Ours[pt1][pt2]*count[Us][pt2] + Theirs[pt1][pt2]*count[Them][pt2])
-# 最終不平衡 = (white_bonus - black_bonus) / 16
-
+SCALE_FACTOR_NORMAL = 64
+SCALE_FACTOR_DRAW = 0
 IMBALANCE_QUADRATIC_OURS = np.array([
     [1221, 0, 0, 0, 0, 0],
     [26, 12, 0, 0, 0, 0],
@@ -484,253 +281,31 @@ IMBALANCE_QUADRATIC_THEIRS = np.array([
 IMBALANCE_DIVISOR = 20
 IMBALANCE_SCALE_MG = 53
 IMBALANCE_SCALE_EG = 80
-# =============================================================================
 # --- Search Constants / 搜尋常量 ---
-# =============================================================================
-
 INFINITY = 32000
 MATE_SCORE = 30000
 MAX_PLY = 128
 MATE_IN_MAX_PLY = MATE_SCORE - MAX_PLY
 VALUE_KNOWN_WIN = 10000
 NO_MOVE = np.uint16(0)
-
-# --- Search tree efficiency diagnostics (uint64 counters on SearchContext.diag_stats) ---
-DIAG_CUT_NODES = 0          # beta cutoffs from move loop (non-root tracked too)
-DIAG_CUT_FIRST = 1          # beta cutoff on first legal move tried
-DIAG_CUT_MOVE_SUM = 2       # sum of searched_legal_moves at cutoff (avg = sum/cuts)
-DIAG_LMR_TRY = 3            # reduced-depth LMR searches launched
-DIAG_LMR_RESEARCH = 4       # LMR fail-high re-searches
-DIAG_TT_CUT = 5             # TT direct cutoffs
-DIAG_NMP_CUT = 6            # null-move cutoffs
-DIAG_RFP_CUT = 7            # reverse futility cutoffs
-DIAG_RAZOR_CUT = 8          # razoring cutoffs
-DIAG_LMP_SKIP = 9           # late-move prunes (quiet skips)
-DIAG_FP_SKIP = 10           # futility prunes (quiet skips)
-DIAG_PROBCUT = 11           # ProbCut cutoffs
-# NMP funnel (archive/closed_reports_2026/NMP_EXPERIMENT_PLAN.md)
-DIAG_NMP_ELIGIBLE = 12      # hard guards passed; about to evaluate gate
-DIAG_NMP_GATE_PASS = 13     # static gate passed
-DIAG_NMP_NULL_TRY = 14      # null-move child search launched
-DIAG_NMP_NULL_FH = 15       # null score >= beta
-DIAG_NMP_VERIFY_TRY = 16    # verification search launched
-DIAG_NMP_VERIFY_FAIL = 17   # verification failed (score < beta)
-# History infrastructure diagnostics (Phase full history)
-DIAG_HIST_QUIET_BONUS = 18  # quiet cutoff bonus applications (best move)
-DIAG_HIST_QUIET_MALUS = 19  # quiet malus applications (failed quiets)
-DIAG_HIST_CAP_BONUS = 20    # capture history bonus
-DIAG_HIST_CAP_MALUS = 21    # capture history malus
-DIAG_HIST_CONT_UPD = 22     # continuation gravity writes (any layer)
-DIAG_HIST_FAIL_LOW = 23     # fail-low opponent-move feedback events
-DIAG_HIST_TT_HIT = 24       # TT quiet fail-high history updates
-DIAG_HIST_REVERSE = 25      # reverse-quiet main-history writes
-DIAG_HIST_PRUNE = 26        # history-based quiet prunes
-DIAG_HIST_AGE = 27          # history aging runs (per ID root entry / iteration)
-DIAG_HIST_MAIN_UPD = 28     # main_history gravity writes
-DIAG_HIST_PIECE_TO_UPD = 29 # piece-to (history_table) gravity writes
-DIAG_HIST_PAWN_UPD = 30     # pawn_history gravity writes
-DIAG_HIST_LPH_UPD = 31      # low-ply history gravity writes
-# QSearch / SEE / extension funnel. These counters are opt-in at runtime;
-# production UCI searches keep diagnostics disabled to avoid hot-path writes.
-DIAG_Q_TT_CUT = 32          # qsearch TT direct cutoffs
-DIAG_Q_STANDPAT_CUT = 33    # qsearch stand-pat beta cutoffs
-DIAG_Q_IN_CHECK = 34        # qsearch nodes entered while in check
-DIAG_Q_MOVES = 35           # pseudo-legal qsearch moves generated
-DIAG_Q_DELTA_SKIP = 36      # qsearch delta-pruned captures
-DIAG_Q_SEE_SKIP = 37        # qsearch SEE-pruned captures
-DIAG_Q_ILLEGAL_SKIP = 38    # qsearch pseudo-legal moves rejected as illegal
-DIAG_Q_BETA_CUT = 39        # qsearch move-loop beta cutoffs
-DIAG_SEE_CAP_SKIP = 40      # main-search capture SEE prunes
-DIAG_SEE_QUIET_SKIP = 41    # main-search quiet SEE prunes
-DIAG_CHECK_EXT = 42         # check extensions applied
-DIAG_SINGULAR_TRY = 43      # singular exclusion searches launched
-DIAG_SINGULAR_EXT = 44      # singular extensions applied
-DIAG_DOUBLE_EXT = 45        # double singular extensions applied
-DIAG_Q_SEE_TRY = 46         # qsearch SEE calls
-DIAG_PICKER_SEE_TRY = 47    # main MovePicker good/bad capture SEE calls
-DIAG_MAIN_CAP_SEE_TRY = 48  # shallow capture-pruning SEE calls
-DIAG_MAIN_QUIET_SEE_TRY = 49 # shallow quiet-pruning SEE calls
-DIAG_LMR_CAP_SEE_TRY = 50   # lazy capture-LMR SEE calls
-DIAG_PROBCUT_SEE_TRY = 51   # ProbCut SEE filter calls
-DIAG_CHECK_GATE_SEE_TRY = 52 # non-PV check-extension SEE calls
-DIAG_Q_CHECK_PROTECT = 53  # checking captures rescued from qsearch delta pruning
-DIAG_Q_EVASION_PREFILTER = 54 # in-check qsearch evasions rejected before make/unmake
-DIAG_MAIN_CHECK_SEE_ROUTE = 55 # quiet checks routed through capture/check SEE margin
-# P1 main quiet SEE / legality / check-geometry classification.
-DIAG_MAIN_QUIET_SEE_PRECHECK = 56       # quiet SEE candidates classified before SEE
-DIAG_MAIN_QUIET_PRE_PIN_ILLEGAL = 57    # pre-SEE pinned move is provably illegal
-DIAG_MAIN_QUIET_PRE_KING_ILLEGAL = 58   # pre-SEE king destination is attacked
-DIAG_MAIN_QUIET_SEE_PASS = 59           # quiet/checking quiet SEE passed
-DIAG_MAIN_QUIET_POST_PIN_ILLEGAL = 60   # SEE-pass candidate rejected by pin test
-DIAG_MAIN_QUIET_POST_KING_ILLEGAL = 61  # SEE-pass candidate rejected by king test
-DIAG_MAIN_QUIET_FALLBACK_TRY = 62       # SEE-pass candidate requiring make fallback
-DIAG_MAIN_QUIET_FALLBACK_REJECT = 63    # fallback candidate rejected after make
-DIAG_MAIN_GEOMETRY_NODE = 64            # main node precomputed check geometry
-DIAG_MAIN_SCORE_GEOMETRY_REBUILD = 65   # score_quiets rebuilt the same geometry
-
-# P2 aspiration-window diagnostics.  These are kept in the same opt-in
-# uint64 buffer as the hot-path counters, but use one fixed slot per search
-# depth so the Python iterative-deepening loop can expose where re-searches
-# occur.  MAX_PLY is also the legal depth bound used by the recursive search.
-DIAG_ASPIRATION_DEPTH_SLOTS = MAX_PLY + 1
-DIAG_ASPIRATION_ITERATIONS_BASE = 66       # completed aspiration iterations
-DIAG_ASPIRATION_FAIL_LOW_BASE = (
-    DIAG_ASPIRATION_ITERATIONS_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_ASPIRATION_FAIL_HIGH_BASE = (
-    DIAG_ASPIRATION_FAIL_LOW_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_ASPIRATION_RESEARCH_BASE = (
-    DIAG_ASPIRATION_FAIL_HIGH_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_ASPIRATION_MAX_DELTA_BASE = (
-    DIAG_ASPIRATION_RESEARCH_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_ASPIRATION_WASTED_NODES_BASE = (
-    DIAG_ASPIRATION_MAX_DELTA_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-
-# P3 deep-cost diagnostics.  These counters remain opt-in and deliberately
-# do not change the qsearch/main-search/TT decision path.  Q cap forcing counts
-# are pseudo-candidate upper bounds: the cap path does not pay make/unmake just
-# to prove legality.  Main in-check counters classify the picker output with
-# the same single/double-check geometry used by P0; EP/unknown geometry is a
-# conservative fallback.  TT verify ``skip`` means the existing guard could
-# not validate the move (for example pseudo-illegal/king-illegal), while the
-# legacy cutoff is preserved for A/B safety.
-DIAG_Q_CAP_NONCHECK = (
-    DIAG_ASPIRATION_WASTED_NODES_BASE + DIAG_ASPIRATION_DEPTH_SLOTS
-)
-DIAG_Q_CAP_CHECK = DIAG_Q_CAP_NONCHECK + 1
-DIAG_Q_CAP_FORCING = DIAG_Q_CAP_NONCHECK + 2
-DIAG_Q_CAP_FORCING_MOVES = DIAG_Q_CAP_NONCHECK + 3
-DIAG_MAIN_IN_CHECK_NODE = DIAG_Q_CAP_NONCHECK + 4
-DIAG_MAIN_IN_CHECK_PICK_TRY = DIAG_Q_CAP_NONCHECK + 5
-DIAG_MAIN_IN_CHECK_PRE_ILLEGAL = DIAG_Q_CAP_NONCHECK + 6
-DIAG_MAIN_IN_CHECK_PRE_PASS = DIAG_Q_CAP_NONCHECK + 7
-DIAG_MAIN_IN_CHECK_FALLBACK = DIAG_Q_CAP_NONCHECK + 8
-DIAG_TT_VERIFY_TRY = DIAG_Q_CAP_NONCHECK + 9
-DIAG_TT_VERIFY_PASS = DIAG_Q_CAP_NONCHECK + 10
-DIAG_TT_VERIFY_REJECT = DIAG_Q_CAP_NONCHECK + 11
-DIAG_TT_VERIFY_SAVED_CUT = DIAG_Q_CAP_NONCHECK + 12
-DIAG_TT_VERIFY_SKIP = DIAG_Q_CAP_NONCHECK + 13
-
-# P4 decision-quality diagnostics.  Source counters use the MovePicker stage
-# observed when a legal move is actually searched.  All writes are guarded by
-# ``diag_enabled`` and must not affect ordering, history, LMR, or re-search.
-MOVE_ORDER_SOURCE_TT = 0
-MOVE_ORDER_SOURCE_GOOD_CAPTURE = 1
-MOVE_ORDER_SOURCE_GOOD_QUIET = 2
-MOVE_ORDER_SOURCE_BAD_CAPTURE = 3
-MOVE_ORDER_SOURCE_BAD_QUIET = 4
-MOVE_ORDER_SOURCE_OTHER = 5
-DIAG_ORDER_SOURCE_COUNT = 6
-DIAG_ORDER_TRY_BASE = DIAG_TT_VERIFY_SKIP + 1
-DIAG_ORDER_CUT_BASE = DIAG_ORDER_TRY_BASE + DIAG_ORDER_SOURCE_COUNT
-DIAG_ORDER_KILLER1_TRY = DIAG_ORDER_CUT_BASE + DIAG_ORDER_SOURCE_COUNT
-DIAG_ORDER_KILLER1_CUT = DIAG_ORDER_KILLER1_TRY + 1
-DIAG_ORDER_KILLER2_TRY = DIAG_ORDER_KILLER1_TRY + 2
-DIAG_ORDER_KILLER2_CUT = DIAG_ORDER_KILLER1_TRY + 3
-DIAG_ORDER_COUNTER_TRY = DIAG_ORDER_KILLER1_TRY + 4
-DIAG_ORDER_COUNTER_CUT = DIAG_ORDER_KILLER1_TRY + 5
-DIAG_ORDER_QUIET_CUT = DIAG_ORDER_KILLER1_TRY + 6
-DIAG_ORDER_QUIET_CUT_RANK_SUM = DIAG_ORDER_KILLER1_TRY + 7
-DIAG_ORDER_NODES_BEFORE_CUT_SUM = DIAG_ORDER_KILLER1_TRY + 8
-
-DIAG_LMR_R1_TRY = DIAG_ORDER_KILLER1_TRY + 9
-DIAG_LMR_R2_TRY = DIAG_LMR_R1_TRY + 1
-DIAG_LMR_R3P_TRY = DIAG_LMR_R1_TRY + 2
-DIAG_LMR_R1_FAIL_HIGH = DIAG_LMR_R1_TRY + 3
-DIAG_LMR_R2_FAIL_HIGH = DIAG_LMR_R1_TRY + 4
-DIAG_LMR_R3P_FAIL_HIGH = DIAG_LMR_R1_TRY + 5
-DIAG_LMR_QUIET_TRY = DIAG_LMR_R1_TRY + 6
-DIAG_LMR_QUIET_FAIL_HIGH = DIAG_LMR_R1_TRY + 7
-DIAG_LMR_CAPTURE_TRY = DIAG_LMR_R1_TRY + 8
-DIAG_LMR_CAPTURE_FAIL_HIGH = DIAG_LMR_R1_TRY + 9
-DIAG_LMR_RESEARCH_KEEP = DIAG_LMR_R1_TRY + 10
-DIAG_LMR_RESEARCH_REJECT = DIAG_LMR_R1_TRY + 11
-DIAG_LMR_RESEARCH_DEEPER = DIAG_LMR_R1_TRY + 12
-DIAG_LMR_RESEARCH_SHALLOWER = DIAG_LMR_R1_TRY + 13
-DIAG_LMR_FAIL_HIGH_UNVERIFIED = DIAG_LMR_R1_TRY + 14
-
-# Counterfactual SF11-style post-LMR continuation-history samples.  These do
-# not update a table: bonus/malus mean the verified result that a future
-# experiment would have learned from.  Sign counters compare the current LMR
-# statScore with the missing move-specific butterfly signal.
-DIAG_POST_LMR_BONUS_SAMPLE = DIAG_LMR_R1_TRY + 15
-DIAG_POST_LMR_MALUS_SAMPLE = DIAG_LMR_R1_TRY + 16
-DIAG_POST_LMR_UNVERIFIED_SAMPLE = DIAG_LMR_R1_TRY + 17
-DIAG_POST_LMR_BONUS_BUTTERFLY_NONNEG = DIAG_LMR_R1_TRY + 18
-DIAG_POST_LMR_MALUS_BUTTERFLY_NONNEG = DIAG_LMR_R1_TRY + 19
-DIAG_POST_LMR_BONUS_STAT_NONNEG = DIAG_LMR_R1_TRY + 20
-DIAG_POST_LMR_MALUS_STAT_NONNEG = DIAG_LMR_R1_TRY + 21
-
-# P5 history-prune attribution.  Layer order is deliberately stable because
-# reports persist the numeric counters: piece-to, butterfly, pawn, then
-# continuation offsets 1/2/3/4/6 ply.  Attribution is shadow-only and runs
-# only after the production prune predicate has already evaluated true.
-HIST_PRUNE_LAYER_MAIN = 0
-HIST_PRUNE_LAYER_BUTTERFLY = 1
-HIST_PRUNE_LAYER_PAWN = 2
-HIST_PRUNE_LAYER_CONT_1 = 3
-HIST_PRUNE_LAYER_CONT_2 = 4
-HIST_PRUNE_LAYER_CONT_3 = 5
-HIST_PRUNE_LAYER_CONT_4 = 6
-HIST_PRUNE_LAYER_CONT_6 = 7
-HIST_PRUNE_LAYER_COUNT = 8
-DIAG_HP_NEG_COUNT_BASE = DIAG_POST_LMR_MALUS_STAT_NONNEG + 1
-DIAG_HP_NEG_ABS_SUM_BASE = DIAG_HP_NEG_COUNT_BASE + HIST_PRUNE_LAYER_COUNT
-DIAG_HP_DECISIVE_BASE = DIAG_HP_NEG_ABS_SUM_BASE + HIST_PRUNE_LAYER_COUNT
-DIAG_HP_DOMINANT_BASE = DIAG_HP_DECISIVE_BASE + HIST_PRUNE_LAYER_COUNT
-DIAG_HP_CONT_COALITION_DECISIVE = DIAG_HP_DOMINANT_BASE + HIST_PRUNE_LAYER_COUNT
-DIAG_HP_NONCONT_ALREADY_PRUNES = DIAG_HP_CONT_COALITION_DECISIVE + 1
-DIAG_HP_LMR_ELIGIBLE = DIAG_HP_CONT_COALITION_DECISIVE + 2
-DIAG_HP_MAIN_GATE_NEAR_ZERO = DIAG_HP_CONT_COALITION_DECISIVE + 3
-DIAG_HP_MARGIN_NEAR = DIAG_HP_CONT_COALITION_DECISIVE + 4
-DIAG_HP_MARGIN_MID = DIAG_HP_CONT_COALITION_DECISIVE + 5
-DIAG_HP_MARGIN_FAR = DIAG_HP_CONT_COALITION_DECISIVE + 6
-DIAG_HP_MARGIN_SUM = DIAG_HP_CONT_COALITION_DECISIVE + 7
-DIAG_HP_DEPTH_SUM = DIAG_HP_CONT_COALITION_DECISIVE + 8
-DIAG_HP_MOVE_INDEX_SUM = DIAG_HP_CONT_COALITION_DECISIVE + 9
-DIAG_HP_CONT1_CAP_HIT = DIAG_HP_MOVE_INDEX_SUM + 1
-DIAG_HP_CONT1_CAP_RELIEF_SUM = DIAG_HP_MOVE_INDEX_SUM + 2
-DIAG_HP_CONT1_CAP_RESCUE = DIAG_HP_MOVE_INDEX_SUM + 3
-DIAG_SIZE = DIAG_HP_CONT1_CAP_RESCUE + 1
-
-# Move Ordering Bonuses
 SCORE_TT_MOVE = 100000
 GOOD_QUIET_THRESHOLD = -1200
-
-# Capture ordering scale & good-capture SEE relief (Wave 3-5 S-2: SF19 movepick.cpp:225,307)
-CAPTURE_ORDER_VICTIM_MULT = 14      # 7 * SF19 scaled to HCE MG_MATERIAL_VALUES (~1/2.15)
-CAPTURE_ORDER_AGGRESSOR_MULT = 0    # Pure victim scale + capture_history (aggressor tie-break left to SEE)
-CAPTURE_GOOD_SEE_DIV = 50           # STAGE_GOOD_CAPTURES threshold: -score // 50
-
-# QSearch check-evasion ordering.  Captures keep a separate score bucket so
-# large accumulated quiet-history values cannot jump ahead of every capture.
+CAPTURE_ORDER_VICTIM_MULT = 14
+CAPTURE_ORDER_AGGRESSOR_MULT = 0
+CAPTURE_GOOD_SEE_DIV = 50
 QS_EVASION_CAPTURE_BUCKET = 20000
 QS_EVASION_QUIET_CLAMP = 5000
-
-# History Heuristics Constants (Phase 1a ceilings & tables)
 HISTORY_MAX_MAIN = 16384
-# E10 kept 10240; E14 kept 12288 (marginal +5 Elo; stop deeper BF for now).
 HISTORY_MAX_BUTTERFLY = 12288
-# E15 kept: capture ceiling 8192→10240.
 HISTORY_MAX_CAPTURE = 10240
-# E16 14336 rolled back (48.25% / −12 Elo). Keep 12288.
 HISTORY_MAX_CONTINUATION = 12288
 HISTORY_MAX_PAWN = 4096
-
 PAWN_HISTORY_SIZE = 8192
 PAWN_HISTORY_MASK = 8191
-
-# 50-move rule constants
 FIFTY_MOVE_RULE_LIMIT = 100
 FIFTY_MOVE_SCALE_THRESHOLD = 80
 FIFTY_MOVE_MAX_SCALE = 256
-EVAL_RULE50_DAMPING_DIV = 199  # Wave 3-11 (E-2): SF19 evaluate.cpp:63 linear shuffle damping
-
-# Quiet ordering weights (MovePicker) - Decoupled from history pruning
+EVAL_RULE50_DAMPING_DIV = 199
 ORDERING_WEIGHT_MAIN = 3
 ORDERING_WEIGHT_PAWN = 2
 ORDERING_WEIGHT_BUTTERFLY = 1
@@ -739,57 +314,36 @@ ORDERING_WEIGHT_CONT_2 = 2
 ORDERING_WEIGHT_CONT_3 = 1
 ORDERING_WEIGHT_CONT_4 = 2
 ORDERING_WEIGHT_CONT_5 = 1
-
-# History pruning weights & thresholds (Step 14b History Pruning)
 HISTORY_WEIGHT_MAIN = 3
 HISTORY_WEIGHT_CONT_1 = 5
 HISTORY_WEIGHT_CONT_2 = 2
 HISTORY_WEIGHT_CONT_3 = 1
 HISTORY_WEIGHT_CONT_4 = 2
 HISTORY_WEIGHT_CONT_5 = 1
-# P6: history pruning alone must not let one sparse cont-1 cell contribute an
-# arbitrarily large negative veto.  This is a weighted-score floor; ordering,
-# LMR statScore, and the underlying continuation table remain unchanged.
 HISTORY_PRUNE_CONT1_FLOOR = -4096
-
 LOW_PLY_HISTORY_SIZE = 5
-LOW_PLY_HISTORY_MOVE_SLOTS = 4096   # Wave C-4: (from_sq | to_sq<<6) lower 12 bits -> 40 KiB/thread (was 640 KiB)
+LOW_PLY_HISTORY_MOVE_SLOTS = 4096
 LOW_PLY_HISTORY_MASK = 4095
 LOW_PLY_HISTORY_MAX = 7183
-
-# --- Quiet malus scales & geometric decay ---
-HISTORY_QUIET_MALUS_SCALE_NUM = 956     # was 1024; decoupled from DECAY (decay moved to bottom of loop)
+HISTORY_QUIET_MALUS_SCALE_NUM = 956
 HISTORY_QUIET_MALUS_SCALE_DEN = 1024
 HISTORY_QUIET_MALUS_DECAY_NUM = 964
 HISTORY_QUIET_MALUS_DECAY_DEN = 1024
-
-# Pawn history asymmetric gravity input (SF: 1038 if bonus > -7 else 525)
 HISTORY_PAWN_BONUS_NUM = 1038
 HISTORY_PAWN_MALUS_NUM = 525
 HISTORY_PAWN_SCALE_DEN = 1024
 HISTORY_PAWN_MALUS_THRESHOLD = -7
-
-# Low-ply history write scale & per-search history aging (Wave 3-8 S-9b: lph=0 + pawn // 2)
 HISTORY_LPH_SCALE_NUM = 663
 HISTORY_LPH_SCALE_DEN = 1024
 HISTORY_AGE_MAIN_NUM = 729
 HISTORY_AGE_MAIN_DEN = 1024
 LOW_PLY_HISTORY_AGE_RESET = 0
-
-# Quiet check ordering
-# E1 (2026-07-16): experiment CHECK_SEE_GATE=True (SEE >= -75 before CHECK_BONUS)
 CHECK_BONUS = 20000
-CHECK_SEE_THRESHOLD = -84  # Rescaled x1.134 for MG_MATERIAL_VALUES SEE (was -75)
+CHECK_SEE_THRESHOLD = -84
 ENABLE_CHECK_SEE_GATE = True
-
-# History prune threshold. More negative = harder to prune.
-# E3: -4000→-4500 kept; E12/H5: -4500→-5000 kept (2026-07-17).
-PRUNING_HISTORY_THRESHOLD = -7000  # E110B adopted: -7000 vs -6500 (+4.86 Elo, 50.7% @1000g)
-
-# Continuation history prune threshold (SF19 Step 14: -4136 * depth, tuned from -1800 to -1500)
+PRUNING_HISTORY_THRESHOLD = -7000
 ENABLE_CONTINUATION_HISTORY_PRUNING = True
 PRUNING_CONTINUATION_THRESHOLD = -1400
-
 CORRECTION_HISTORY_SIZE = 16384
 CORRECTION_HISTORY_MASK = 16383
 CORRECTION_COLOR_SIZE = 32768
@@ -805,391 +359,184 @@ CORRECTION_HISTORY_CNTCV_FALLBACK = 0
 CORRECTION_HISTORY_OUTER_SCALE = 1024
 SCORE_MIN = -30000
 SCORE_MAX = 30000
-
 PAWN_KEY_INDEX = 5
 MINOR_KEY_INDEX = 6
 NON_PAWN_KEY_WHITE_INDEX = 7
 NON_PAWN_KEY_BLACK_INDEX = 8
 PSQT_SCORE_INDEX = 9
+MAILBOX_OFFSET_U64 = 10
+GAME_STATE_LEN = 18
 MATERIAL_TABLE_SIZE = 8192
 MATERIAL_TABLE_MASK = np.uint64(8191)
-
-# --- Aspiration Windows / 期望窗口 (Wave 3-2 S-10: SF19 effort-weighted averageScore) ---
-ASPIRATION_WINDOW_MIN = 10         # HCE 適配最低初始窗口 (S-10; was 15)
-ASPIRATION_WINDOW_BASE = 14        # S-10 averageScore 搭配緊縮起始視窗 (was 20)
-ASPIRATION_WINDOW_SCALE_DIV = 120  # 線性分數縮放除數，保留高分戰術盤面剪枝效率
-ASPIRATION_WINDOW_GROW_NUM = 47    # SF19 search.cpp:438: delta += 47 * delta // 128 (was 44)
-ASPIRATION_EMA_SCALE = 32          # SF19 search.cpp:1447 effort-weighted EMA scale
-ASPIRATION_EMA_CHI_NUM = 3         # SF19 Chi = 3/2 = 1.5
+ASPIRATION_WINDOW_MIN = 10
+ASPIRATION_WINDOW_BASE = 14
+ASPIRATION_WINDOW_SCALE_DIV = 120
+ASPIRATION_WINDOW_GROW_NUM = 47
+ASPIRATION_EMA_SCALE = 32
+ASPIRATION_EMA_CHI_NUM = 3
 ASPIRATION_EMA_CHI_DEN = 2
-ASPIRATION_EMA_MIN_WEIGHT = 12     # 37.5% min weight for latest iteration score
-ASPIRATION_EMA_MAX_WEIGHT = 24     # 75.0% max weight for latest iteration score
-
-# --- Pruning Techniques / 剪枝技術 ---
-# Master switches for new pruning techniques / 新剪枝技術的總開關
-ENABLE_LMP = True           # Late Move Pruning
-ENABLE_PROBCUT = True       # default on; runtime knob / sweep may disable via SearchContext
-ENABLE_DELTA_PRUNING = True # Delta Pruning in Quiescence Search
-
-# --- Runtime tune indices (SearchContext.tune[int32]) for one-compile sweeps ---
-# Values initialized from the scalar constants below; scripts mutate ctx.tune in Python.
-TUNE_RFP_MULT = 0
-TUNE_RAZOR_COEFF = 1
-TUNE_FP_BASE = 2
-TUNE_FP_MULT = 3
-TUNE_SEE_CAP_MARGIN = 4
-TUNE_SEE_QUIET_MARGIN = 5
-TUNE_LMR_BASE_OFFSET = 6
-TUNE_LMR_HIST_SCALE = 7
-TUNE_DELTA_MARGIN = 8
-TUNE_PROBCUT_MARGIN = 9
-TUNE_BAD_CAP_BONUS = 10
-TUNE_GOOD_CAP_RELIEF = 11
-TUNE_LMP_SCALE = 12          # percent: 100 = SF11-table limit; lower → prune earlier
-TUNE_KILLER_RELIEF = 13      # LMR r subtract for killer/counter (1024 scale)
-TUNE_QS_SEE = 14             # QS SEE threshold (more negative = prune more losing caps)
-# Round-3 structural LMR (previously hard-coded; still SF11-capped in grids)
-TUNE_LMR_CUTNODE = 15        # +r on cut nodes (default LMR_CUTNODE_BONUS)
-TUNE_LMR_NO_TTMOVE = 16      # +r on cut when no TT move
-TUNE_LMR_TTCAP = 17          # +r when TT move is capture
-TUNE_LMR_MC_FACTOR = 18      # r -= mc * factor (higher → softer LMR)
-TUNE_LMR_TTMOVE_RED = 19     # r subtract for researching TT move
-# Structural experiment modes (runtime; see NMP_* production defaults below)
-# NMP Phase 8 continuous parameters & reserved slots
-TUNE_NMP_EVAL_DIV = 20       # dynamic R eval excess divisor
-TUNE_SINGULAR_MARGIN_BASE = 21  # Singular extension base margin (rescaled to 100cp)
-TUNE_SINGULAR_TTPV_BONUS = 22   # Singular extension tt_pv bonus
-TUNE_PROBCUT_STYLE = 23
-TUNE_LMR_TABLE_SCALE = 24    # percent on REDUCTIONS[d]*REDUCTIONS[mc]
-TUNE_LMR_NOT_IMP = 25        # not-improving numerator (higher → more reduction)
-TUNE_NMP_BASE = 26           # continuous gate base threshold
-TUNE_NMP_DEPTH_COEF = 27     # continuous gate depth coefficient
-TUNE_NMP_IMP_COEF = 28       # continuous gate improving coefficient
-TUNE_RFP_BLEND_BETA = 29     # Fail-soft RFP beta weight
-TUNE_NMP_R_BASE = 30         # dynamic R base (NMP_R_BASE, default 7)
-TUNE_NMP_R_DIV = 31          # dynamic R depth divisor (NMP_R_DIV, default 3)
-TUNE_NMP_VERIFY_DEPTH = 32   # verification search min depth threshold
-TUNE_CONT_PRUNE_THR = 33     # Continuation history pruning threshold
-# Phase 4 History & Move Ordering runtime slots
-TUNE_HIST_BONUS_SCALE = 34  # stat bonus linear slope (HISTORY_BONUS_SCALE)
-TUNE_HIST_BONUS_CAP = 35    # stat bonus cap (HISTORY_BONUS_CAP)
-TUNE_HIST_MALUS_CAP = 36    # stat malus cap (HISTORY_MALUS_CAP)
-TUNE_ORDER_KILLER_1 = 37    # quiet move ordering killer 1 bonus (QUIET_ORDER_KILLER_1)
-TUNE_ORDER_COUNTER = 38     # quiet move ordering counter move bonus (QUIET_ORDER_COUNTER)
-# Phase 7 History damping runtime slots
-TUNE_HIST_MALUS_DECAY = 39  # failed-quiet geometric decay numerator (HISTORY_QUIET_MALUS_DECAY_NUM / 1024)
-TUNE_LMR_DIV_STEP = 40      # LMR stat-score divisor growth per ply above MIN_DEPTH (LMR_DIVISOR_DEPTH_STEP)
-TUNE_HIST_MALUS_SCALE = 41  # failed-quiet initial malus multiplier numerator (HISTORY_QUIET_MALUS_SCALE_NUM / 1024)
-TUNE_CHECK_SEE_THR = 42     # quiet check ordering SEE gate threshold (CHECK_SEE_THRESHOLD)
-TUNE_CAP_SEE_HIST_NUM = 43  # capture SEE history relief numerator (CAP_SEE_CAPTHIST_NUM / 1024)
-TUNE_SIZE = 44
-# E59/E97 tuned: 113 confirmed optimal vs 108 and 118 (both regressed vs 113).
-LMR_TABLE_SCALE_PERCENT = 113  # Production baseline (113 confirmed optimal; E134 116 rejected -29.3 Elo at 400k)
-LMR_NOT_IMP_NUM = 205  # Alpha 0.40 candidate (was 208 in 0.50)
-ENABLE_IIR = True           # Internal Iterative Reduction (Replaces old IID)
-ENABLE_SINGULAR_EXTENSIONS = True # Singular Extensions
-ENABLE_MATE_DISTANCE_PRUNING = True # Mate Distance Pruning
-ENABLE_MULTICUT = True  # Multi-Cut Pruning (Phase 2: Enabled with corrected exclusion_score >= beta)
-
-# Singular Extension Parameters
+ASPIRATION_EMA_MIN_WEIGHT = 12
+ASPIRATION_EMA_MAX_WEIGHT = 24
+ENABLE_DELTA_PRUNING = True
+LMR_TABLE_SCALE_PERCENT = 113
+LMR_NOT_IMP_NUM = 205
+ENABLE_IIR = True
+ENABLE_SINGULAR_EXTENSIONS = True
+ENABLE_MATE_DISTANCE_PRUNING = True
 MIN_SINGULAR_DEPTH = 9
-SINGULAR_DOUBLE_EXT_MULTIPLIER = 2     # Double margin = 2 * depth (total offset 4 * depth for double ext check)
-
-# NEW: Pruning Switches (based on Stockfish Analysis)
-ENABLE_SHALLOW_SEE_PRUNING = True  # Enable SEE pruning for captures/quiets at shallow depth
-ENABLE_HISTORY_PRUNING = True      # Enable pruning based on History Score
-
-# Pruning parameters — SF11 is a *reference*, not a hard aggression ceiling
-# (policy lifted 2026-07-19). Prefer Elo/pass gates over "must not exceed SF11".
-# SEE: SF11 capture ~-194 internal → ~-151 @0.78; current values stay until A/B.
+SINGULAR_DOUBLE_EXT_MULTIPLIER = 2
+ENABLE_HISTORY_PRUNING = True
 PRUNING_SHALLOW_DEPTH = 12
-PRUNING_CAPTURE_SEE_MARGIN = -97  # Rescaled x1.134 for MG_MATERIAL_VALUES SEE (was -102 in E64)
-PRUNING_QUIET_SEE_MARGIN = -36     # E129 (was -33; 1D tune 840@300k +9.9 Elo, net +24 games, beat -26 in decider)
-
-# Master switches for existing pruning techniques / 現有剪枝技術的總開關
-ENABLE_NMP = True           # Null Move Pruning
-ENABLE_RAZORING = True      # Razoring
-ENABLE_FP = True            # Futility Pruning
-ENABLE_RFP = True           # Reverse Futility Pruning
-ENABLE_LMR = True           # Late Move Reductions
-ENABLE_ALPHA_RAISE_DEPTH_REDUCTION = False  # rejected 2026-07-20: δ1≈0 Elo, δ2≈−30 @n30k
-ENABLE_FOLLOW_PV = False  # E27 rejected mid-match (unstable / not clearly +); re-test later if needed
-# SF-style: quiet FP / quiet SEE use history-adjusted lmrDepth instead of raw depth
-ENABLE_HIST_LMR_DEPTH_PRUNING = True  # E28 adopted (≈50% @n30k; keep; production ON)
-# SF18 capture futility + captHist term on capture SEE margin (Phase 4 refactored)
+PRUNING_CAPTURE_SEE_MARGIN = -97
+PRUNING_QUIET_SEE_MARGIN = -36
+ENABLE_HIST_LMR_DEPTH_PRUNING = True
 ENABLE_CAPTURE_FUTILITY = True
-
-# Capture futility (HCE cp; SF-inspired). fut ≈ static + BASE + MULT*lmrDepth + victim + hist
-CAP_FP_MAX_LMR_DEPTH = 6       # apply only if pruning_lmr_depth < this (SF: lmrDepth < 7)
-CAP_FP_BASE = 110              # SF: 231 (scaled to HCE 100cp pawn)
-CAP_FP_LMR_MULT = 100          # SF: 232 (scaled to HCE 100cp pawn)
-CAP_FP_CAPTHIST_NUM = 131      # + captHist * NUM // DEN
+CAP_FP_MAX_LMR_DEPTH = 6
+CAP_FP_BASE = 110
+CAP_FP_LMR_MULT = 100
+CAP_FP_CAPTHIST_NUM = 131
 CAP_FP_CAPTHIST_DEN = 1024
-# Capture SEE: threshold = SEE_CAP_MARGIN * depth - captHist * NUM // DEN
-# (good/high captHist → more negative threshold → harder to prune; matches SF sign)
-CAP_SEE_CAPTHIST_NUM = 37  # Rescaled x1.134 for MG_MATERIAL_VALUES SEE (was 34)
+CAP_SEE_CAPTHIST_NUM = 37
 CAP_SEE_CAPTHIST_DEN = 1024
-
-# Alpha-raise depth reduction (kept for re-enable experiments; production OFF).
-# SF18: depth>2 && depth<13 && depth-=2. HCE A/B: band 5–12, ply>0; δ1 neutral, δ2 negative.
-ALPHA_RAISE_DEPTH_LO = 4
-ALPHA_RAISE_DEPTH_HI = 13
-ALPHA_RAISE_DEPTH_DELTA = 1
-ALPHA_RAISE_MIN_IMPROVEMENT = 0
-
 MAX_QUIESCENCE_DEPTH = 5
-
-# --- Prune margins (HCE cp; SF11 formulas remain useful baselines) ---
-
-# Razoring — SF19 Step 8: eval < alpha - RAZORING_COEFF * depth * depth
 RAZORING_MAX_DEPTH = 3
-RAZORING_COEFF = 506  # E128 (was 482; 1D tune 868@300k +9.2 Elo, net +23 games, +20 pairs)
-
-# Futility: larger mult → larger margin → harder to skip (softer FP).
-# E25A 130→140 failed 1000@n10k 49.0%/−7 Elo → keep 130.
-FP_BASE = 165         # E126 (was 174; 1D tune 480@300k +9.4 Elo, net +13 games, +11 pairs)
-FP_MULTIPLIER = 96    # E64 (was 125; SPSA L1 13.8k + L2 1000@300k +8.7 Elo)
-
+RAZORING_COEFF = 506
+FP_BASE = 165
+FP_MULTIPLIER = 96
 RFP_MAX_DEPTH = 8
-RFP_BASE_MULT = 185   # E64 (was 171; SPSA L1 13.8k + L2 1000@300k +8.7 Elo)
+RFP_BASE_MULT = 185
 RFP_NO_TT_PENALTY = 30
-RFP_SCORE_BETA_WEIGHT = 412  # E76 peak baseline: (412 * beta + 612 * eval) / 1024
-
-NMP_MIN_SIDE_NON_PAWNS = 1   # SF19: pos.non_pawn_material(us) != 0 (was 2 before Phase 8b)
-NMP_VERIFICATION_DEPTH = 16  # SF19: verify only when depth >= 16 (was 8 before Phase 8b)
-PROBCUT_STYLE_MODE = 0       # 0=flat, 1=SF-style, 2=off
-
-# Late Move Reductions (LMR)
+RFP_SCORE_BETA_WEIGHT = 412
+NMP_MIN_SIDE_NON_PAWNS = 1
+NMP_VERIFICATION_DEPTH = 16
+PROBCUT_STYLE_MODE = 0
 LMR_MIN_DEPTH = 3
-# SF11: LMR when moveCount > 1 (+ root extras). Quiet index 2 ≈ not on first quiet.
 LMR_MIN_QUIET_MOVE_INDEX = 2
-
-# Late Move Pruning — SF11: (5 + depth^2) * (1+improving) / 2 - 1
-# improving factor applied at search-time (// (2 - improving))
-LMP_MOVE_COUNT = np.array([
-    0 if d == 0 else max(1, (6 + d * d) // 2 - 1) for d in range(MAX_PLY)
-], dtype=np.int32)
-# Percent scale on LMP limit (100=table). Higher → later prune (fatter tree).
-# E4: 100→105 kept (+15.7 Elo @100k). E57: 105→107 (+5.2 Elo @300k). E62: 107→118 (+8.1 Elo @300k). E64: 118→137 (+8.7 Elo @300k).
+LMP_MOVE_COUNT = np.array([0 if d == 0 else max(1, (6 + d * d) // 2 - 1) for d in range(MAX_PLY)], dtype=np.int32)
 LMP_SCALE_PERCENT = 165
-
-# --- 1024-scale LMR — base table matches SF11 (24.8 * log), not above ---
 REDUCTIONS = np.zeros(256, dtype=np.int32)
+
 for i in range(1, 256):
     REDUCTIONS[i] = int(24.8 * math.log(i))
 
-# LMR_BASE: E7 kept 480 (was 512). E20 keep 460. E56 tuned to 463 (+9.6 Elo). E60 tuned to 437 (+15.6 Elo).
-# Phase 6 SPSA 60 iters: 449 / 29 / 200
-LMR_BASE_OFFSET = 432  # E127 (was 455; 1D tune 1000@300k +10.4 Elo, net +30 games, +26 pairs)
+LMR_BASE_OFFSET = 432
 LMR_TTPV_INCREASE = 768
 LMR_TTPV_DECREASE_BASE = 2048
 LMR_TTPV_PV_BONUS = 768
-LMR_CUTNODE_BONUS = 1833     # Alpha 0.40 candidate (was 1832 in 0.50)
-LMR_TTCAPTURE_BONUS = 1207   # Alpha 0.40 candidate (was 1211 in 0.50)
-# Match classical_old hard-coded LMR (±1024). P1 1536 withdrawn 2026-07-16.
-LMR_BAD_CAPTURE_BONUS = 1046    # E57 (was 1024; SPSA L1+L2 400@300k +5.2 Elo)
-LMR_GOOD_CAPTURE_RELIEF = 1030  # E57 (was 1024; SPSA L1+L2 400@300k +5.2 Elo)
+LMR_CUTNODE_BONUS = 1833
+LMR_TTCAPTURE_BONUS = 1207
+LMR_BAD_CAPTURE_BONUS = 1046
+LMR_GOOD_CAPTURE_RELIEF = 1030
 LMR_KILLER_COUNTER_RELIEF = 1024
-LMR_MOVECOUNT_FACTOR = 27    # Alpha 0.40 candidate (was 26 in 0.50)
-LMR_HISTORY_SCALE = 198      # Alpha 0.40 candidate (was 197 in 0.50)
+LMR_MOVECOUNT_FACTOR = 27
+LMR_HISTORY_SCALE = 198
 LMR_CUTOFF_CNT_BASE = 128
 LMR_CUTOFF_CNT_EXTRA = 512
 LMR_ALLNODE_EXTRA = 512
 LMR_TTMOVE_REDUCTION = 1024
-LMR_NO_TTMOVE_BONUS = 1068     # E57 (was 1024; SPSA L1+L2 400@300k +5.2 Elo)
+LMR_NO_TTMOVE_BONUS = 1068
 LMR_CORRECTION_DIVISOR = 32768
-
-# SF19 Step 18: Scale up reductions for expected ALL nodes: r += r * 276 / (256 * depth + 268)
-LMR_ALLNODE_SCALE_NUM = 260  # E100 tuned: 260 vs 276 (+6.95 Elo, 51.0% @1000 games, net +20)
+LMR_ALLNODE_SCALE_NUM = 260
 LMR_ALLNODE_SCALE_DENOM_BASE = 256
-LMR_ALLNODE_SCALE_DENOM_OFFSET = 305  # E103 tuned: 305 vs 298 (+7.30 Elo, 51.05% @1000 games, net +21)
-
-
-# ProbCut — E88: 150 -> 170 adopted (+4.86 Elo vs 150; 120 and 190 regressed)
+LMR_ALLNODE_SCALE_DENOM_OFFSET = 305
 PROBCUT_MARGIN = 170
-# SF19 Step 12: Dynamic ProbCut reduction based on improving flag
 PROBCUT_R_IMPROVING = 5
 PROBCUT_R_NOT_IMPROVING = 3
-# ProbCut style=1 (SF11-ish): raisedBeta = beta + (BASE - IMP*improving) * HCE_SCALE
 PROBCUT_SF_BASE = 189
 PROBCUT_SF_IMPROVING = 45
-
-# Step 12: TT-based ProbCut Shortcut (SF 18 Step 12: 428 * 78 // 100 ≈ 334)
 ENABLE_PROBCUT_TT_SHORTCUT = True
 PROBCUT_TT_SHORTCUT_MARGIN = 290
-
-
-# Delta Pruning (QS) — keep milder than aggressive node-exp values
-# QS delta (P0 try 300 regressed fixed-depth suite nodes → keep 350)
 DELTA_PRUNING_MARGIN = 365
-QS_MOVE_COUNT_LIMIT = 2      # SF19 search.cpp:1793 (prune non-check non-recapture after 2 legal QS moves)
-
-# --- Static Exchange Evaluation (SEE) Threshold / SEE 閾值 ---
-# QS SEE (P0 try -60: puzzle OK but no clear node win on suite → keep -80)
-QS_SEE_THRESHOLD = -86  # Rescaled x1.134 for MG_MATERIAL_VALUES SEE (was -80)
+QS_MOVE_COUNT_LIMIT = 2
+QS_SEE_THRESHOLD = -86
 ENABLE_SEE_IN_QUIESCENCE = True
-
-# =============================================================================
-# --- Search internals (formerly hard-coded in search.py) ---
-# Tunable margins / formula coeffs only — not structural sentinels (TT empty, piece ids).
-# =============================================================================
-
-# HCE scale used when adapting SF internal cp → our HCE (≈100/128 MG)
 HCE_SCALE_NUM = 78
 HCE_SCALE_DEN = 100
-
-# --- Hindsight / depth adjustment (parent reduction + opponent worsening) ---
-HINDSIGHT_REDUCE_MIN_PRIOR = 3   # prior_reduction >= this and not worsening → depth += 1
-HINDSIGHT_INCREASE_MIN_PRIOR = 2  # prior_reduction >= this and depth>=2 → maybe depth -= 1
-HINDSIGHT_EVAL_SUM_MARGIN = 200   # static + parent_eval > this → shallower
-
-# --- Dissonance (TT score vs static) ---
-DISSONANCE_TT_DEPTH_SLACK = 2    # trust TT when tt.depth >= depth - slack
-FP_DISSONANCE_THRESHOLD = 190    # add dissonance//2 to FP margin when above
-
-# Force full HCE when lazy/TT static near known-win band
-FULL_EVAL_KNOWN_WIN_MARGIN = 500  # abs(static) >= VALUE_KNOWN_WIN - this
-
-# --- TT cutoff gates ---
-TT_CUTOFF_HALFMOVE_MAX = 96      # skip TT score cut near 50-move GHI
-TT_CONSISTENCY_MIN_DEPTH = 4     # cutNode consistency: or depth > this
-TT_DEEP_VERIFY_DEPTH = 7         # child-TT verification at depth >= this
-TT_PENALIZE_MIN_DEPTH = 5        # penalize mismatched bound when depth > this
-
-# --- History bonus / malus on cutoffs (Phase-1a linear) ---
-HISTORY_BONUS_SCALE = 137        # SPSA P6 (was 136)
-HISTORY_BONUS_CAP = 2026         # SPSA P6 (was 2025; SPSA L1 12k + L2 600@300k +6.9 Elo)
-HISTORY_MALUS_CAP = 1500         # Plan A rollback (was 1788; prevents over-penalization in 300k search)
-HISTORY_NODE_WIDTH_DIV = 256     # non-PV: bonus += bonus * (q+c) // div
+HINDSIGHT_REDUCE_MIN_PRIOR = 3
+HINDSIGHT_INCREASE_MIN_PRIOR = 2
+HINDSIGHT_EVAL_SUM_MARGIN = 200
+DISSONANCE_TT_DEPTH_SLACK = 2
+FP_DISSONANCE_THRESHOLD = 190
+FULL_EVAL_KNOWN_WIN_MARGIN = 500
+TT_CUTOFF_HALFMOVE_MAX = 96
+TT_CONSISTENCY_MIN_DEPTH = 4
+TT_DEEP_VERIFY_DEPTH = 7
+TT_PENALIZE_MIN_DEPTH = 5
+HISTORY_BONUS_SCALE = 137
+HISTORY_BONUS_CAP = 2026
+HISTORY_MALUS_CAP = 1500
+HISTORY_NODE_WIDTH_DIV = 256
 CAPTURE_MALUS_SCALE_NUM = 1126
 CAPTURE_MALUS_SCALE_DEN = 1024
-FAIL_LOW_MIN_LEGAL_MOVES = 4     # gate fail-low feedback (1a); reduce noise
-# Wave 3-6 (S-7a): SF19 search.cpp:886-888 TT fail-high prior early quiet continuation malus
-TT_CUT_PRIOR_QUIET_MALUS = 1100  # SF19 -2210 scaled to unweighted 5-slot HCE cont ceiling
-TT_CUT_PRIOR_QUIET_MAX_MC = 5    # apply when parent move_count < 5 (early quiet candidate)
-
-# --- Quiet move ordering (score_quiets additive bonuses; killer 2 uses midpoint of killer 1 & counter) ---
+FAIL_LOW_MIN_LEGAL_MOVES = 4
+TT_CUT_PRIOR_QUIET_MALUS = 1100
+TT_CUT_PRIOR_QUIET_MAX_MC = 5
 QUIET_ORDER_KILLER_1 = 400000
 QUIET_ORDER_COUNTER = 300000
-LPH_ORDER_SCALE = 8              # score += scale * lph // (1+ply)
-QUIET_THREAT_BY_LESSER_MULT = 45 # SF19 movepick.cpp:244 (20*SF_pv -> ~45*MG_MATERIAL_VALUES)
-PRIOR_CAPTURE_FAIL_LOW_BONUS = 560  # SF19 search.cpp:1608 (892 * 10240/16384 -> capHist scale)
-
-# --- NMP formula coeffs (Phase 8: SF19 aligned, continuous HCE scale) ---
-NMP_MIN_DEPTH = 1            # SF19 has no NMP depth floor (was 3 before Phase 8b)
-# SF19 `beta >= -2000` (NNUE internal units, PawnValue~208) scaled to HCE cp: -2000*100/208.
+LPH_ORDER_SCALE = 8
+QUIET_THREAT_BY_LESSER_MULT = 45
+PRIOR_CAPTURE_FAIL_LOW_BONUS = 560
+NMP_MIN_DEPTH = 1
 NMP_BETA_FLOOR = -960
 NMP_BASE = 230
 NMP_DEPTH_COEF = 12
 NMP_IMP_COEF = 45
-NMP_EVAL_MARGIN_DIV = 155  # Production baseline (155 confirmed optimal; E135 132 rejected -5.0 Elo at 400k)
+NMP_EVAL_MARGIN_DIV = 155
 NMP_EVAL_MARGIN_MAX = 4
 NMP_R_BASE = 7
 NMP_R_DIV = 3
-
-# --- IIR / FP / LMP depth gates ---
 IIR_MIN_DEPTH = 4
 FP_MAX_DEPTH = 6
-LMP_MIN_LIMIT = 2                # floor after table * scale
-
-# Search/timer synchronization. Must remain 2^n - 1 because hot paths use
-# ``nodes & mask`` instead of modulo. This bounds stop latency to about 4k
-# nodes instead of the former 32k-node staircase.
+LMP_MIN_LIMIT = 2
 STOP_CHECK_MASK = 4095
-
-# --- Singular extension ---
-SINGULAR_TT_DEPTH_SLACK = 3      # tt.depth >= depth - slack
-SINGULAR_MARGIN_BASE = 58        # margin = (BASE + ttpv_bonus) * depth // DIV (rescaled to 100cp HCE)
+SINGULAR_TT_DEPTH_SLACK = 3
+SINGULAR_MARGIN_BASE = 58
 SINGULAR_TTPV_BONUS = 65
 SINGULAR_MARGIN_DIV = 64
 SINGULAR_DOUBLE_EXT_MIN_DEPTH = 10
-
-# --- LMR (remaining hard-codes → named) ---
-LMR_REDUCTION_BASE_ADD = 1027    # r = scale + BASE_ADD (+ not-imp term)
-LMR_NOT_IMP_DEN = 512            # not-imp: scale * num // DEN
-LMR_TT_SCORE_GT_ALPHA = 838      # ttPv && tt_score > alpha → r -=
-LMR_TT_DEPTH_GE = 923            # tt.depth >= depth → r -=
-LMR_TT_DEPTH_GE_CUT = 955        # extra when cut_node
-LMR_ADVANCED_PAWN_RELIEF = 1536  # -1.5 ply on advanced pawn push
-LMR_ADVANCED_PAWN_WHITE_RANK = 5 # white to_rank >= this
-LMR_ADVANCED_PAWN_BLACK_RANK = 2 # black to_rank <= this
-LMR_TTMOVE_CUTNODE_EXTRA = 150   # tt-move LMR: +extra on cut nodes
-LMR_R_FLOOR = -10                # clamp r before ply conversion
-LMR_D_MAX_EXTRA = 2              # d <= search_depth + this
-LMR_CAPTURE_VICTIM_SCALE = 796   # SF18: 809 * PieceValue / 128 + captHist
+LMR_REDUCTION_BASE_ADD = 1027
+LMR_NOT_IMP_DEN = 512
+LMR_TT_SCORE_GT_ALPHA = 838
+LMR_TT_DEPTH_GE = 923
+LMR_TT_DEPTH_GE_CUT = 955
+LMR_ADVANCED_PAWN_RELIEF = 1536
+LMR_ADVANCED_PAWN_WHITE_RANK = 5
+LMR_ADVANCED_PAWN_BLACK_RANK = 2
+LMR_TTMOVE_CUTNODE_EXTRA = 150
+LMR_R_FLOOR = -10
+LMR_D_MAX_EXTRA = 2
+LMR_CAPTURE_VICTIM_SCALE = 796
 LMR_CAPTURE_VICTIM_DIV = 128
-LMR_STAT_SCORE_DIV = 3900        # r -= stat * hist_scale // DIV
-# SF19 Dynamic Depth Protection: scale up divisor at deeper plies to mitigate over-reduction
-LMR_DIVISOR_MIN_DEPTH = 10       # Depth threshold where dynamic divisor kicks in (<=10 maintains SPSA agility)
-LMR_DIVISOR_DEPTH_STEP = 128     # Divisor increment per depth ply above threshold (+25% at d=18, matching SF19)
-LMR_RESEARCH_DEEPER_MARGIN = 26  # E99 tuned: 26 vs 32 (+5.56 Elo, 50.8% @1000 games)
+LMR_STAT_SCORE_DIV = 3900
+LMR_DIVISOR_MIN_DEPTH = 10
+LMR_DIVISOR_DEPTH_STEP = 128
+LMR_RESEARCH_DEEPER_MARGIN = 26
 LMR_RESEARCH_SHALLOWER_MARGIN = 15
-
-# --- QS fail-high / stand-pat smoothing (a*score + b*beta) // div ---
 QS_SMOOTH_DIV = 1024
 QS_STANDPAT_SMOOTH_A = 625
 QS_STANDPAT_SMOOTH_B = QS_SMOOTH_DIV - QS_STANDPAT_SMOOTH_A
-
 QS_FAILHIGH_SMOOTH_A = 481
 QS_FAILHIGH_SMOOTH_B = QS_SMOOTH_DIV - QS_FAILHIGH_SMOOTH_A
-
-
-# --- Correction history write scales ---
-CORRECTION_CNTCV_WEIGHT = 10000  # HCE: weight * (val_2 + val_4); SF18 ~8363
+CORRECTION_CNTCV_WEIGHT = 10000
 CORRECTION_BONUS_HAS_MOVE_DIV = 10
 CORRECTION_BONUS_NO_MOVE_DIV = 7
-CORRECTION_MINOR_SCALE_NUM = 170  # Locked: 170 peak (E122 +9.38 Elo; E123 180 rejected late decay)
+CORRECTION_MINOR_SCALE_NUM = 170
 CORRECTION_MINOR_SCALE_DEN = 128
 CORRECTION_NP_SCALE_NUM = 195
 CORRECTION_NP_SCALE_DEN = 128
 CORRECTION_CONT_2PLY_NUM = 156
 CORRECTION_CONT_4PLY_NUM = 78
 CORRECTION_CONT_SCALE_DEN = 128
-
-# =============================================================================
-# --- Bitboard Utilities Constants / 位元棋盤工具常量 ---
-# =============================================================================
-
 BB_SQUARES = np.array([np.uint64(1) << i for i in range(64)], dtype=np.uint64)
-"""
-位元棋盤陣列，其中每個位元棋盤在對應的方格索引處設置了一個位元。
-"""
-
-# Rank Masks / 橫排掩碼
-RANK_MASKS = np.array([np.uint64(0xFF) << np.uint64(i * 8) for i in range(8)], dtype=np.uint64)
-
-# Square Color Masks / 方格顏色掩碼 (a1=sq 0 is dark)
-DARK_SQUARES = np.uint64(0xAA55AA55AA55AA55)
-LIGHT_SQUARES = np.uint64(0x55AA55AA55AA55AA)
-
-
-# =============================================================================
-# --- Transposition Table Constants / 置換表常量 ---
-# =============================================================================
-
-TT_SIZE_MB = 128
-
-# --- Backward Pawns / 後兵 ---
-# Penalty for a backward pawn.
-# 後兵的懲罰。
-# Negative values, applied with += (consistent with ISOLATED_PAWN_PENALTY and DOUBLED_PAWN_PENALTY)
+RANK_MASKS = np.array([np.uint64(255) << np.uint64(i * 8) for i in range(8)], dtype=np.uint64)
+DARK_SQUARES = np.uint64(12273903644374837845)
+LIGHT_SQUARES = np.uint64(6172840429334713770)
+TT_SIZE_MB = 512
 BACKWARD_PAWN_PENALTY = np.array([0, 0], dtype=np.int32)
-NOT_A_FILE = ~np.uint64(0x0101010101010101)
-NOT_H_FILE = ~np.uint64(0x8080808080808080)
-QUEEN_SIDE_BB = np.uint64(0x0F0F0F0F0F0F0F0F)
-KING_SIDE_BB = np.uint64(0xF0F0F0F0F0F0F0F0)
-
-# Exact King Flank bitboards by king file (0-7), matching Stockfish 11
+NOT_A_FILE = ~np.uint64(72340172838076673)
+NOT_H_FILE = ~np.uint64(9259542123273814144)
+QUEEN_SIDE_BB = np.uint64(1085102592571150095)
+KING_SIDE_BB = np.uint64(17361641481138401520)
 KING_FLANKS = np.array([
-    np.uint64(0x0707070707070707), # Files A, B, C
-    np.uint64(0x0F0F0F0F0F0F0F0F), # Files A, B, C, D
-    np.uint64(0x0F0F0F0F0F0F0F0F), # Files A, B, C, D
-    np.uint64(0x3C3C3C3C3C3C3C3C), # Files C, D, E, F
-    np.uint64(0x3C3C3C3C3C3C3C3C), # Files C, D, E, F
-    np.uint64(0xF0F0F0F0F0F0F0F0), # Files E, F, G, H
-    np.uint64(0xF0F0F0F0F0F0F0F0), # Files E, F, G, H
-    np.uint64(0xE0E0E0E0E0E0E0E0), # Files F, G, H
+    np.uint64(506381209866536711), np.uint64(1085102592571150095), np.uint64(1085102592571150095), np.uint64(4340410370284600380), np.uint64(4340410370284600380), np.uint64(17361641481138401520), np.uint64(17361641481138401520), np.uint64(16204198715729174752),
 ], dtype=np.uint64)
-
-
-

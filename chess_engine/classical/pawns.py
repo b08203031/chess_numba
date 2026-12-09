@@ -1,12 +1,20 @@
 """Pawn structure evaluation, passed-pawn/shield tables, pawn hash table, and coordination."""
 import numba
+from numba import types
 import numpy as np
 
 from chess_engine.classical.constants import *
-from chess_engine.classical.bitboard_utils import get_lsb_index, get_msb_index, count_bits, FILE_MASKS
+from chess_engine.classical.bitboard_utils import (
+    get_lsb_index, get_msb_index, count_bits, FILE_MASKS, _ld_file_mask,
+)
 from chess_engine.classical.material import _trunc_div
-from chess_engine.classical.move_generator import PAWN_ATTACKS
-from chess_engine.classical.engine_types import (piece_bbs_signature, piece_counts_signature, _pb, int_to_ptr, carray_from_addr, array_data_ptr, numba_pawn_table_entry_type, njit_sig)
+from chess_engine.classical.move_generator import PAWN_ATTACKS, _ld_pawn_att
+from chess_engine.classical.engine_types import (
+    piece_bbs_signature, piece_counts_signature, _pb, int_to_ptr, carray_from_addr,
+    array_data_ptr, numba_pawn_table_entry_type, njit_sig,
+    register_shared_table, make_sym_loader_1d, make_sym_loader_2d, make_direct_sym_caller,
+    _ld_bb_sq, _ld_rank_mask,
+)
 
 CENTER_FILES = np.uint64(0x3C3C3C3C3C3C3C3C)
 
@@ -58,6 +66,36 @@ def _init_pawn_tables():
 
 (MANHATTAN_DISTANCE, CHEBYSHEV_DISTANCE, ADJACENT_FILES_MASKS, WHITE_FORWARD_RANKS, BLACK_FORWARD_RANKS, WHITE_PASSED_PAWN_MASKS, BLACK_PASSED_PAWN_MASKS, WHITE_FORWARD_FILE_MASKS, BLACK_FORWARD_FILE_MASKS, PHALANX_MASK, WHITE_SUPPORT_MASK, BLACK_SUPPORT_MASK, WHITE_BACKWARD_TEST_MASK, BLACK_BACKWARD_TEST_MASK) = _init_pawn_tables()
 
+register_shared_table("chess_manhattan_dist", MANHATTAN_DISTANCE)
+register_shared_table("chess_chebyshev_dist", CHEBYSHEV_DISTANCE)
+register_shared_table("chess_adj_files", ADJACENT_FILES_MASKS)
+register_shared_table("chess_w_fwd_ranks", WHITE_FORWARD_RANKS)
+register_shared_table("chess_b_fwd_ranks", BLACK_FORWARD_RANKS)
+register_shared_table("chess_w_passed_masks", WHITE_PASSED_PAWN_MASKS)
+register_shared_table("chess_b_passed_masks", BLACK_PASSED_PAWN_MASKS)
+register_shared_table("chess_w_fwd_file", WHITE_FORWARD_FILE_MASKS)
+register_shared_table("chess_b_fwd_file", BLACK_FORWARD_FILE_MASKS)
+register_shared_table("chess_phalanx_mask", PHALANX_MASK)
+register_shared_table("chess_w_support_mask", WHITE_SUPPORT_MASK)
+register_shared_table("chess_b_support_mask", BLACK_SUPPORT_MASK)
+register_shared_table("chess_w_bwd_mask", WHITE_BACKWARD_TEST_MASK)
+register_shared_table("chess_b_bwd_mask", BLACK_BACKWARD_TEST_MASK)
+
+_ld_manhattan = make_sym_loader_2d("chess_manhattan_dist", 64, types.int32)
+_ld_cheb = make_sym_loader_2d("chess_chebyshev_dist", 64, types.int32)
+_ld_adj_files = make_sym_loader_1d("chess_adj_files", types.uint64)
+_ld_w_fwd_ranks = make_sym_loader_1d("chess_w_fwd_ranks", types.uint64)
+_ld_b_fwd_ranks = make_sym_loader_1d("chess_b_fwd_ranks", types.uint64)
+_ld_w_passed_mask = make_sym_loader_1d("chess_w_passed_masks", types.uint64)
+_ld_b_passed_mask = make_sym_loader_1d("chess_b_passed_masks", types.uint64)
+_ld_w_fwd_file = make_sym_loader_1d("chess_w_fwd_file", types.uint64)
+_ld_b_fwd_file = make_sym_loader_1d("chess_b_fwd_file", types.uint64)
+_ld_phalanx = make_sym_loader_1d("chess_phalanx_mask", types.uint64)
+_ld_w_sup = make_sym_loader_1d("chess_w_support_mask", types.uint64)
+_ld_b_sup = make_sym_loader_1d("chess_b_support_mask", types.uint64)
+_ld_w_bwd = make_sym_loader_1d("chess_w_bwd_mask", types.uint64)
+_ld_b_bwd = make_sym_loader_1d("chess_b_bwd_mask", types.uint64)
+
 _EW_SHELTER_BASE_MG, _EW_SHELTER_BASE_EG, _EW_BLOCKED_STORM, _EW_BLOCKED_STORM_EG = 22, 23, 24, 25
 
 
@@ -67,13 +105,13 @@ def evaluate_shelter_ptr(pb_ptr, king_sq, color, ew_ptr):
     piece_bbs, ew = _pb(pb_ptr), int_to_ptr(ew_ptr, np.int32)
     mg_score, eg_score = ew[_EW_SHELTER_BASE_MG], ew[_EW_SHELTER_BASE_EG]
     blocked_mg, blocked_eg = ew[_EW_BLOCKED_STORM], ew[_EW_BLOCKED_STORM_EG]
-    rank_mask = (WHITE_FORWARD_RANKS[king_sq] if color == 0 else BLACK_FORWARD_RANKS[king_sq]) | RANK_MASKS[king_sq >> 3]
+    rank_mask = (_ld_w_fwd_ranks(king_sq) if color == 0 else _ld_b_fwd_ranks(king_sq)) | _ld_rank_mask(king_sq >> 3)
     friendly_pawns = (piece_bbs[0] if color == 0 else piece_bbs[6]) & rank_mask
     enemy_pawns = (piece_bbs[6] if color == 0 else piece_bbs[0]) & rank_mask
     center_file = max(1, min(6, king_sq & 7))
 
     for f in range(center_file - 1, center_file + 2):
-        fm = FILE_MASKS[f]
+        fm = _ld_file_mask(f)
         ours, theirs = friendly_pawns & fm, enemy_pawns & fm
         our_rank = 0
         if ours:
@@ -124,22 +162,22 @@ def _evaluate_side_pawns(friendly_pawns, enemy_pawns, enemy_double_attacks, is_w
         fwd_sq = (sq + 8) if is_white else (sq - 8)
         back_sq = (sq - 8) if is_white else (sq + 8)
 
-        lever = enemy_pawns & PAWN_ATTACKS[enemy_side, sq]
-        lever_push = enemy_pawns & PAWN_ATTACKS[enemy_side, fwd_sq]
-        blocked = enemy_pawns & BB_SQUARES[fwd_sq]
-        phalanx = friendly_pawns & PHALANX_MASK[sq]
-        support = friendly_pawns & (WHITE_SUPPORT_MASK[sq] if is_white else BLACK_SUPPORT_MASK[sq])
-        doubled = (friendly_pawns & BB_SQUARES[back_sq]) != 0
-        bwd_mask = WHITE_BACKWARD_TEST_MASK[sq] if is_white else BLACK_BACKWARD_TEST_MASK[sq]
+        lever = enemy_pawns & _ld_pawn_att(enemy_side, sq)
+        lever_push = enemy_pawns & _ld_pawn_att(enemy_side, fwd_sq)
+        blocked = enemy_pawns & _ld_bb_sq(fwd_sq)
+        phalanx = friendly_pawns & _ld_phalanx(sq)
+        support = friendly_pawns & (_ld_w_sup(sq) if is_white else _ld_b_sup(sq))
+        doubled = (friendly_pawns & _ld_bb_sq(back_sq)) != 0
+        bwd_mask = _ld_w_bwd(sq) if is_white else _ld_b_bwd(sq)
         backward = not (friendly_pawns & bwd_mask) and (lever_push | blocked)
 
         if not backward and not blocked:
-            fwd_ranks = WHITE_FORWARD_RANKS[sq] if is_white else BLACK_FORWARD_RANKS[sq]
-            attacks_span |= fwd_ranks & ADJACENT_FILES_MASKS[file_idx]
+            fwd_ranks = _ld_w_fwd_ranks(sq) if is_white else _ld_b_fwd_ranks(sq)
+            attacks_span |= fwd_ranks & _ld_adj_files(file_idx)
 
-        fwd_file = WHITE_FORWARD_FILE_MASKS[sq] if is_white else BLACK_FORWARD_FILE_MASKS[sq]
+        fwd_file = _ld_w_fwd_file(sq) if is_white else _ld_b_fwd_file(sq)
         opposed = (enemy_pawns & fwd_file) != 0
-        passed_mask = WHITE_PASSED_PAWN_MASKS[sq] if is_white else BLACK_PASSED_PAWN_MASKS[sq]
+        passed_mask = _ld_w_passed_mask(sq) if is_white else _ld_b_passed_mask(sq)
         stoppers = enemy_pawns & passed_mask
         cond_a = (stoppers ^ lever) == 0
         cond_b = ((stoppers ^ lever_push) == 0) and (count_bits(phalanx) >= count_bits(lever_push))
@@ -148,14 +186,14 @@ def _evaluate_side_pawns(friendly_pawns, enemy_pawns, enemy_double_attacks, is_w
             shifted_sup = (support << np.uint64(8)) if is_white else (support >> np.uint64(8))
             cond_c = (shifted_sup & ~(enemy_pawns | enemy_double_attacks)) != 0
         if cond_a or cond_b or cond_c:
-            passed |= BB_SQUARES[sq]
+            passed |= _ld_bb_sq(sq)
 
         if support or phalanx:
             mult = 2 + (1 if phalanx else 0) - (1 if opposed else 0)
             mg_score += CONNECTED_BONUS[rel_rank] * mult + CONNECTED_SUPPORT_WEIGHT * count_bits(support)
             v_eg = CONNECTED_BONUS_EG[rel_rank] * mult + CONNECTED_SUPPORT_WEIGHT_EG * count_bits(support)
             eg_score += _trunc_div(v_eg * (rel_rank - 2), 4)
-        elif not (friendly_pawns & ADJACENT_FILES_MASKS[file_idx]):
+        elif not (friendly_pawns & _ld_adj_files(file_idx)):
             mg_score += ISOLATED_PAWN_PENALTY[0]
             eg_score += ISOLATED_PAWN_PENALTY[1]
             if not opposed:
@@ -206,10 +244,12 @@ def evaluate_pawn_structure(piece_bbs, castling_rights, ew):
     return _evaluate_pawn_structure_core_ptr(array_data_ptr(piece_bbs), castling_rights, array_data_ptr(ew))
 
 
-_PAWN_RET_SIG = numba.types.Tuple([numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.uint64, numba.uint64, numba.uint64, numba.uint64,])
+_PAWN_RET_SIG = numba.types.Tuple([numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.int32, numba.uint64, numba.uint64, numba.uint64, numba.uint64])
+_PAWN_MISS_ARGS = (numba.int64, numba.uint64, numba.uint8, numba.int64, numba.int64)
+_call_pawn_miss_sym = make_direct_sym_caller("chess_fn_pawn_miss", _PAWN_RET_SIG, _PAWN_MISS_ARGS)
 
 
-@njit_sig(_PAWN_RET_SIG(numba.int64, numba.uint64, numba.uint8, numba.int64, numba.int64), cache=True, boundscheck=False, fastmath=True, inline='never')
+@njit_sig(_PAWN_RET_SIG(*_PAWN_MISS_ARGS), fn_sym="chess_fn_pawn_miss", cache=True, boundscheck=False, fastmath=True, inline='never')
 def _evaluate_pawn_structure_miss_ptr(pb_ptr, pawn_key, castling_rights, pt_ptr, ew_ptr):
     """Out-of-line pawn structure miss & partial shield update path."""
     piece_bbs = _pb(pb_ptr)
@@ -247,17 +287,23 @@ def _evaluate_pawn_structure_miss_ptr(pb_ptr, pawn_key, castling_rights, pt_ptr,
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
-def evaluate_pawn_structure_ptr(pb_ptr, pawn_key, castling_rights, pt_ptr, ew_ptr):
-    """Inline exact-hit pawn hash probe delegating misses to _evaluate_pawn_structure_miss_ptr."""
-    piece_bbs = _pb(pb_ptr)
+def evaluate_pawn_structure_kings_ptr(pb_ptr, pawn_key, castling_rights, w_ksq, b_ksq, pt_ptr, ew_ptr):
+    """Inline exact-hit pawn hash probe using caller-provided king squares."""
     pt = carray_from_addr(pt_ptr, (262144,), numba_pawn_table_entry_type)
     idx = int(pawn_key & np.uint64(0x3FFFF))
-    w_ksq = get_lsb_index(piece_bbs[5]) if piece_bbs[5] else np.int8(0)
-    b_ksq = get_lsb_index(piece_bbs[11]) if piece_bbs[11] else np.int8(0)
     e = pt[idx]
     if e['keys'] == pawn_key and e['w_king_sq'] == w_ksq and e['b_king_sq'] == b_ksq and e['castling_rights'] == castling_rights:
         return (e['mg'], e['eg'], np.int32(e['w_shield_mg']), np.int32(e['w_shield_eg']), np.int32(e['b_shield_mg']), np.int32(e['b_shield_eg']), e['w_passed'], e['b_passed'], e['w_attacks_span'], e['b_attacks_span'])
-    return _evaluate_pawn_structure_miss_ptr(pb_ptr, pawn_key, castling_rights, pt_ptr, ew_ptr)
+    return _call_pawn_miss_sym(pb_ptr, pawn_key, castling_rights, pt_ptr, ew_ptr)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def evaluate_pawn_structure_ptr(pb_ptr, pawn_key, castling_rights, pt_ptr, ew_ptr):
+    """Inline exact-hit pawn hash probe delegating misses to _evaluate_pawn_structure_miss_ptr."""
+    piece_bbs = _pb(pb_ptr)
+    w_ksq = get_lsb_index(piece_bbs[5]) if piece_bbs[5] else np.int8(0)
+    b_ksq = get_lsb_index(piece_bbs[11]) if piece_bbs[11] else np.int8(0)
+    return evaluate_pawn_structure_kings_ptr(pb_ptr, pawn_key, castling_rights, w_ksq, b_ksq, pt_ptr, ew_ptr)
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
@@ -290,7 +336,7 @@ def evaluate_piece_coordination_ptr(pb_ptr, piece_counts):
             eg_score += sign * (BISHOP_PAIR_BONUS[1] + (openness * BISHOP_PAIR_PAWN_SCALE[1]) // np.int32(16))
         r_tmp = rooks
         while r_tmp:
-            fm = FILE_MASKS[get_lsb_index(r_tmp) & 7]
+            fm = _ld_file_mask(get_lsb_index(r_tmp) & 7)
             if (ours & fm) == np.uint64(0):
                 if (theirs & fm) == np.uint64(0):
                     mg_score += sign * ROOK_ON_OPEN_FILE_BONUS[0]

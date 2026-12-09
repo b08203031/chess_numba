@@ -281,6 +281,7 @@ IMBALANCE_QUADRATIC_THEIRS = np.array([
 IMBALANCE_DIVISOR = 20
 IMBALANCE_SCALE_MG = 53
 IMBALANCE_SCALE_EG = 80
+# --- Search Constants / 搜尋常量 ---
 INFINITY = 32000
 MATE_SCORE = 30000
 MAX_PLY = 128
@@ -530,7 +531,7 @@ BB_SQUARES = np.array([np.uint64(1) << i for i in range(64)], dtype=np.uint64)
 RANK_MASKS = np.array([np.uint64(255) << np.uint64(i * 8) for i in range(8)], dtype=np.uint64)
 DARK_SQUARES = np.uint64(12273903644374837845)
 LIGHT_SQUARES = np.uint64(6172840429334713770)
-TT_SIZE_MB = 128
+TT_SIZE_MB = 512
 BACKWARD_PAWN_PENALTY = np.array([0, 0], dtype=np.int32)
 NOT_A_FILE = ~np.uint64(72340172838076673)
 NOT_H_FILE = ~np.uint64(9259542123273814144)

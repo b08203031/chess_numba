@@ -1,220 +1,185 @@
+"""Hardware bitboard intrinsics, packed mailbox accessors, and ray/zone tables."""
+import sys
 import numpy as np
 import numba as nb
+import llvmlite.binding as _llvm_binding
+from llvmlite import ir as _llvm_ir
 from numba.extending import intrinsic
 from numba import types
 from chess_engine.classical_old.constants import BB_SQUARES
-from chess_engine.classical_old.engine_types import piece_bbs_signature
+from chess_engine.classical_old.engine_types import (
+    piece_bbs_signature,
+    game_state_signature,
+    register_shared_table,
+    make_sym_loader_1d,
+    make_sym_loader_2d,
+)
+from chess_engine.classical_old.transposition_table import array_data_ptr, int_to_ptr
 
-# hardware intrinsic for leading zeros
+_IS_LITTLE_ENDIAN = sys.byteorder == "little"
+
+_CPU_NAME = _llvm_binding.get_host_cpu_name()
+_CPU_FEATS = _llvm_binding.get_host_cpu_features()
+HAS_FAST_BMI2 = bool(_CPU_FEATS.get("bmi2", False)) and not _CPU_NAME.startswith(("znver1", "znver2"))
+
+
 @intrinsic
 def count_leading_zeros(typingctx, val):
+    """LLVM ctlz.i64 hardware intrinsic."""
     def codegen(context, builder, signature, args):
-        val_arg = args[0]
-        # llvm.ctlz.i64(i64 <src>, i1 <is_zero_undef>)
-        # We pass False for is_zero_undef, so it is defined for 0 (returns 64).
-        return builder.ctlz(val_arg, context.get_constant(types.boolean, False))
+        return builder.ctlz(args[0], context.get_constant(types.boolean, False))
+    return types.int64(types.uint64), codegen
 
-    sig = types.int64(types.uint64)
-    return sig, codegen
 
-# hardware intrinsic for trailing zeros
 @intrinsic
 def count_trailing_zeros(typingctx, val):
+    """LLVM cttz.i64 hardware intrinsic (nonzero fast path)."""
     def codegen(context, builder, signature, args):
-        val_arg = args[0]
-        # llvm.cttz.i64(i64 <src>, i1 <is_zero_undef>)
-        # We pass False for is_zero_undef, so it is defined for 0 (returns 64).
-        return builder.cttz(val_arg, context.get_constant(types.boolean, False))
+        return builder.cttz(args[0], context.get_constant(types.boolean, True))
+    return types.int64(types.uint64), codegen
 
-    sig = types.int64(types.uint64)
-    return sig, codegen
 
-# hardware intrinsic for set bits (population count)
 @intrinsic
 def count_set_bits(typingctx, val):
+    """LLVM ctpop.i64 hardware popcount intrinsic returning int32."""
     def codegen(context, builder, signature, args):
-        res = builder.ctpop(args[0])
-        # Return as int32
-        return builder.trunc(res, context.get_data_type(types.int32))
-    sig = types.int32(types.uint64)
-    return sig, codegen
+        return builder.trunc(builder.ctpop(args[0]), context.get_data_type(types.int32))
+    return types.int32(types.uint64), codegen
 
-@nb.njit(nb.int8(nb.uint64), cache=True, inline='always')
+
+@intrinsic
+def pext_u64(typingctx, src, mask):
+    """LLVM x86-64 BMI2 pextq intrinsic."""
+    def codegen(context, builder, signature, args):
+        i64 = _llvm_ir.IntType(64)
+        mod = builder.module
+        fn = mod.globals.get("llvm.x86.bmi.pext.64")
+        if fn is None:
+            fn = _llvm_ir.Function(mod, _llvm_ir.FunctionType(i64, [i64, i64]), name="llvm.x86.bmi.pext.64")
+        return builder.call(fn, [args[0], args[1]])
+    return types.uint64(types.uint64, types.uint64), codegen
+
+
+@nb.njit(nb.int64(nb.uint64), cache=True, inline='always')
 def get_lsb_index(bitboard: np.uint64) -> int:
-    """
-    Uses hardware CTZ (Count Trailing Zeros) intrinsic via LLVM to find LSB index.
-    """
-    if bitboard == 0:
-        return -1
-    return nb.int8(count_trailing_zeros(bitboard))
+    """Return index of least-significant set bit (undefined for 0)."""
+    return count_trailing_zeros(bitboard)
 
-@nb.njit(nb.int8(nb.uint64), cache=True, inline='always')
+
+@nb.njit(nb.int64(nb.uint64), cache=True, inline='always')
 def get_msb_index(bitboard: np.uint64) -> int:
-    """
-    Uses hardware CLZ (Count Leading Zeros) intrinsic via LLVM to find MSB index.
-    """
+    """Return index of most-significant set bit, or -1 if bitboard is 0."""
     if bitboard == 0:
-        return -1
-    return nb.int8(63 - count_leading_zeros(bitboard))
+        return nb.int64(-1)
+    return nb.int64(63 - count_leading_zeros(bitboard))
+
 
 def _init_king_attack_zones(color):
-    """
-    Precomputes the king attack zone for each square on the board, following SF11 logic.
-    The king's position is clamped to B2-G7 to ensure a consistent 3x3 neighborhood.
-    預計算棋盤上每個方格的王攻擊區域，遵循 SF11 邏輯。
-    將王位限制在 B2-G7 以確保穩定的 3x3 鄰域格。
-
-    Args:
-        color (int): Ignored for geometry (kept for signature compatibility).
-
-    Returns:
-        np.array: Array of 64 uint64 bitboards.
-    """
+    """Precompute SF11 3x3 king zones clamped to B2-G7 (including king square)."""
     zones = np.zeros(64, dtype=np.uint64)
     for sq in range(64):
-        rank, file = sq // 8, sq % 8
-        
-        # SF11 Logic: clamp rank and file to [1, 6] (B2 to G7)
-        clamped_rank = max(1, min(6, rank))
-        clamped_file = max(1, min(6, file))
-        
-        zone_bb = np.uint64(0)
-        # Generate 3x3 neighborhood around the clamped coordinate
-        for r in range(clamped_rank - 1, clamped_rank + 2):
-            for f in range(clamped_file - 1, clamped_file + 2):
-                zone_bb |= BB_SQUARES[r * 8 + f]
-        
-        # SF11's kingRing includes the king's square itself. 
-        # No excluding BB_SQUARES[sq] here.
-        zones[sq] = zone_bb
+        cr, cf = max(1, min(6, sq // 8)), max(1, min(6, sq % 8))
+        bb = np.uint64(0)
+        for r in range(cr - 1, cr + 2):
+            for f in range(cf - 1, cf + 2):
+                bb |= BB_SQUARES[r * 8 + f]
+        zones[sq] = bb
     return zones
+
 
 WHITE_KING_ZONES = _init_king_attack_zones(0)
 BLACK_KING_ZONES = WHITE_KING_ZONES
+FILE_MASKS = np.array([sum(BB_SQUARES[r * 8 + f] for r in range(8)) for f in range(8)], dtype=np.uint64)
 
-def _init_file_masks():
-    """
-    預計算每條直線（File）的位元棋盤掩碼。
 
-    Returns:
-        np.array: 大小為 8 的 uint64 陣列，每個元素代表一條直線的掩碼。
-    """
-    masks = np.zeros(8, dtype=np.uint64)
-    for f in range(8):
-        mask = np.uint64(0)
-        for r in range(8):
-            mask |= BB_SQUARES[r * 8 + f]
-        masks[f] = mask
-    return masks
-
-FILE_MASKS = _init_file_masks()
-
-def _init_squares_between():
-    """
-    Pre-computes squares between any two squares on the same rank, file, or diagonal.
-    """
+def _init_geometry_tables():
+    """Precompute ROOK_RAYS, BISHOP_RAYS, SQUARES_BETWEEN, and LINE_BB tables."""
+    rook_rays = np.zeros(64, dtype=np.uint64)
+    bishop_rays = np.zeros(64, dtype=np.uint64)
     sq_between = np.zeros((64, 64), dtype=np.uint64)
+    line_bb = np.zeros((64, 64), dtype=np.uint64)
+
+    for sq in range(64):
+        r, f = sq // 8, sq % 8
+        for k in range(8):
+            if k != r:
+                rook_rays[sq] |= BB_SQUARES[k * 8 + f]
+            if k != f:
+                rook_rays[sq] |= BB_SQUARES[r * 8 + k]
+        for dr, df in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            rr, ff = r + dr, f + df
+            while 0 <= rr < 8 and 0 <= ff < 8:
+                bishop_rays[sq] |= BB_SQUARES[rr * 8 + ff]
+                rr += dr
+                ff += df
+
     for s1 in range(64):
+        r1, f1 = s1 // 8, s1 % 8
         for s2 in range(64):
-            if s1 == s2: continue
-            
-            r1, f1 = s1 // 8, s1 % 8
+            if s1 == s2:
+                continue
             r2, f2 = s2 // 8, s2 % 8
-            
-            if r1 == r2: # Same rank
+            if r1 == r2:
                 df = 1 if f2 > f1 else -1
                 for f in range(f1 + df, f2, df):
                     sq_between[s1, s2] |= BB_SQUARES[r1 * 8 + f]
-            elif f1 == f2: # Same file
+                line_bb[s1, s2] = np.uint64(0xFF) << np.uint64(r1 * 8)
+            elif f1 == f2:
                 dr = 1 if r2 > r1 else -1
                 for r in range(r1 + dr, r2, dr):
                     sq_between[s1, s2] |= BB_SQUARES[r * 8 + f1]
-            elif abs(r1 - r2) == abs(f1 - f2): # Same diagonal
-                dr = 1 if r2 > r1 else -1
-                df = 1 if f2 > f1 else -1
+                line_bb[s1, s2] = FILE_MASKS[f1]
+            elif abs(r1 - r2) == abs(f1 - f2):
+                dr, df = (1 if r2 > r1 else -1), (1 if f2 > f1 else -1)
                 for i in range(1, abs(r1 - r2)):
                     sq_between[s1, s2] |= BB_SQUARES[(r1 + i * dr) * 8 + (f1 + i * df)]
-    return sq_between
+                line = BB_SQUARES[s1]
+                for sign in (1, -1):
+                    r, f = r1 + sign * dr, f1 + sign * df
+                    while 0 <= r < 8 and 0 <= f < 8:
+                        line |= BB_SQUARES[r * 8 + f]
+                        r += sign * dr
+                        f += sign * df
+                line_bb[s1, s2] = line
+    return rook_rays, bishop_rays, sq_between, line_bb
 
-SQUARES_BETWEEN = _init_squares_between()
 
-def _init_rays():
-    """
-    Pre-computes orthogonal and diagonal rays for each square.
-    """
-    rook_rays = np.zeros(64, dtype=np.uint64)
-    bishop_rays = np.zeros(64, dtype=np.uint64)
-    for sq in range(64):
-        r, f = sq // 8, sq % 8
-        # Rook rays
-        for r_curr in range(r + 1, 8): rook_rays[sq] |= BB_SQUARES[r_curr * 8 + f]
-        for r_curr in range(r - 1, -1, -1): rook_rays[sq] |= BB_SQUARES[r_curr * 8 + f]
-        for f_curr in range(f + 1, 8): rook_rays[sq] |= BB_SQUARES[r * 8 + f_curr]
-        for f_curr in range(f - 1, -1, -1): rook_rays[sq] |= BB_SQUARES[r * 8 + f_curr]
-        # Bishop rays
-        for i in range(1, 8):
-            if r+i < 8 and f+i < 8: bishop_rays[sq] |= BB_SQUARES[(r+i)*8 + (f+i)]
-            if r+i < 8 and f-i >= 0: bishop_rays[sq] |= BB_SQUARES[(r+i)*8 + (f-i)]
-            if r-i >= 0 and f+i < 8: bishop_rays[sq] |= BB_SQUARES[(r-i)*8 + (f+i)]
-            if r-i >= 0 and f-i >= 0: bishop_rays[sq] |= BB_SQUARES[(r-i)*8 + (f-i)]
-    return rook_rays, bishop_rays
+ROOK_RAYS, BISHOP_RAYS, SQUARES_BETWEEN, LINE_BB = _init_geometry_tables()
 
-ROOK_RAYS, BISHOP_RAYS = _init_rays()
 
-def _init_line_bb():
-    """
-    Pre-computes LINE_BB[64][64] for O(1) pin legality checks.
-    
-    LINE_BB[sq1][sq2] returns the full line (rank, file, or diagonal) containing
-    both sq1 and sq2 if they are collinear, or 0 if not.
-    
-    This differs from SQUARES_BETWEEN which only contains squares strictly between
-    two endpoints (excluding endpoints themselves).
-    
-    Used in SF18-style Position::legal():
-        !(blockers_for_king(us) & from) || line_bb(from, to) & pieces(us, KING)
-    """
-    line_bb = np.zeros((64, 64), dtype=np.uint64)
-    for sq1 in range(64):
-        r1, f1 = sq1 // 8, sq1 % 8
-        for sq2 in range(64):
-            if sq1 == sq2:
-                continue
-            r2, f2 = sq2 // 8, sq2 % 8
-            
-            if r1 == r2:
-                # Same rank — full rank line
-                for f in range(8):
-                    line_bb[sq1, sq2] |= BB_SQUARES[r1 * 8 + f]
-            elif f1 == f2:
-                # Same file — full file line
-                for r in range(8):
-                    line_bb[sq1, sq2] |= BB_SQUARES[r * 8 + f1]
-            elif abs(r1 - r2) == abs(f1 - f2):
-                # Same diagonal — full diagonal line
-                dr = 1 if r2 > r1 else -1
-                df = 1 if f2 > f1 else -1
-                # Walk in both directions from sq1 along the diagonal
-                r, f = r1, f1
-                while 0 <= r < 8 and 0 <= f < 8:
-                    line_bb[sq1, sq2] |= BB_SQUARES[r * 8 + f]
-                    r += dr
-                    f += df
-                r, f = r1 - dr, f1 - df
-                while 0 <= r < 8 and 0 <= f < 8:
-                    line_bb[sq1, sq2] |= BB_SQUARES[r * 8 + f]
-                    r -= dr
-                    f -= df
-    return line_bb
+def _init_king_ring_masks():
+    """Precompute bitmasks of squares at each Chebyshev distance d (0..7) from king_sq."""
+    rings = np.zeros((64, 8), dtype=np.uint64)
+    for ksq in range(64):
+        kr, kf = ksq >> 3, ksq & 7
+        for sq in range(64):
+            d = max(abs((sq >> 3) - kr), abs((sq & 7) - kf))
+            rings[ksq, d] |= BB_SQUARES[sq]
+    return rings
 
-LINE_BB = _init_line_bb()
+
+KING_RING_MASKS = _init_king_ring_masks()
+
+register_shared_table("chess_old_rook_rays", ROOK_RAYS)
+register_shared_table("chess_old_bishop_rays", BISHOP_RAYS)
+register_shared_table("chess_old_sq_between", SQUARES_BETWEEN)
+register_shared_table("chess_old_line_bb", LINE_BB)
+register_shared_table("chess_old_king_zones", WHITE_KING_ZONES)
+register_shared_table("chess_old_file_masks", FILE_MASKS)
+register_shared_table("chess_old_king_ring_masks", KING_RING_MASKS)
+
+_ld_rook_ray = make_sym_loader_1d("chess_old_rook_rays", types.uint64)
+_ld_bishop_ray = make_sym_loader_1d("chess_old_bishop_rays", types.uint64)
+_ld_sq_between = make_sym_loader_2d("chess_old_sq_between", 64, types.uint64)
+_ld_line_bb = make_sym_loader_2d("chess_old_line_bb", 64, types.uint64)
+_ld_king_zone = make_sym_loader_1d("chess_old_king_zones", types.uint64)
+_ld_file_mask = make_sym_loader_1d("chess_old_file_masks", types.uint64)
+_ld_king_ring = make_sym_loader_2d("chess_old_king_ring_masks", 8, types.uint64)
+
 
 @nb.njit(nb.int8(piece_bbs_signature, nb.uint8, nb.uint8), cache=True, inline='always')
 def find_piece_type_on_square_side(piece_bbs, square, side):
-    """
-    Finds the piece type on a square, but only for the given side (0=White, 1=Black).
-    Reduces the search space from 12 to 6 bitboards.
-    """
+    """Return piece index (0-5 or 6-11) on square for side, or -1 if absent."""
     bb_square = BB_SQUARES[square]
     start = 0 if side == 0 else 6
     for piece_type in range(start, start + 6):
@@ -222,9 +187,48 @@ def find_piece_type_on_square_side(piece_bbs, square, side):
             return nb.int8(piece_type)
     return nb.int8(-1)
 
+
 @nb.njit(nb.int32(nb.uint64), cache=True, inline='always')
 def count_bits(bb: np.uint64) -> np.int32:
-    """
-    Uses hardware POPCNT intrinsic via LLVM to find the number of set bits.
-    """
+    """Return population count of bb via hardware popcnt."""
     return count_set_bits(bb)
+
+
+@nb.njit(nb.int8(nb.int64, nb.int64), cache=True, inline='always', boundscheck=False)
+def mb_get_ptr(gs_ptr, sq):
+    """Single-byte Zero-NRT read of int8 mailbox[sq] packed at game_state + 80."""
+    if _IS_LITTLE_ENDIAN:
+        return int_to_ptr(gs_ptr + np.int64(80), np.int8)[sq]
+    gs_u64 = int_to_ptr(gs_ptr, np.uint64)
+    return nb.int8((gs_u64[10 + (sq >> 3)] >> np.uint64((sq & 7) << 3)) & np.uint64(0xFF))
+
+
+@nb.njit(nb.void(nb.int64, nb.int64, nb.int8), cache=True, inline='always', boundscheck=False)
+def mb_set_ptr(gs_ptr, sq, val):
+    """Single-byte Zero-NRT write of int8 mailbox[sq] packed at game_state + 80."""
+    if _IS_LITTLE_ENDIAN:
+        int_to_ptr(gs_ptr + np.int64(80), np.int8)[sq] = val
+        return
+    gs_u64 = int_to_ptr(gs_ptr, np.uint64)
+    idx = 10 + (sq >> 3)
+    sh = np.uint64((sq & 7) << 3)
+    gs_u64[idx] = (gs_u64[idx] & ~(np.uint64(0xFF) << sh)) | (np.uint64(np.uint8(val)) << sh)
+
+
+@nb.njit(nb.int8(game_state_signature, nb.int64), cache=True, inline='always', boundscheck=False)
+def mb_get(game_state, sq):
+    """Zero-NRT register read of int8 mailbox[sq] packed inside game_state[10:18]."""
+    if _IS_LITTLE_ENDIAN:
+        return int_to_ptr(array_data_ptr(game_state) + np.int64(80), np.int8)[sq]
+    return nb.int8((game_state[10 + (sq >> 3)] >> np.uint64((sq & 7) << 3)) & np.uint64(0xFF))
+
+
+@nb.njit(nb.void(game_state_signature, nb.int64, nb.int8), cache=True, inline='always', boundscheck=False)
+def mb_set(game_state, sq, val):
+    """Zero-NRT register write of int8 mailbox[sq] packed inside game_state[10:18]."""
+    if _IS_LITTLE_ENDIAN:
+        int_to_ptr(array_data_ptr(game_state) + np.int64(80), np.int8)[sq] = val
+        return
+    idx = 10 + (sq >> 3)
+    sh = np.uint64((sq & 7) << 3)
+    game_state[idx] = (game_state[idx] & ~(np.uint64(0xFF) << sh)) | (np.uint64(np.uint8(val)) << sh)

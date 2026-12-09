@@ -689,4 +689,27 @@ Warm 剩餘 **~85 s** 當時幾乎全是 **每 process 重編 `_search` + `quies
 1. **零 NRT raw pointer 與傳遞性內聯快取陷阱**：`_see_ge_core_raw` / `store_tt_raw` 等無 `inline='never'` 的函式會被直接內聯進 `search.*.nbc`；修改此類被內聯被呼叫者後若未帶 `--clear-cache`（或清除 caller `.nb[ic]`），Numba 會沿用舊的 `search.*.nbc`。`parallel_warmup --clear-cache` 與修正 `tuner/sync_constants_snapshot.py` 支援 `@njit_sig` 後即可確保傳遞性失效一致。
 2. **L0 級微小延遲累加突破 2.00x**：在已消去 NRT 之後，單一 `store_tt_raw` 雙迴圈、`depth < LMR_MIN_DEPTH` 虛無裁剪多餘歷史讀取、`iterative_deepening_search` 的 Python→`@njit` 包裝切換與 3 層迴圈 `trunc_div` 合計節省約 `200+ ms`（約 `+12%` 相對加速），將 1T NPS 自 `1.990x` 推升至 **`2.116x`** 同時完全保持 `50/50` 搜尋樹等價。
 
+---
+
+### 6.15 M6 冷編譯減半、零例外 LLVM 分派與可讀性修復量測（2026-12-09）
+
+> [!NOTE]
+> 在 M5（`a789983`）之上完成 **M6**：
+> - **零例外直呼與唯讀查表整合**：`engine_types.py` `make_direct_sym_caller` / `make_indirect_caller` 改 emit 零例外 `nounwind` LLVM 呼叫（配置 `1B` `ret_ptr` 相容 `types.void`、`excinfoptr=NULL` 移除每呼叫邊 `excinfo` `alloca` 與例外分支），並將 7 個 SWAR 評估表（`KNIGHT_MOB_P`..`PASSED_P`）並入 `_RO_BLOB`（`ROOK_ATTACKS.nbytes` 維持 `819,200 B`）。
+> - **搜尋／評估／走法產生熱路徑重構**：`search.py` 導入 `RP_NODE_STATE`（`256 B/ply`）與 `RP_EVAL_SCRATCH`（`140 × uint64` L1 連續 `ply_hashes` 快速重複過濾 `_fast_is_repetition_raw`）、抽離 `_search_preloop_prune_raw` / `_qs_in_check_raw` / `_search_lmr_research_raw` / `_search_finalize_node_raw`、QSearch 將 `_is_in_check_raw` 延後至 TT cutoff 後執行、SWAR `4× int16` `_age_history_tables_jit`；`evaluation.py` 重新融合單一 `_evaluate_amt_ks_ptr`（`eval_full_miss` 由 `332.0 ns` 降至 `227.8 ns`）並經 A/B 實測移除多餘 `eval_cache` 探測；`board_operations.py` 抽離冷路徑 `_make_special_move_raw` / `_unmake_special_move_raw`；`search_heuristics.py` 拆出 `_score_quiet_check_bonus_ptr` 並收斂 `_score_quiets_raw` 迴圈；`transposition_table.py` 4-way TT 以 `literal_unroll` 展開；`parallel_warmup.py` 精簡 DAG 依賴並在等待期預先匯入主行程模組。
+> - **程式碼可讀性與 PEP 8 恢復**：清零 15 個修改檔的 `;` 串聯多語句（`semis=0`），補齊公開函式 docstring 與關鍵段註解、`CRCRLF=0`、`ast.parse` 22 檔全過；`chess_engine/classical_old/` 全程凍結未改動。
+
+| 項目 | 實測結果 |
+| :--- | :--- |
+| **行數統計（`chess_engine/classical/*.py`）** | 共 22 檔 **`10,061` 行**（`search.py` `2,623`、`move_generator.py` `1,041`、`evaluation.py` `958`、`engine_types.py` `883`、`search_heuristics.py` `680`、`endgame.py` `603`、`constants.py` `541`、`board_operations.py` `444`、`pawns.py` `355`、`parallel_warmup.py` `348`、`transposition_table.py` `348`），`semis=0`、`ast.parse` `22/22` 通過、`CRCRLF=0`。 |
+| **拓撲 DAG 平行 Cold 編譯**（`python -u -m chess_engine.classical.parallel_warmup --clear-cache --workers 4`） | 清 `253` 檔後總計 **`50.49s`**（先前實測 `49.89s`，達成 **`<= 50.5s`**，較 M5 `101.10s` **`-50.1%`**、較 M1 `393.66s` **`-87.2%`**）：`DAG [_search_raw]=23.92s`、`DAG [eval_amt]=18.01s`、`DAG [_quiescence_search_raw]=16.21s`、`DAG [preloop_prune]=13.05s`、`DAG [endgame]=9.62s`、`DAG [evaluation]=5.23s`、`DAG [search_heuristics]=3.23s`、`DAG [search_tail]=0.91s`、`Verify (load_and_warmup)=5.52s`；產出 **`253`** 個 `.nb[ic]`（**`11.10 MiB`**）、**`warnings=0`**。 |
+| **Warm 跨進程重載與 `.nbc` 稽核** | `import=2.47s`、`warmup_search_jit=0.12s`、總計 **`2.59s`**、`warnings=0`、`ROOK_ATTACKS.nbytes=819,200`；8 大熱核心（`_search_raw`、`_quiescence_search_raw`、`_search_preloop_prune_raw`、`_search_lmr_research_raw`、`_search_finalize_node_raw`、`_lazy_smp_helper_loop_jit`、`_evaluate_position_raw`、`_evaluate_amt_ks_ptr`）皆 **`sigs=1, hits=1, misses=0`**；`129` 個 `.nbc` 檔案 **`b".numba.unresolved$" = 0`**。 |
+| **搜尋樹等價與 50 FEN Depth-13**（對照凍結 `classical_old/`，`verify_parity_50_d13.py --mode parity --depth 13`） | **`50/50`（`0` 誤差）**，總節點數 `3,994,366`；1T 實測 New **`1,234,318` NPS**（`3.24s`）vs Old **`553,877` NPS**（`7.21s`），比值 **`2.229x`**（較 M5 `2.116x` 再增 `+5.3%`）。 |
+| **Kiwipete 元件微基準（Batch 4 量測）** | `eval_amt_ks=207.6ns`、`eval_full_miss=227.8ns`（較 Batch 3 `332.0ns` `-31.4%`）、`gen_caps+quiets=60.8ns`、`score_quiets_ply0=185.4ns`、`make+unmake_quiet=19.7ns`、`probe_tt_snapshot=1.0ns`。 |
+| **Perft depth 5（`tests/perft.py run-tests`）** | **5/5 PASSED**：`startpos=4,865,609`、`kiwipete=193,690,690`（`1.518s`, `127.6M NPS`）、`Position 3=674,624`、`Position 4=15,833,292`、`Position 5=89,941,194`。 |
+| **核心 5 套件 `pytest` 單進程批次** | **`73 passed in 29.92s`**（`test_search_core_contracts.py`、`test_endgame_conformance.py`、`test_phase4_sf11_alignment.py`、`test_pinned_eval_geometry.py`、`test_tunable_eval_parity.py`）。 |
+
+**M6 關鍵觀察與數值上限說明：**
+* **100% 位元等價下的 Numba JIT 單核上限**：平行冷編譯已透過圖拆解與多進程調度順利減半（`101.10s → 49.89–50.49s`）；而在保留 `50/50` 位元級搜尋樹等價（含全部 HCE 計算項、TT 邏輯、LMR/SEE/history 規則）下，Batch 4 的 2-process RIP 取樣顯示時間分散於 Eval（`~22.5%`）、Search/QS 控制流（`~30.2%`）、SEE/Repetition/Scorer/MoveGen/MakeUnmake（各 `3–6%`）與外層準備迴圈，單核 NPS 達 **`1.23M`（`2.229x` Old）**，距離 `2.19M` 雙倍目標受限於無損失搜尋演算法總指令數與 Python/Numba 框架常態開銷。
+
 （後續請在表格**追加**列，勿覆寫歷史數字；若方法變更請在 §5 註明。）

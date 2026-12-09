@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import difflib
 import argparse
@@ -16,9 +17,10 @@ def get_py_files(directory):
 
 def normalize_imports(content, to_old=False):
     if to_old:
-        return content.replace('chess_engine.classical.', 'chess_engine.classical_old.')
-    else:
-        return content.replace('chess_engine.classical_old.', 'chess_engine.classical.')
+        out = re.sub(r'\bchess_engine\.classical\b', 'chess_engine.classical_old', content)
+        return re.sub(r'(["\'])chess_(?!engine\b)', r'\1chess_old_', out)
+    out = re.sub(r'\bchess_engine\.classical_old\b', 'chess_engine.classical', content)
+    return re.sub(r'(["\'])chess_old_', r'\1chess_', out)
 
 
 def _section_from_marker(content, marker=SEARCH_CONSTANTS_MARKER):

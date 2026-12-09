@@ -7,7 +7,13 @@ from llvmlite import ir as _llvm_ir
 from numba.extending import intrinsic
 from numba import types
 from chess_engine.classical.constants import BB_SQUARES
-from chess_engine.classical.engine_types import piece_bbs_signature, game_state_signature
+from chess_engine.classical.engine_types import (
+    piece_bbs_signature,
+    game_state_signature,
+    register_shared_table,
+    make_sym_loader_1d,
+    make_sym_loader_2d,
+)
 from chess_engine.classical.transposition_table import array_data_ptr, int_to_ptr
 
 _IS_LITTLE_ENDIAN = sys.byteorder == "little"
@@ -139,6 +145,36 @@ def _init_geometry_tables():
 
 
 ROOK_RAYS, BISHOP_RAYS, SQUARES_BETWEEN, LINE_BB = _init_geometry_tables()
+
+
+def _init_king_ring_masks():
+    """Precompute bitmasks of squares at each Chebyshev distance d (0..7) from king_sq."""
+    rings = np.zeros((64, 8), dtype=np.uint64)
+    for ksq in range(64):
+        kr, kf = ksq >> 3, ksq & 7
+        for sq in range(64):
+            d = max(abs((sq >> 3) - kr), abs((sq & 7) - kf))
+            rings[ksq, d] |= BB_SQUARES[sq]
+    return rings
+
+
+KING_RING_MASKS = _init_king_ring_masks()
+
+register_shared_table("chess_rook_rays", ROOK_RAYS)
+register_shared_table("chess_bishop_rays", BISHOP_RAYS)
+register_shared_table("chess_sq_between", SQUARES_BETWEEN)
+register_shared_table("chess_line_bb", LINE_BB)
+register_shared_table("chess_king_zones", WHITE_KING_ZONES)
+register_shared_table("chess_file_masks", FILE_MASKS)
+register_shared_table("chess_king_ring_masks", KING_RING_MASKS)
+
+_ld_rook_ray = make_sym_loader_1d("chess_rook_rays", types.uint64)
+_ld_bishop_ray = make_sym_loader_1d("chess_bishop_rays", types.uint64)
+_ld_sq_between = make_sym_loader_2d("chess_sq_between", 64, types.uint64)
+_ld_line_bb = make_sym_loader_2d("chess_line_bb", 64, types.uint64)
+_ld_king_zone = make_sym_loader_1d("chess_king_zones", types.uint64)
+_ld_file_mask = make_sym_loader_1d("chess_file_masks", types.uint64)
+_ld_king_ring = make_sym_loader_2d("chess_king_ring_masks", 8, types.uint64)
 
 
 @nb.njit(nb.int8(piece_bbs_signature, nb.uint8, nb.uint8), cache=True, inline='always')

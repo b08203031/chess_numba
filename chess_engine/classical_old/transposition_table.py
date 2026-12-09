@@ -1,513 +1,348 @@
-# chess_engine/transposition_table.py
+"""Transposition table layout, lockless XOR checksum verification, and 4-way replacement."""
+import llvmlite.binding as _llvm_binding
 import numpy as np
 import numba as nb
+from llvmlite import ir as _llvm_ir
+from numba import types
+from numba.core import cgutils
+from numba.extending import intrinsic
+from numba.np.arrayobj import make_array
 from chess_engine.classical_old.constants import TT_SIZE_MB, MATE_IN_MAX_PLY
 
-# 1. Define constants for TT entry flags / 定義置換表項目標誌的常量
+
+def _resolve_elem_ty(dtype_t):
+    return dtype_t.dtype if isinstance(dtype_t, types.DTypeSpec) else dtype_t.instance_type
+
+
+@intrinsic
+def int_to_ptr(typingctx, addr_t, dtype_t):
+    """Cast an int64/uint64 address to a Numba CPointer without NRT."""
+    ptr_ty = types.CPointer(_resolve_elem_ty(dtype_t))
+    sig = ptr_ty(addr_t, dtype_t)
+    def codegen(context, builder, sig, args):
+        i64 = context.get_value_type(types.int64)
+        addr = args[0] if args[0].type == i64 else builder.sext(args[0], i64)
+        return builder.inttoptr(addr, context.get_value_type(ptr_ty))
+    return sig, codegen
+
+
+@intrinsic
+def carray_from_addr(typingctx, addr_t, shape_t, dtype_t):
+    """Construct an unmanaged C-contiguous Array (meminfo=NULL) for scalar or record dtypes."""
+    elem_ty = _resolve_elem_ty(dtype_t)
+    ary_ty = types.Array(elem_ty, len(shape_t), "C")
+    sig = ary_ty(addr_t, shape_t, dtype_t)
+    def codegen(context, builder, sig, args):
+        addr, shape_val, _ = args
+        ary = make_array(ary_ty)(context, builder)
+        ll_elem = context.get_data_type(elem_ty)
+        data_ptr = builder.inttoptr(addr, ll_elem.as_pointer())
+        shapes = cgutils.unpack_tuple(builder, shape_val)
+        itemsize = context.get_abi_sizeof(ll_elem)
+        intp_t = context.get_value_type(types.intp)
+        strides, cur = [], intp_t(itemsize)
+        for s in reversed(shapes):
+            strides.append(cur)
+            cur = builder.mul(cur, s)
+        strides.reverse()
+        context.populate_array(ary, data=data_ptr, shape=shapes, strides=strides, itemsize=intp_t(itemsize), meminfo=cgutils.get_null_value(ary.meminfo.type), parent=cgutils.get_null_value(ary.parent.type))
+        return ary._getvalue()
+    return sig, codegen
+
+
+@intrinsic
+def array_data_ptr(typingctx, arr_t):
+    """Extract raw data pointer of an Array or CPointer as int64 with zero NRT refcounting."""
+    sig = types.int64(arr_t)
+    if isinstance(arr_t, types.CPointer):
+        def codegen(context, builder, sig, args):
+            return builder.ptrtoint(args[0], context.get_value_type(types.int64))
+        return sig, codegen
+    def codegen(context, builder, sig, args):
+        return builder.ptrtoint(make_array(arr_t)(context, builder, args[0]).data, context.get_value_type(types.int64))
+    return sig, codegen
+
+
+@intrinsic
+def _prefetch_r0(typingctx, addr_t):
+    """Emit hardware prefetcht0 (read, temporal locality 3, data cache) for int64 address."""
+    sig = types.void(addr_t)
+    def codegen(context, builder, sig, args):
+        i8p, i32, mod = _llvm_ir.IntType(8).as_pointer(), _llvm_ir.IntType(32), builder.module
+        fn = mod.globals.get("llvm.prefetch.p0i8") or _llvm_ir.Function(mod, _llvm_ir.FunctionType(_llvm_ir.VoidType(), [i8p, i32, i32, i32]), name="llvm.prefetch.p0i8")
+        builder.call(fn, [builder.inttoptr(args[0], i8p), _llvm_ir.Constant(i32, 0), _llvm_ir.Constant(i32, 3), _llvm_ir.Constant(i32, 1)])
+        return context.get_dummy_value()
+    return sig, codegen
+
+
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
+def prefetch_tt_raw(tt_ptr, tt_len, zobrist_key):
+    """Prefetch the 64-byte 4-way TT bucket cache line for zobrist_key."""
+    if tt_len >= 4:
+        base = np.int64(((np.uint64(zobrist_key) >> np.uint64(32)) & np.uint64((tt_len >> 2) - 1)) << np.uint64(2))
+        _prefetch_r0(tt_ptr + (base << np.int64(4)))
+
 TT_FLAG_NONE = 0
-TT_FLAG_EXACT = 1  # Exact score (score is between alpha and beta) / 精確分數（分數在 alpha 和 beta 之間）
-TT_FLAG_ALPHA = 2  # Upper bound (score <= alpha), an ALL-node / 上界（分數 <= alpha），所有節點（ALL-node）
-TT_FLAG_BETA = 3   # Lower bound (score >= beta), a CUT-node / 下界（分數 >= beta），截斷節點（CUT-node）
+TT_FLAG_EXACT = 1
+TT_FLAG_ALPHA = 2
+TT_FLAG_BETA = 3
 
-# 2. Define the data type (dtype) for a transposition table entry / 定義置換表項目的數據類型
-# Total size: 4 (key) + 2 (score) + 2 (static_eval) + 1 (depth) + 1 (flag) + 1 (generation) + 1 (is_pv) + 2 (best_move) + 2 (padding) = 16 bytes
-# Using 16 bytes ensures optimal memory alignment on 64-bit systems.
-tt_entry_dtype = np.dtype([
-    ('key', np.uint32),        # 32-bit Zobrist hash key (compressed) / 32位 Zobrist 哈希鍵值
-    ('score', np.int16),       # Evaluation score / 評估分數
-    ('static_eval', np.int16), # Static evaluation / 靜態評估分數
-    ('depth', np.uint8),       # Search depth / 搜尋深度
-    ('flag', np.uint8),        # Node type flag (Exact, Alpha, Beta) / 節點類型標誌
-    ('generation', np.uint8),  # Generation ID for aging / 用於老化的世代 ID
-    ('is_pv', np.bool_),       # PV node flag / 主變例節點標誌
-    ('best_move', np.uint16),  # Best move found at this node / 此節點找到的最佳移動
-    ('padding', np.uint8, 2)   # Padding for exactly 16-byte alignment / 用於完全 16 字節對齊的填充 (2 bytes)
-])
-
-# Convert the NumPy dtype to a Numba-compatible type / 將 NumPy dtype 轉換為 Numba 兼容類型
+# 16-byte aligned TT entry
+tt_entry_dtype = np.dtype([('key', np.uint32), ('score', np.int16), ('static_eval', np.int16), ('depth', np.uint8), ('flag', np.uint8), ('generation', np.uint8), ('is_pv', np.bool_), ('best_move', np.uint16), ('padding', np.uint8, 2),])
 numba_tt_entry_type = nb.from_dtype(tt_entry_dtype)
 
-# Create a global, "empty" entry to return on a TT miss for Numba type stability
-# 創建一個全局的「空」項目，以便在未命中置換表時返回，確保 Numba 類型穩定性
 _EMPTY_TT_ENTRY = np.zeros(1, dtype=tt_entry_dtype)[0]
 _EMPTY_TT_ENTRY['flag'] = TT_FLAG_NONE
-_EMPTY_TT_ENTRY['static_eval'] = 32767 # Use maximum int16 to represent "no static eval recorded"
+_EMPTY_TT_ENTRY['static_eval'] = 32767
 _EMPTY_TT_ENTRY['is_pv'] = False
 
+
 def create_transposition_table(size_mb):
-    """
-    根據指定的 MB 大小初始化置換表。
-    為了優化效能，將項目數量限制為 2 的冪次方，以便使用位元運算進行索引。
-    
-    Args:
-        size_mb (int): 置換表的大小（MB）。
-        
-    Returns:
-        np.ndarray: 置換表陣列。
-    """
-    entry_size_bytes = tt_entry_dtype.itemsize
-    total_bytes = size_mb * 1024 * 1024
-    max_entries = total_bytes // entry_size_bytes
-    
-    # Find the largest power of 2 less than or equal to max_entries
-    # 找到小於或等於 max_entries 的最大 2 的冪次方
-    if max_entries <= 0:
-        num_entries = 0
-    else:
-        num_entries = 1 << (max_entries.bit_length() - 1)
-        
-    transposition_table = np.zeros(num_entries, dtype=tt_entry_dtype)
-    transposition_table['static_eval'] = 32767
-    return transposition_table
+    """Allocate a power-of-two 4-way associative TT bounded by size_mb."""
+    max_entries = (size_mb * 1024 * 1024) // tt_entry_dtype.itemsize
+    num_entries = 0 if max_entries <= 0 else (1 << (max_entries.bit_length() - 1))
+    tt = np.zeros(num_entries, dtype=tt_entry_dtype)
+    tt['static_eval'] = 32767
+    return tt
+
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
 def _compute_tt_checksum(key32, score, static_eval, depth, flag, best_move, is_pv):
-    """
-    Compute 16-bit lockless XOR checksum for a TT entry.
-    Stored in padding[0] (low byte) and padding[1] (high byte) to detect torn reads
-    under concurrent Lazy SMP access without changing the 16-byte entry layout.
-    """
+    """Compute 16-bit lockless XOR checksum stored in padding[0..1]."""
     k = np.uint32(key32)
     k_fold = np.uint16(k & np.uint32(0xFFFF)) ^ np.uint16(k >> np.uint32(16))
-    s_u16 = np.uint16(np.int16(score))
-    se_u16 = np.uint16(np.int16(static_eval))
     df_u16 = np.uint16(np.uint8(depth)) | (np.uint16(np.uint8(flag)) << np.uint16(8))
-    bm_u16 = np.uint16(best_move)
     pv_u16 = np.uint16(1) if is_pv else np.uint16(0)
-    return k_fold ^ s_u16 ^ se_u16 ^ df_u16 ^ bm_u16 ^ pv_u16 ^ np.uint16(0x9E37)
+    return k_fold ^ np.uint16(np.int16(score)) ^ np.uint16(np.int16(static_eval)) ^ df_u16 ^ np.uint16(best_move) ^ pv_u16 ^ np.uint16(0x9E37)
+
+
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
+def _read_verified_slot(tt, idx, key32):
+    """Read slot fields and verify flag range + 16-bit lockless XOR checksum."""
+    e_flag = np.uint8(tt[idx]['flag'])
+    e_score = np.int16(tt[idx]['score'])
+    e_se = np.int16(tt[idx]['static_eval'])
+    e_depth = np.uint8(tt[idx]['depth'])
+    e_gen = np.uint8(tt[idx]['generation'])
+    e_bm = np.uint16(tt[idx]['best_move'])
+    e_pv = bool(tt[idx]['is_pv'])
+    chk = np.uint16(tt[idx]['padding'][0]) | (np.uint16(tt[idx]['padding'][1]) << np.uint16(8))
+    valid = (e_flag <= TT_FLAG_BETA) and (chk == _compute_tt_checksum(key32, e_score, e_se, e_depth, e_flag, e_bm, e_pv))
+    return valid, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv
+
+
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
+def _write_tt_entry(tt, idx, key32, depth_u8, score_i16, static_eval_i16, flag_u8, gen_u8, best_move_u16, is_pv_b):
+    """Write a 16B TT slot together with its 16-bit XOR checksum."""
+    chk = _compute_tt_checksum(key32, score_i16, static_eval_i16, depth_u8, flag_u8, best_move_u16, is_pv_b)
+    tt[idx]['key'], tt[idx]['depth'], tt[idx]['score'], tt[idx]['static_eval'] = key32, depth_u8, score_i16, static_eval_i16
+    tt[idx]['flag'], tt[idx]['generation'], tt[idx]['best_move'], tt[idx]['is_pv'] = flag_u8, gen_u8, best_move_u16, is_pv_b
+    tt[idx]['padding'][0], tt[idx]['padding'][1] = np.uint8(chk & np.uint16(0xFF)), np.uint8(chk >> np.uint16(8))
 
 
 @nb.njit(cache=True, nogil=True)
 def clear_transposition_table(tt):
-    """
-    清除置換表中的所有項目，將每個欄位設置為零。
-    
-    Args:
-        tt (np.ndarray): 置換表。
-    """
+    """Reset all TT slots to empty (static_eval = 32767)."""
     for i in range(len(tt)):
-        tt[i]['key'] = np.uint32(0)
-        tt[i]['score'] = np.int16(0)
-        tt[i]['static_eval'] = np.int16(32767)
-        tt[i]['depth'] = np.uint8(0)
-        tt[i]['flag'] = np.uint8(0)
-        tt[i]['generation'] = np.uint8(0)
-        tt[i]['best_move'] = np.uint16(0)
-        tt[i]['is_pv'] = False
-        tt[i]['padding'][0] = np.uint8(0)
-        tt[i]['padding'][1] = np.uint8(0)
+        tt[i]['key'], tt[i]['score'], tt[i]['static_eval'] = np.uint32(0), np.int16(0), np.int16(32767)
+        tt[i]['depth'], tt[i]['flag'], tt[i]['generation'], tt[i]['best_move'], tt[i]['is_pv'] = np.uint8(0), np.uint8(0), np.uint8(0), np.uint16(0), False
+        tt[i]['padding'][0] = tt[i]['padding'][1] = np.uint8(0)
+
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def hashfull(tt, current_generation):
-    """
-    計算置換表的使用率（以千分比表示，0 到 1000）。
-    掃描前 1000 個 bucket (共 4000 個 entry) 中，
-    屬於當前世代且已被佔用的項目數量。
-    """
-    num_buckets = len(tt) >> 2
-    scan_buckets = min(1000, num_buckets)
-    if scan_buckets <= 0:
-        return 0
-        
+    """Return TT fill rate (per-mille, 0..1000) across first 1000 4-entry buckets."""
+    scan_buckets = min(1000, len(tt) >> 2)
+    if scan_buckets <= 0: return 0
     cnt = 0
     for i in range(scan_buckets):
         base = i << 2
         for j in range(4):
-            entry = tt[base + j]
-            if entry['flag'] != TT_FLAG_NONE:
-                if entry['generation'] == current_generation:
-                    cnt += 1
-                    
+            slot = base + j
+            if tt[slot]['flag'] != TT_FLAG_NONE and tt[slot]['generation'] == current_generation:
+                cnt += 1
     return (cnt * 1000) // (scan_buckets << 2)
+
+
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
+def _pack_tt_words(key32, depth_u8, score_i16, se_i16, flag_u8, gen_u8, bm_u16, is_pv_b):
+    """Pack a 16B little-endian TT entry into two uint64 words with XOR checksum."""
+    chk = _compute_tt_checksum(key32, score_i16, se_i16, depth_u8, flag_u8, bm_u16, is_pv_b)
+    lo = (np.uint64(np.uint32(key32)) | (np.uint64(np.uint16(score_i16)) << np.uint64(32)) | (np.uint64(np.uint16(se_i16)) << np.uint64(48)))
+    pv_b = np.uint64(1) if is_pv_b else np.uint64(0)
+    hi = (np.uint64(np.uint8(depth_u8)) | (np.uint64(np.uint8(flag_u8)) << np.uint64(8)) | (np.uint64(np.uint8(gen_u8)) << np.uint64(16)) | (pv_b << np.uint64(24)) | (np.uint64(np.uint16(bm_u16)) << np.uint64(32)) | (np.uint64(chk) << np.uint64(48)))
+    return lo, hi
+
+
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
+def _verify_tt_words(lo, hi, key32):
+    """Unpack two uint64 TT words and verify flag range and XOR checksum."""
+    e_score = np.int16(np.uint16((lo >> np.uint64(32)) & np.uint64(0xFFFF)))
+    e_se = np.int16(np.uint16(lo >> np.uint64(48)))
+    e_depth = np.uint8(hi & np.uint64(0xFF))
+    e_flag = np.uint8((hi >> np.uint64(8)) & np.uint64(0xFF))
+    e_gen = np.uint8((hi >> np.uint64(16)) & np.uint64(0xFF))
+    e_pv = ((hi >> np.uint64(24)) & np.uint64(0xFF)) != np.uint64(0)
+    e_bm = np.uint16((hi >> np.uint64(32)) & np.uint64(0xFFFF))
+    chk = np.uint16(hi >> np.uint64(48))
+    valid = (e_flag <= TT_FLAG_BETA) and (chk == _compute_tt_checksum(key32, e_score, e_se, e_depth, e_flag, e_bm, e_pv))
+    return valid, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv
+
+
+@nb.njit(nb.void(nb.int64, nb.int64, nb.uint64, nb.int64), cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
+def penalize_tt_raw(tt_ptr, tt_len, zobrist_key, penalty):
+    """Zero-NRT two-word register TT depth penalty for zobrist_key (clamped at 0)."""
+    if tt_len < 4: return
+    tt_u64 = int_to_ptr(tt_ptr, np.uint64)
+    zk = np.uint64(zobrist_key)
+    base = np.int64(((zk >> np.uint64(32)) & np.uint64((tt_len >> 2) - 1)) << np.uint64(2))
+    key32 = np.uint32(zk)
+    for i in range(4):
+        w = (base + i) << 1
+        lo = tt_u64[w]
+        if np.uint32(lo) == key32:
+            hi = tt_u64[w + 1]
+            if np.uint8((hi >> np.uint64(8)) & np.uint64(0xFF)) == TT_FLAG_NONE: continue
+            valid, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv = _verify_tt_words(lo, hi, key32)
+            if valid:
+                new_depth = np.uint8(max(0, int(e_depth) - int(penalty)))
+                if new_depth != e_depth:
+                    tt_u64[w], tt_u64[w + 1] = _pack_tt_words(key32, new_depth, e_score, e_se, e_flag, e_gen, e_bm, e_pv)
+            break
+
+
+if penalize_tt_raw.signatures:
+    _pt_cres = penalize_tt_raw.overloads[penalize_tt_raw.signatures[0]]
+    _llvm_binding.add_symbol("chess_old_fn_penalize_tt", int(_pt_cres.library.get_pointer_to_function(_pt_cres.fndesc.llvm_func_name)))
+
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def penalize_tt(tt, zobrist_key, penalty):
-    """
-    降低與 zobrist_key 匹配的置換表項目的深度。
-    """
-    if len(tt) < 4:
-        return
-    num_buckets_minus_1 = np.uint64((len(tt) >> 2) - 1)
-    base_index = np.int64(((zobrist_key >> np.uint64(32)) & num_buckets_minus_1) << np.uint64(2))
-    key32 = np.uint32(zobrist_key)
-    for i in range(4):
-        idx = base_index + i
-        e_key = np.uint32(tt[idx]['key'])
-        if e_key == key32:
-            e_score = np.int16(tt[idx]['score'])
-            e_static_eval = np.int16(tt[idx]['static_eval'])
-            e_depth = np.uint8(tt[idx]['depth'])
-            e_flag = np.uint8(tt[idx]['flag'])
-            e_gen = np.uint8(tt[idx]['generation'])
-            e_best_move = np.uint16(tt[idx]['best_move'])
-            e_is_pv = bool(tt[idx]['is_pv'])
-            p0 = np.uint8(tt[idx]['padding'][0])
-            p1 = np.uint8(tt[idx]['padding'][1])
-            if e_flag == TT_FLAG_NONE:
-                continue
-            if e_flag > TT_FLAG_BETA:
-                break
-            stored_chk = np.uint16(p0) | (np.uint16(p1) << np.uint16(8))
-            expected_chk = _compute_tt_checksum(
-                key32,
-                e_score,
-                e_static_eval,
-                e_depth,
-                e_flag,
-                e_best_move,
-                e_is_pv,
-            )
-            if stored_chk != expected_chk:
-                break
-            new_depth_i = int(e_depth) - int(penalty)
-            if new_depth_i < 0:
-                new_depth_i = 0
-            new_depth = np.uint8(new_depth_i)
-            if new_depth != e_depth:
-                chk = _compute_tt_checksum(
-                    key32,
-                    e_score,
-                    e_static_eval,
-                    new_depth,
-                    e_flag,
-                    e_best_move,
-                    e_is_pv,
-                )
-                tt[idx]['key'] = key32
-                tt[idx]['depth'] = new_depth
-                tt[idx]['score'] = e_score
-                tt[idx]['static_eval'] = e_static_eval
-                tt[idx]['flag'] = e_flag
-                tt[idx]['generation'] = e_gen
-                tt[idx]['best_move'] = e_best_move
-                tt[idx]['is_pv'] = e_is_pv
-                tt[idx]['padding'][0] = np.uint8(chk & np.uint16(0xFF))
-                tt[idx]['padding'][1] = np.uint8(chk >> np.uint16(8))
-            break
+    """Reduce stored TT depth for zobrist_key by penalty (clamped at 0)."""
+    penalize_tt_raw(array_data_ptr(tt), len(tt), np.uint64(zobrist_key), np.int64(penalty))
+
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
 def probe_tt(tt, zobrist_key):
-    """
-    在置換表 (Bucket=4) 中查找項目。
-    使用位元與運算 (&) 提取雜湊桶索引以提高效能。
-    
-    Args:
-        tt (np.ndarray): 置換表。
-        zobrist_key (np.uint64): 當前局面的 Zobrist 哈希鍵值。
-        
-    Returns:
-        tuple: 置換表項目。如果未命中，則返回空項目。
-    """
-    if len(tt) < 4:
-        return _EMPTY_TT_ENTRY
-        
-    num_buckets_minus_1 = np.uint64((len(tt) >> 2) - 1)
-    # The TT is allocated as a power-of-two number of 4-entry buckets.
-    # Use the high 32 bits for the bucket and the low 32 bits as the lock key:
-    # this avoids the expensive 64x64 mul_hi index computation on every probe.
-    base_index = np.int64(((zobrist_key >> np.uint64(32)) & num_buckets_minus_1) << np.uint64(2))
-    
+    """Probe 4-way TT bucket; returns matching entry record or _EMPTY_TT_ENTRY."""
+    if len(tt) < 4: return _EMPTY_TT_ENTRY
+    base = np.int64(((zobrist_key >> np.uint64(32)) & np.uint64((len(tt) >> 2) - 1)) << np.uint64(2))
     key32 = np.uint32(zobrist_key)
     for i in range(4):
-        entry = tt[base_index + i]
+        idx = base + i
+        entry = tt[idx]
         if entry['key'] == key32:
-            flag = entry['flag']
-            if flag == TT_FLAG_NONE:
-                return entry
-            if flag > TT_FLAG_BETA:
-                return _EMPTY_TT_ENTRY
-            stored_chk = np.uint16(entry['padding'][0]) | (np.uint16(entry['padding'][1]) << np.uint16(8))
-            expected_chk = _compute_tt_checksum(
-                key32,
-                entry['score'],
-                entry['static_eval'],
-                entry['depth'],
-                flag,
-                entry['best_move'],
-                entry['is_pv'],
-            )
-            if stored_chk != expected_chk:
-                return _EMPTY_TT_ENTRY
-            return entry
-
+            if entry['flag'] == TT_FLAG_NONE: return entry
+            valid, _, _, _, _, _, _, _ = _read_verified_slot(tt, idx, key32)
+            return entry if valid else _EMPTY_TT_ENTRY
     return _EMPTY_TT_ENTRY
 
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
-def probe_tt_snapshot(tt, zobrist_key):
-    """
-    Lockless thread-safe TT probe that snapshots entry fields into local scalar registers
-    and verifies the 16-bit XOR checksum before returning.
-    Returns (flag, depth, score, static_eval, is_pv, best_move).
-    """
-    if len(tt) < 4:
-        return np.uint8(TT_FLAG_NONE), np.int32(0), np.int32(0), np.int16(32767), False, np.uint16(0)
-
-    num_buckets_minus_1 = np.uint64((len(tt) >> 2) - 1)
-    base_index = np.int64(((zobrist_key >> np.uint64(32)) & num_buckets_minus_1) << np.uint64(2))
-    key32 = np.uint32(zobrist_key)
-
-    for i in range(4):
-        idx = base_index + i
-        e_key = np.uint32(tt[idx]['key'])
-        if e_key == key32:
-            e_score = np.int16(tt[idx]['score'])
-            e_static_eval = np.int16(tt[idx]['static_eval'])
-            e_depth = np.uint8(tt[idx]['depth'])
-            e_flag = np.uint8(tt[idx]['flag'])
-            e_best_move = np.uint16(tt[idx]['best_move'])
-            e_is_pv = bool(tt[idx]['is_pv'])
-            p0 = np.uint8(tt[idx]['padding'][0])
-            p1 = np.uint8(tt[idx]['padding'][1])
-            if e_flag == TT_FLAG_NONE:
-                continue
-            if e_flag > TT_FLAG_BETA:
-                return np.uint8(TT_FLAG_NONE), np.int32(0), np.int32(0), np.int16(32767), False, np.uint16(0)
-            stored_chk = np.uint16(p0) | (np.uint16(p1) << np.uint16(8))
-            expected_chk = _compute_tt_checksum(
-                key32,
-                e_score,
-                e_static_eval,
-                e_depth,
-                e_flag,
-                e_best_move,
-                e_is_pv,
-            )
-            if stored_chk != expected_chk:
-                return np.uint8(TT_FLAG_NONE), np.int32(0), np.int32(0), np.int16(32767), False, np.uint16(0)
-            return e_flag, np.int32(e_depth), np.int32(e_score), e_static_eval, e_is_pv, e_best_move
-
+def probe_tt_snapshot_raw(tt_ptr, tt_len, zobrist_key):
+    """Zero-NRT lockless unrolled 4-way scalar-snapshot TT probe."""
+    if tt_len >= 4:
+        tt_u64 = int_to_ptr(tt_ptr, np.uint64)
+        zk = np.uint64(zobrist_key)
+        base = np.int64(((zk >> np.uint64(32)) & np.uint64((tt_len >> 2) - 1)) << np.uint64(2))
+        key32 = np.uint32(zk)
+        for i in nb.literal_unroll((0, 1, 2, 3)):
+            w = (base + i) << 1
+            lo = tt_u64[w]
+            if np.uint32(lo) == key32:
+                hi = tt_u64[w + 1]
+                if np.uint8((hi >> np.uint64(8)) & np.uint64(0xFF)) == TT_FLAG_NONE: continue
+                valid, e_flag, e_depth, e_score, e_se, _, e_bm, e_pv = _verify_tt_words(lo, hi, key32)
+                if not valid: break
+                return e_flag, np.int32(e_depth), np.int32(e_score), e_se, e_pv, e_bm
     return np.uint8(TT_FLAG_NONE), np.int32(0), np.int32(0), np.int16(32767), False, np.uint16(0)
+
+
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
+def probe_tt_snapshot(tt, zobrist_key):
+    """Lockless scalar-snapshot TT probe with XOR checksum check."""
+    return probe_tt_snapshot_raw(array_data_ptr(tt), len(tt), zobrist_key)
 
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def probe_tt_best_move(tt, zobrist_key):
-    """Pure-Python-safe TT lookup returning scalar (flag, best_move) without np.record boxing."""
-    if len(tt) < 4:
-        return np.uint8(TT_FLAG_NONE), np.uint16(0)
-
-    zk = np.uint64(zobrist_key)
-    num_buckets_minus_1 = np.uint64((len(tt) >> 2) - 1)
-    base_index = np.int64(((zk >> np.uint64(32)) & num_buckets_minus_1) << np.uint64(2))
-    key32 = np.uint32(zk)
-
-    for i in range(4):
-        idx = base_index + i
-        e_key = np.uint32(tt[idx]['key'])
-        if e_key == key32:
-            e_score = np.int16(tt[idx]['score'])
-            e_static_eval = np.int16(tt[idx]['static_eval'])
-            e_depth = np.uint8(tt[idx]['depth'])
-            e_flag = np.uint8(tt[idx]['flag'])
-            e_best_move = np.uint16(tt[idx]['best_move'])
-            e_is_pv = bool(tt[idx]['is_pv'])
-            p0 = np.uint8(tt[idx]['padding'][0])
-            p1 = np.uint8(tt[idx]['padding'][1])
-            if e_flag == TT_FLAG_NONE:
-                return np.uint8(TT_FLAG_NONE), e_best_move
-            if e_flag > TT_FLAG_BETA:
-                return np.uint8(TT_FLAG_NONE), np.uint16(0)
-            stored_chk = np.uint16(p0) | (np.uint16(p1) << np.uint16(8))
-            expected_chk = _compute_tt_checksum(
-                key32,
-                e_score,
-                e_static_eval,
-                e_depth,
-                e_flag,
-                e_best_move,
-                e_is_pv,
-            )
-            if stored_chk != expected_chk:
-                return np.uint8(TT_FLAG_NONE), np.uint16(0)
-            return e_flag, e_best_move
-
+    """Pure-Python-safe TT lookup returning (flag, best_move) without np.record boxing."""
+    if len(tt) >= 4:
+        zk = np.uint64(zobrist_key)
+        base = np.int64(((zk >> np.uint64(32)) & np.uint64((len(tt) >> 2) - 1)) << np.uint64(2))
+        key32 = np.uint32(zk)
+        for i in range(4):
+            idx = base + i
+            if np.uint32(tt[idx]['key']) == key32:
+                e_flag = np.uint8(tt[idx]['flag'])
+                e_bm = np.uint16(tt[idx]['best_move'])
+                if e_flag == TT_FLAG_NONE: return np.uint8(TT_FLAG_NONE), e_bm
+                valid, e_flag, _, _, _, _, e_bm, _ = _read_verified_slot(tt, idx, key32)
+                return (e_flag, e_bm) if valid else (np.uint8(TT_FLAG_NONE), np.uint16(0))
     return np.uint8(TT_FLAG_NONE), np.uint16(0)
 
-@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
-def store_tt(tt, zobrist_key, depth, score, static_eval, flag, best_move, current_generation, is_pv=False):
-    """
-    使用 Stockfish 風格的 4-Way Set Associative (四路組相聯) 策略存取置換表，並套用智能替換決策。
-    
-    Args:
-        tt (np.ndarray): 置換表。
-        zobrist_key (np.uint64): Zobrist 哈希鍵值。
-        depth (int): 當前搜尋深度。
-        score (int): 評估分數。
-        static_eval (int): 靜態評估分數。
-        flag (int): 節點標誌（EXACT, ALPHA, BETA）。
-        best_move (int): 最佳移動。
-        current_generation (int): 當前搜尋世代。
-        is_pv (bool): 是否為主變例節點。
-    """
-    if len(tt) < 4:
-        return
-        
-    num_buckets_minus_1 = np.uint64((len(tt) >> 2) - 1)
-    # Match probe_tt(): power-of-two bucket mask using high key bits.
-    base_index = np.int64(((zobrist_key >> np.uint64(32)) & num_buckets_minus_1) << np.uint64(2))
+
+@nb.njit(nb.void(nb.int64, nb.int64, nb.uint64, nb.int64, nb.int64, nb.int16, nb.int64, nb.uint16, nb.uint8, nb.boolean), cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
+def store_tt_raw(tt_ptr, tt_len, zobrist_key, depth, score, static_eval, flag, best_move, current_generation, is_pv):
+    """Zero-NRT two-word register 4-way TT store with Stockfish-style replacement and aging."""
+    if tt_len < 4: return
+    tt_u64 = int_to_ptr(tt_ptr, np.uint64)
+    base = np.int64(((zobrist_key >> np.uint64(32)) & np.uint64((tt_len >> 2) - 1)) << np.uint64(2))
     key32 = np.uint32(zobrist_key)
     gen_u8 = np.uint8(current_generation)
-    
-    # 1. 尋找完全相同的局面 (Exact Match)
-    for i in range(4):
-        idx = base_index + i
-        e_key = np.uint32(tt[idx]['key'])
-        e_flag = np.uint8(tt[idx]['flag'])
-        if e_key == key32 and e_flag != TT_FLAG_NONE:
-            e_score = np.int16(tt[idx]['score'])
-            e_static_eval = np.int16(tt[idx]['static_eval'])
-            e_depth = np.uint8(tt[idx]['depth'])
-            e_gen = np.uint8(tt[idx]['generation'])
-            e_best_move = np.uint16(tt[idx]['best_move'])
-            e_is_pv = bool(tt[idx]['is_pv'])
-            p0 = np.uint8(tt[idx]['padding'][0])
-            p1 = np.uint8(tt[idx]['padding'][1])
 
-            stored_chk = np.uint16(p0) | (np.uint16(p1) << np.uint16(8))
-            expected_chk = _compute_tt_checksum(
-                key32,
-                e_score,
-                e_static_eval,
-                e_depth,
-                e_flag,
-                e_best_move,
-                e_is_pv,
-            )
-            e_valid = (e_flag <= TT_FLAG_BETA) and (stored_chk == expected_chk)
-
+    empty_w, replace_w, min_val = np.int64(-1), base << 1, 999999
+    for i in nb.literal_unroll((0, 1, 2, 3)):
+        w = (base + i) << 1
+        lo, hi = tt_u64[w], tt_u64[w + 1]
+        e_flag_raw = np.uint8((hi >> np.uint64(8)) & np.uint64(0xFF))
+        if e_flag_raw == TT_FLAG_NONE:
+            if empty_w < 0:
+                empty_w = w
+            continue
+        if np.uint32(lo) == key32:
+            e_valid, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv = _verify_tt_words(lo, hi, key32)
+            bm_u16 = np.uint16(best_move)
             if not e_valid:
-                replace = True
-                final_best_move = np.uint16(best_move)
+                replace, final_bm = True, bm_u16
             else:
-                # 優先保留舊有最佳步，如果新的沒有的話
-                final_best_move = np.uint16(best_move)
-                if final_best_move == 0:
-                    final_best_move = e_best_move
-                    
-                # 決定是否覆寫：Stockfish 覆寫規則（Bug #3: depth=0 不可覆寫深層有效條目）
-                replace = False
-                if flag == TT_FLAG_EXACT and (depth > 0 or e_depth == 0):
-                    replace = True
-                elif e_gen != gen_u8:
-                    replace = True
-                else:
-                    # PV nodes get a +2 virtual depth bonus to protect them from being overwritten
-                    existing_pv_bonus = 2 if e_is_pv else 0
-                    new_pv_bonus = 2 if is_pv else 0
-                    if int(depth) + new_pv_bonus > int(e_depth) + existing_pv_bonus - 4:
-                        replace = True
-                
+                final_bm = e_bm if bm_u16 == 0 else bm_u16
+                replace = ((flag == TT_FLAG_EXACT and (depth > 0 or e_depth == 0)) or e_gen != gen_u8 or (int(depth) + (2 if is_pv else 0) > int(e_depth) + (2 if e_pv else 0) - 4))
             if replace:
-                d_u8 = np.uint8(depth)
-                s_i16 = np.int16(score)
-                if static_eval != 32767:
-                    se_i16 = np.int16(static_eval)
-                elif e_valid:
-                    se_i16 = e_static_eval
-                else:
-                    se_i16 = np.int16(32767)
-                f_u8 = np.uint8(flag)
-                pv_b = bool(is_pv)
-                chk = _compute_tt_checksum(key32, s_i16, se_i16, d_u8, f_u8, final_best_move, pv_b)
-                tt[idx]['key'] = key32
-                tt[idx]['depth'] = d_u8
-                tt[idx]['score'] = s_i16
-                tt[idx]['static_eval'] = se_i16
-                tt[idx]['flag'] = f_u8
-                tt[idx]['generation'] = gen_u8
-                tt[idx]['best_move'] = final_best_move
-                tt[idx]['is_pv'] = pv_b
-                tt[idx]['padding'][0] = np.uint8(chk & np.uint16(0xFF))
-                tt[idx]['padding'][1] = np.uint8(chk >> np.uint16(8))
+                se_i16 = np.int16(static_eval) if static_eval != 32767 else (e_se if e_valid else np.int16(32767))
+                tt_u64[w], tt_u64[w + 1] = _pack_tt_words(key32, np.uint8(depth), np.int16(score), se_i16, np.uint8(flag), gen_u8, final_bm, bool(is_pv))
             else:
-                new_se = e_static_eval
-                new_depth = e_depth
-                new_bm = e_best_move
-                updated = False
-                if static_eval != 32767 and e_static_eval == 32767:
-                    new_se = np.int16(static_eval)
-                    updated = True
-                bm_u16 = np.uint16(best_move)
-                if bm_u16 != 0 and flag != TT_FLAG_ALPHA:
-                    if e_best_move == 0 or (depth > 0 and e_flag == TT_FLAG_ALPHA):
-                        if new_bm != bm_u16:
-                            new_bm = bm_u16
-                            updated = True
-                # Secondary aging. Important for elementary mate finding.
-                if e_depth >= 8 and e_flag != TT_FLAG_EXACT:
-                    if abs(np.int32(e_score)) >= MATE_IN_MAX_PLY:
-                        aged_depth = np.uint8(int(e_depth) - 1)
-                        if aged_depth != new_depth:
-                            new_depth = aged_depth
-                            updated = True
+                new_se, new_depth, new_bm, updated = e_se, e_depth, e_bm, False
+                if static_eval != 32767 and e_se == 32767:
+                    new_se, updated = np.int16(static_eval), True
+                if bm_u16 != 0 and flag != TT_FLAG_ALPHA and (e_bm == 0 or (depth > 0 and e_flag == TT_FLAG_ALPHA)) and new_bm != bm_u16:
+                    new_bm, updated = bm_u16, True
+                if e_depth >= 8 and e_flag != TT_FLAG_EXACT and abs(np.int32(e_score)) >= MATE_IN_MAX_PLY:
+                    aged_depth = np.uint8(int(e_depth) - 1)
+                    if aged_depth != new_depth:
+                        new_depth, updated = aged_depth, True
                 if updated:
-                    chk = _compute_tt_checksum(
-                        key32,
-                        e_score,
-                        new_se,
-                        new_depth,
-                        e_flag,
-                        new_bm,
-                        e_is_pv,
-                    )
-                    tt[idx]['key'] = key32
-                    tt[idx]['depth'] = new_depth
-                    tt[idx]['score'] = e_score
-                    tt[idx]['static_eval'] = new_se
-                    tt[idx]['flag'] = e_flag
-                    tt[idx]['generation'] = e_gen
-                    tt[idx]['best_move'] = new_bm
-                    tt[idx]['is_pv'] = e_is_pv
-                    tt[idx]['padding'][0] = np.uint8(chk & np.uint16(0xFF))
-                    tt[idx]['padding'][1] = np.uint8(chk >> np.uint16(8))
-            return # 找到並處理完相符局面，直接退出
-            
-    # 2. 如果沒有找到完全相同的局面 (雜湊碰撞 Collision)，進入替換評估 (Replacement Strategy)
-    replace_idx = base_index
-    min_replace_value = 999999
-    
-    for i in range(4):
-        idx = base_index + i
-        c_flag = np.uint8(tt[idx]['flag'])
-        
-        # 空位無條件優先使用，避免 QSearch (depth=0) 或跨世代時誤覆寫有效項目
-        if c_flag == TT_FLAG_NONE:
-            replace_idx = idx
-            break
-        
-        # 計算相對老化程度
-        c_gen = np.uint8(tt[idx]['generation'])
-        age = (int(gen_u8) - int(c_gen) + 256) & 255
-        if age > 15:
-            age = 15  # 簡化的世代老化權重
-            
-        # PV nodes get a virtual depth bonus of 2, making them harder to replace
-        existing_pv_bonus = 2 if bool(tt[idx]['is_pv']) else 0
-        
-        # 由於深度是無符號整數(uint8)，計算 replace_value 時需轉為有符號整數(int)處理負數情況
-        replace_value = int(tt[idx]['depth']) + existing_pv_bonus - age * 8
-        
-        # 找到取代價值最小的項目（包含空位，因其深度為 0，能自然獲得極低的 replace_value）
-        if replace_value < min_replace_value:
-            min_replace_value = replace_value
-            replace_idx = idx
+                    tt_u64[w], tt_u64[w + 1] = _pack_tt_words(key32, new_depth, e_score, new_se, e_flag, e_gen, new_bm, e_pv)
+            return
+        if empty_w < 0:
+            e_depth_i = int(hi & np.uint64(0xFF))
+            e_gen_i = int((hi >> np.uint64(16)) & np.uint64(0xFF))
+            e_pv_b = ((hi >> np.uint64(24)) & np.uint64(0xFF)) != np.uint64(0)
+            age = min(15, (int(gen_u8) - e_gen_i + 256) & 255)
+            rv = e_depth_i + (2 if e_pv_b else 0) - age * 8
+            if rv < min_val:
+                min_val, replace_w = rv, w
 
-    # 執行最終替換 (因為非吻合點，不保留舊的最佳步)
-    d_u8 = np.uint8(depth)
-    s_i16 = np.int16(score)
-    se_i16 = np.int16(static_eval)
-    f_u8 = np.uint8(flag)
-    gen_u8 = np.uint8(current_generation)
-    bm_u16 = np.uint16(best_move)
-    pv_b = bool(is_pv)
-    chk = _compute_tt_checksum(key32, s_i16, se_i16, d_u8, f_u8, bm_u16, pv_b)
-    tt[replace_idx]['key'] = key32
-    tt[replace_idx]['depth'] = d_u8
-    tt[replace_idx]['score'] = s_i16
-    tt[replace_idx]['static_eval'] = se_i16
-    tt[replace_idx]['flag'] = f_u8
-    tt[replace_idx]['generation'] = gen_u8
-    tt[replace_idx]['best_move'] = bm_u16
-    tt[replace_idx]['is_pv'] = pv_b
-    tt[replace_idx]['padding'][0] = np.uint8(chk & np.uint16(0xFF))
-    tt[replace_idx]['padding'][1] = np.uint8(chk >> np.uint16(8))
+    dst_w = empty_w if empty_w >= 0 else replace_w
+    tt_u64[dst_w], tt_u64[dst_w + 1] = _pack_tt_words(key32, np.uint8(depth), np.int16(score), np.int16(static_eval), np.uint8(flag), gen_u8, np.uint16(best_move), bool(is_pv))
+
+
+if store_tt_raw.signatures:
+    _st_cres = store_tt_raw.overloads[store_tt_raw.signatures[0]]
+    _llvm_binding.add_symbol("chess_old_fn_store_tt", int(_st_cres.library.get_pointer_to_function(_st_cres.fndesc.llvm_func_name)))
+
+
+@nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
+def store_tt(tt, zobrist_key, depth, score, static_eval, flag, best_move, current_generation, is_pv=False):
+    """Store search/qsearch result in 4-way TT delegating to zero-NRT store_tt_raw."""
+    store_tt_raw(array_data_ptr(tt), len(tt), np.uint64(zobrist_key), np.int64(depth), np.int64(score), np.int16(static_eval), np.int64(flag), np.uint16(best_move), np.uint8(current_generation), bool(is_pv))

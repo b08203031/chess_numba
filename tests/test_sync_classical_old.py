@@ -29,7 +29,10 @@ class TestSyncClassicalOld(unittest.TestCase):
                 encoding='utf-8',
             )
             (new_dir / 'evaluation.py').write_text(
-                'from chess_engine.classical.constants import EVAL_WEIGHT\n',
+                'from chess_engine.classical.constants import EVAL_WEIGHT\n'
+                'from chess_engine.classical import move_generator as mg\n'
+                'SYM_A = "chess_ro_blob"\n'
+                'SYM_B = \'chess_fn_eval_pos\'\n',
                 encoding='utf-8',
             )
             (old_dir / 'evaluation.py').write_text(
@@ -46,7 +49,10 @@ class TestSyncClassicalOld(unittest.TestCase):
             self.assertNotIn('EVAL_WEIGHT = 2', old_constants)
             self.assertEqual(
                 (old_dir / 'evaluation.py').read_text(encoding='utf-8'),
-                'from chess_engine.classical_old.constants import EVAL_WEIGHT\n',
+                'from chess_engine.classical_old.constants import EVAL_WEIGHT\n'
+                'from chess_engine.classical_old import move_generator as mg\n'
+                'SYM_A = "chess_old_ro_blob"\n'
+                'SYM_B = \'chess_old_fn_eval_pos\'\n',
             )
 
             with contextlib.redirect_stdout(io.StringIO()):

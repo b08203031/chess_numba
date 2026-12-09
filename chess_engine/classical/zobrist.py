@@ -1,8 +1,15 @@
 """Polyglot Zobrist keys, Rule50 GHI key mixing, and SF19 Cuckoo repetition tables."""
 import numpy as np
 import numba
+from numba import types
 from chess_engine.classical.bitboard_utils import get_lsb_index
-from chess_engine.classical.engine_types import piece_bbs_signature, game_state_signature
+from chess_engine.classical.engine_types import (
+    piece_bbs_signature,
+    game_state_signature,
+    register_shared_table,
+    make_sym_loader_1d,
+    make_sym_loader_2d,
+)
 
 WHITE, BLACK = 0, 1
 
@@ -29,13 +36,20 @@ RULE50_KEYS = np.array([
     0x8b1fa043d5962e7c, 0x3a9c7b41e80df265, 0x0e5d3a982c7f14b6,
 ], dtype=np.uint64)
 
+register_shared_table("chess_psq_keys", PIECE_SQUARE_KEYS)
+register_shared_table("chess_rule50_keys", RULE50_KEYS)
+_ld_psq_key = make_sym_loader_2d("chess_psq_keys", 64, types.uint64)
+_ld_rule50_key = make_sym_loader_1d("chess_rule50_keys", types.uint64)
+
+
 @numba.njit(numba.uint64(numba.uint64, numba.int64), cache=True, inline='always')
 def get_tt_key(raw_key: np.uint64, halfmove_clock: int) -> np.uint64:
     """Fold rule50 bucket into Zobrist key at halfmove >= 14 for TT GHI protection."""
     if halfmove_clock < 14:
         return raw_key
     bucket = min((halfmove_clock - 14) >> 3, 11)
-    return raw_key ^ RULE50_KEYS[bucket]
+    return raw_key ^ _ld_rule50_key(bucket)
+
 
 EN_PASSANT_FILE_KEYS = np.array([
     0x70cc73d90bc26e24, 0xe21a6b35df0c3ad7, 0x003a93d8b2806962, 0x1c99ded33cb890a1,
@@ -49,6 +63,12 @@ CASTLING_RIGHTS_KEYS = np.array([
     0xbb8885e26cbaed69, 0x8a5f982c08082e79, 0x4aed3065b3336cf9, 0x7b3a2dabd781afe9,
 ], dtype=np.uint64)
 
+register_shared_table("chess_ep_keys", EN_PASSANT_FILE_KEYS)
+register_shared_table("chess_castle_keys", CASTLING_RIGHTS_KEYS)
+_ld_ep_key = make_sym_loader_1d("chess_ep_keys", types.uint64)
+_ld_castle_key = make_sym_loader_1d("chess_castle_keys", types.uint64)
+
+
 @numba.jit(numba.uint64(piece_bbs_signature, game_state_signature), nopython=True, cache=True)
 def compute_initial_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.uint64:
     """Compute initial Polyglot-compatible Zobrist hash (including valid EP check)."""
@@ -57,9 +77,9 @@ def compute_initial_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.ui
     for piece_type in range(12):
         bb = piece_bbs[piece_type]
         while bb != 0:
-            zobrist_key ^= PIECE_SQUARE_KEYS[piece_type, get_lsb_index(bb)]
+            zobrist_key ^= _ld_psq_key(piece_type, get_lsb_index(bb))
             bb &= np.uint64(bb - 1)
-    zobrist_key ^= CASTLING_RIGHTS_KEYS[castling_rights]
+    zobrist_key ^= _ld_castle_key(castling_rights)
 
     if en_passant_square != 64:
         ep_file, ep_rank = en_passant_square & np.uint64(7), en_passant_square >> np.uint64(3)
@@ -72,7 +92,7 @@ def compute_initial_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.ui
             if ep_file < 7:
                 adj_mask |= np.uint64(1) << (pawn_sq + np.uint64(1))
             if (our_pawns & adj_mask) != np.uint64(0):
-                zobrist_key ^= EN_PASSANT_FILE_KEYS[ep_file]
+                zobrist_key ^= _ld_ep_key(ep_file)
 
     if side_to_move == WHITE:
         zobrist_key ^= SIDE_TO_MOVE_KEY
@@ -125,3 +145,7 @@ def _init_cuckoo_tables():
 
 
 CUCKOO_KEYS, CUCKOO_MOVES = _init_cuckoo_tables()
+register_shared_table("chess_cuckoo_keys", CUCKOO_KEYS)
+register_shared_table("chess_cuckoo_moves", CUCKOO_MOVES)
+_ld_cuckoo_key = make_sym_loader_1d("chess_cuckoo_keys", types.uint64)
+_ld_cuckoo_move = make_sym_loader_1d("chess_cuckoo_moves", types.uint16)

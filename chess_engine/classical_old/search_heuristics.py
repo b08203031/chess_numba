@@ -1,10 +1,8 @@
+"""Search move ordering, gravity histories, LMR reduction, and repetition / Cuckoo detection."""
 import numba
 import numpy as np
 
-from chess_engine.classical_old.move import (
-    get_to_square, get_from_square, get_special_move_flag, get_promotion_piece,
-    SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_PROMOTION,
-)
+from chess_engine.classical_old.move import (get_to_square, get_from_square, get_special_move_flag, get_promotion_piece, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_PROMOTION)
 from chess_engine.classical_old.constants import (
     SCORE_TT_MOVE, BB_SQUARES, NO_MOVE,
     CAPTURE_ORDER_VICTIM_MULT, CAPTURE_ORDER_AGGRESSOR_MULT,
@@ -19,152 +17,120 @@ from chess_engine.classical_old.constants import (
     HISTORY_PAWN_BONUS_NUM, HISTORY_PAWN_MALUS_NUM, HISTORY_PAWN_SCALE_DEN,
     HISTORY_PAWN_MALUS_THRESHOLD, ENABLE_CHECK_SEE_GATE,
     LPH_ORDER_SCALE, QUIET_THREAT_BY_LESSER_MULT,
-    TUNE_ORDER_KILLER_1, TUNE_ORDER_COUNTER, TUNE_CHECK_SEE_THR,
-    LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
+    QUIET_ORDER_KILLER_1, QUIET_ORDER_COUNTER, CHECK_SEE_THRESHOLD,
+    LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS, LOW_PLY_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
     HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN,
     LMR_REDUCTION_BASE_ADD, LMR_NOT_IMP_DEN, LMR_NOT_IMP_NUM,
     LMR_TABLE_SCALE_PERCENT, PAWN_KEY_INDEX, PAWN_HISTORY_MASK,
     QS_EVASION_CAPTURE_BUCKET, QS_EVASION_QUIET_CLAMP,
-    DIAG_MAIN_SCORE_GEOMETRY_REBUILD,
 )
-from chess_engine.classical_old.see import _see_ge_jit
-from chess_engine.classical_old.bitboard_utils import (
-    find_piece_type_on_square_side, get_lsb_index, SQUARES_BETWEEN,
-)
-from chess_engine.classical_old.zobrist import CUCKOO_KEYS, CUCKOO_MOVES, SIDE_TO_MOVE_KEY
-from chess_engine.classical_old.engine_types import search_context_type
-from chess_engine.classical_old.move_generator import (
-    KNIGHT_ATTACKS, get_bishop_attacks, get_rook_attacks, PAWN_ATTACKS
-)
+from chess_engine.classical_old.see import _see_ge_ptr
+from chess_engine.classical_old.bitboard_utils import get_lsb_index, SQUARES_BETWEEN, mb_get_ptr, _ld_sq_between
+from chess_engine.classical_old.zobrist import CUCKOO_KEYS, CUCKOO_MOVES, SIDE_TO_MOVE_KEY, _ld_cuckoo_key, _ld_cuckoo_move
+from chess_engine.classical_old.move_generator import KNIGHT_ATTACKS, get_bishop_attacks, get_rook_attacks, PAWN_ATTACKS, _ld_knight_att, _ld_pawn_att
 from chess_engine.classical_old.engine_types import (
-    piece_bbs_signature, occupancy_bbs_signature, game_state_signature,
-    search_context_type
+    piece_bbs_signature, occupancy_bbs_signature, game_state_signature, search_context_type,
+    _pb, _ob, _gs, _ptrs, _ctx_ss, int_to_ptr, array_data_ptr, as_ctx_ptr, njit_sig,
+    make_direct_sym_caller, _ld_mg_mat, _ld_reduction, _ld_bb_sq,
+    RP_HIST, RP_GHIST, RP_SS, RP_CONT_HIST, RP_LPH, RP_PAWN_HIST, RP_BFLY, RP_CAP_HIST,
+    RP_GHIST_COUNT, RP_ZERO_CONT, FN_SCORE_QUIETS,
 )
+
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def trunc_div(n, d):
     return n // d if n >= 0 else -(-n // d)
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _apply_gravity(cur, bonus, limit):
+    cb = min(max(bonus, -limit), limit)
+    return np.int32(cur) + cb - trunc_div(np.int32(cur) * abs(cb), limit)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def update_history(history_table, piece_type, to_square, bonus):
-    """
-    Updates the history table using the gravity formula:
-    history += bonus - history * abs(bonus) / HISTORY_MAX_MAIN
-    This automatically prevents overflow and scales updates.
-    """
-    current_value = history_table[piece_type, to_square]
-    clamped_bonus = min(max(bonus, -HISTORY_MAX_MAIN), HISTORY_MAX_MAIN)
-    
-    # Gravity formula
-    new_value = current_value + clamped_bonus - trunc_div(current_value * abs(clamped_bonus), HISTORY_MAX_MAIN)
-    history_table[piece_type, to_square] = new_value
+    """Apply gravity update to main butterfly-to history [12, 64]."""
+    history_table[piece_type, to_square] = _apply_gravity(history_table[piece_type, to_square], bonus, HISTORY_MAX_MAIN)
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def update_butterfly_history(butterfly_table, from_sq, to_sq, bonus):
-    """
-    Updates the butterfly history table using the gravity formula.
-    """
-    current_value = butterfly_table[from_sq, to_sq]
-    clamped_bonus = min(max(bonus, -HISTORY_MAX_BUTTERFLY), HISTORY_MAX_BUTTERFLY)
-    
-    # Gravity formula
-    new_value = current_value + clamped_bonus - trunc_div(current_value * abs(clamped_bonus), HISTORY_MAX_BUTTERFLY)
-    butterfly_table[from_sq, to_sq] = new_value
+    """Apply gravity update to from-to butterfly history [64, 64]."""
+    butterfly_table[from_sq, to_sq] = _apply_gravity(butterfly_table[from_sq, to_sq], bonus, HISTORY_MAX_BUTTERFLY)
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def update_capture_history(capture_history, piece_type, to_square, victim_type, bonus):
-    """
-    Updates the capture history table using the gravity formula.
-    capture_history: [12, 64, 6] (aggressor_piece, to_square, victim_piece_type 0..5)
-    victim_type must be relative piece type in 0..5 (SF CapturePieceToHistory).
-    """
-    victim_rel = victim_type % 6
-    current_value = capture_history[piece_type, to_square, victim_rel]
-    clamped_bonus = min(max(bonus, -HISTORY_MAX_CAPTURE), HISTORY_MAX_CAPTURE)
-    
-    # Gravity formula
-    new_value = current_value + clamped_bonus - trunc_div(current_value * abs(clamped_bonus), HISTORY_MAX_CAPTURE)
-    capture_history[piece_type, to_square, victim_rel] = new_value
+    """Apply gravity update to capture history [12, 64, 6]."""
+    victim_rel = victim_type - 6 if victim_type >= 6 else victim_type
+    capture_history[piece_type, to_square, victim_rel] = _apply_gravity(capture_history[piece_type, to_square, victim_rel], bonus, HISTORY_MAX_CAPTURE)
+
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def capture_victim_index(victim_type):
-    """Map absolute (0..11) or relative (0..5) piece id to capture-history victim slot 0..5."""
-    if victim_type < 0:
-        return np.int8(-1)
-    return np.int8(victim_type % 6)
+    """Map absolute (0..11) or relative (0..5) piece id to capture-history slot 0..5."""
+    return np.int8(-1) if victim_type < 0 else np.int8(victim_type - 6 if victim_type >= 6 else victim_type)
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def update_pawn_history(pawn_history, pawn_key_idx, piece_type, to_square, bonus):
-    """
-    Updates the pawn history table using the gravity formula and Stockfish asymmetric scaling.
-    pawn_history: [8192, 12, 64] (pawn_key_idx, piece_type, to_square)
-    """
-    current_value = pawn_history[pawn_key_idx, piece_type, to_square]
-    
-    # SF-style asymmetric scaling (Phase 1a constants)
-    if bonus > HISTORY_PAWN_MALUS_THRESHOLD:
-        scaled_bonus = trunc_div(bonus * HISTORY_PAWN_BONUS_NUM, HISTORY_PAWN_SCALE_DEN)
-    else:
-        scaled_bonus = trunc_div(bonus * HISTORY_PAWN_MALUS_NUM, HISTORY_PAWN_SCALE_DEN)
-    clamped_bonus = min(max(scaled_bonus, -HISTORY_MAX_PAWN), HISTORY_MAX_PAWN)
-    
-    # Gravity formula with explicit int32 casting to avoid int16 overflow under Numba
-    new_value = np.int32(current_value) + clamped_bonus - trunc_div(np.int32(current_value) * abs(clamped_bonus), HISTORY_MAX_PAWN)
-    pawn_history[pawn_key_idx, piece_type, to_square] = new_value
+    """Apply asymmetric SF-scaled gravity update to pawn_history [8192, 12, 64]."""
+    num = HISTORY_PAWN_BONUS_NUM if bonus > HISTORY_PAWN_MALUS_THRESHOLD else HISTORY_PAWN_MALUS_NUM
+    scaled = trunc_div(bonus * num, HISTORY_PAWN_SCALE_DEN)
+    pawn_history[pawn_key_idx, piece_type, to_square] = _apply_gravity(pawn_history[pawn_key_idx, piece_type, to_square], scaled, HISTORY_MAX_PAWN)
 
-@numba.njit(
-    numba.void(search_context_type, numba.int64, numba.uint16, numba.int8, numba.uint16, numba.int8, numba.int64),
-    cache=True, boundscheck=False, fastmath=True,
-)
+
+@numba.njit(numba.void(search_context_type, numba.int64, numba.uint16, numba.int8, numba.uint16, numba.int8, numba.int64), cache=True, boundscheck=False, fastmath=True)
 def update_continuation_history(context, ply_offset, prev_move, prev_piece, curr_move, curr_piece, bonus):
-    """
-    Updates the continuation history table.
-    """
-    prev_to = get_to_square(prev_move)
-    curr_to = get_to_square(curr_move)
-    
-    current_val = context.continuation_history[ply_offset, prev_piece, prev_to, curr_piece, curr_to]
-    clamped_bonus = min(max(bonus, -HISTORY_MAX_CONTINUATION), HISTORY_MAX_CONTINUATION)
-    
-    new_val = np.int32(current_val) + clamped_bonus - trunc_div(np.int32(current_val) * abs(clamped_bonus), HISTORY_MAX_CONTINUATION)
-    context.continuation_history[ply_offset, prev_piece, prev_to, curr_piece, curr_to] = new_val
+    """Apply gravity update to continuation_history [5, 12, 64, 12, 64]."""
+    prev_to, curr_to = get_to_square(prev_move), get_to_square(curr_move)
+    context.continuation_history[ply_offset, prev_piece, prev_to, curr_piece, curr_to] = _apply_gravity(context.continuation_history[ply_offset, prev_piece, prev_to, curr_piece, curr_to], bonus, HISTORY_MAX_CONTINUATION)
 
-@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _cont_idx(slot, pp, pto, pt, to_sq):
+    return np.int64(slot) * np.int64(589824) + ((np.int64(pp) << 6) | np.int64(pto)) * np.int64(768) + ((np.int64(pt) << 6) | np.int64(to_sq))
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _pawn_hist_idx(pawn_key_idx, pt, to_sq):
+    return np.int64(pawn_key_idx) * np.int64(768) + ((np.int64(pt) << 6) | np.int64(to_sq))
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def update_pawn_history_ptr(ph_p, pawn_key_idx, piece_type, to_square, bonus):
+    """Apply asymmetric SF-scaled gravity update to raw pawn_history int16* pointer."""
+    num = HISTORY_PAWN_BONUS_NUM if bonus > HISTORY_PAWN_MALUS_THRESHOLD else HISTORY_PAWN_MALUS_NUM
+    scaled = trunc_div(bonus * num, HISTORY_PAWN_SCALE_DEN)
+    idx = _pawn_hist_idx(pawn_key_idx, piece_type, to_square)
+    ph_p[idx] = _apply_gravity(ph_p[idx], scaled, HISTORY_MAX_PAWN)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def update_continuation_histories_all_raw(ctx_ptr, target_ply, move, piece_type, bonus):
+    """Zero-NRT update of all 5 continuation history slots (ply offsets 1, 2, 3, 4, 6)."""
+    ptrs = _ptrs(ctx_ptr)
+    ss = _ctx_ss(ptrs)
+    ch_p = int_to_ptr(ptrs[RP_CONT_HIST], np.int16)
+    curr_to = get_to_square(move)
+    for slot, back in ((0, 1), (1, 2), (2, 3), (3, 4), (4, 6)):
+        if target_ply >= back:
+            pm, pp = ss[target_ply - back]['move'], ss[target_ply - back]['piece']
+            if pm != NO_MOVE and pp != -1:
+                idx = _cont_idx(slot, pp, get_to_square(pm), piece_type, curr_to)
+                ch_p[idx] = _apply_gravity(ch_p[idx], bonus, HISTORY_MAX_CONTINUATION)
+
+
+@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
 def update_continuation_histories_all(search_context, target_ply, move, piece_type, bonus):
-    """
-    Update all 5 continuation history slots (ply offsets 1, 2, 3, 4, 6 -> indices 0..4)
-    for (move, piece_type) relative to target_ply.
-    """
-    if target_ply >= 1:
-        pm = search_context.move_stack[target_ply - 1]
-        pp = search_context.piece_stack[target_ply - 1]
-        if pm != NO_MOVE and pp != -1:
-            update_continuation_history(search_context, 0, pm, pp, move, piece_type, bonus)
-    if target_ply >= 2:
-        pm = search_context.move_stack[target_ply - 2]
-        pp = search_context.piece_stack[target_ply - 2]
-        if pm != NO_MOVE and pp != -1:
-            update_continuation_history(search_context, 1, pm, pp, move, piece_type, bonus)
-    if target_ply >= 3:
-        pm = search_context.move_stack[target_ply - 3]
-        pp = search_context.piece_stack[target_ply - 3]
-        if pm != NO_MOVE and pp != -1:
-            update_continuation_history(search_context, 2, pm, pp, move, piece_type, bonus)
-    if target_ply >= 4:
-        pm = search_context.move_stack[target_ply - 4]
-        pp = search_context.piece_stack[target_ply - 4]
-        if pm != NO_MOVE and pp != -1:
-            update_continuation_history(search_context, 3, pm, pp, move, piece_type, bonus)
-    if target_ply >= 6:
-        pm = search_context.move_stack[target_ply - 6]
-        pp = search_context.piece_stack[target_ply - 6]
-        if pm != NO_MOVE and pp != -1:
-            update_continuation_history(search_context, 4, pm, pp, move, piece_type, bonus)
+    """Update all 5 continuation history slots (ply offsets 1, 2, 3, 4, 6) for move."""
+    update_continuation_histories_all_raw(as_ctx_ptr(search_context), target_ply, move, piece_type, bonus)
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def update_low_ply_history(low_ply_history, ply, move, raw_bonus):
-    """Apply gravity bonus/malus to 12-bit (from|to<<6) indexed low_ply_history."""
+    """Apply gravity bonus/malus to low_ply_history [5, 4096]."""
     if ply < LOW_PLY_HISTORY_SIZE:
         lph_idx = move & LOW_PLY_HISTORY_MASK
         scaled = trunc_div(raw_bonus * HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN)
@@ -173,689 +139,514 @@ def update_low_ply_history(low_ply_history, ply, move, raw_bonus):
         low_ply_history[ply, lph_idx] = curr + clamped - trunc_div(curr * abs(clamped), LOW_PLY_HISTORY_MAX)
 
 
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def update_quiet_stats_on_tt_hit_raw(ctx_ptr, tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply):
+    """Zero-NRT update of quiet history stats on a quiet TT fail-high cutoff."""
+    ptrs = _ptrs(ctx_ptr)
+    hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
+    bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
+    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
+    h_idx = (np.int64(tt_aggressor) << 6) | np.int64(tt_to)
+    b_idx = (np.int64(get_from_square(tt_move)) << 6) | np.int64(tt_to)
+    hist_p[h_idx] = _apply_gravity(hist_p[h_idx], tt_bonus, HISTORY_MAX_MAIN)
+    bfly_p[b_idx] = _apply_gravity(bfly_p[b_idx], tt_bonus, HISTORY_MAX_BUTTERFLY)
+    update_pawn_history_ptr(ph_p, pawn_key_idx, tt_aggressor, tt_to, tt_bonus)
+    if ply < LOW_PLY_HISTORY_SIZE:
+        lph_p = int_to_ptr(ptrs[RP_LPH], np.int16)
+        l_idx = np.int64(ply) * np.int64(LOW_PLY_HISTORY_MOVE_SLOTS) + np.int64(tt_move & LOW_PLY_HISTORY_MASK)
+        scaled = trunc_div(tt_bonus * HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN)
+        clamped = min(max(scaled, -LOW_PLY_HISTORY_MAX), LOW_PLY_HISTORY_MAX)
+        curr = np.int32(lph_p[l_idx])
+        lph_p[l_idx] = curr + clamped - trunc_div(curr * abs(clamped), LOW_PLY_HISTORY_MAX)
+    update_continuation_histories_all_raw(ctx_ptr, ply, tt_move, tt_aggressor, tt_bonus)
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def update_quiet_stats_on_tt_hit(search_context, tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply):
-    """
-    On TT fail-high, update quiet move history stats (Phase 1a linear bonus).
-    Called only when tt_aggressor != -1.
-    """
-    tt_from = get_from_square(tt_move)
-    update_history(search_context.history_table, tt_aggressor, tt_to, tt_bonus)
-    update_butterfly_history(search_context.butterfly_history, tt_from, tt_to, tt_bonus)
-    update_pawn_history(search_context.pawn_history, pawn_key_idx, tt_aggressor, tt_to, tt_bonus)
-    update_low_ply_history(search_context.low_ply_history, ply, tt_move, tt_bonus)
+    """Update quiet history stats on a quiet TT fail-high cutoff."""
+    update_quiet_stats_on_tt_hit_raw(as_ctx_ptr(search_context), tt_move, tt_aggressor, tt_to, pawn_key_idx, tt_bonus, ply)
 
-    # Continuation History
-    update_continuation_histories_all(search_context, ply, tt_move, tt_aggressor, tt_bonus)
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def get_quiet_stat_score(
-    search_context, ply, from_sq, to_sq, aggressor_type, pawn_key_idx,
-    cont1_floor=-1000000000,
-):
-    score = search_context.history_table[aggressor_type, to_sq] * HISTORY_WEIGHT_MAIN
-    score += search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq] * 2
-    score += search_context.butterfly_history[from_sq, to_sq]
-
-    if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont1 = (
-                search_context.continuation_history[
-                    0, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-                ] * HISTORY_WEIGHT_CONT_1
-            )
-            if cont1 < cont1_floor:
-                cont1 = cont1_floor
-            score += cont1
-
-    if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[1, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * HISTORY_WEIGHT_CONT_2
-
-    if ply > 2:
-        prev_move = search_context.move_stack[ply - 3]
-        prev_piece = search_context.piece_stack[ply - 3]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[2, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * HISTORY_WEIGHT_CONT_3
-
-    if ply > 3:
-        prev_move = search_context.move_stack[ply - 4]
-        prev_piece = search_context.piece_stack[ply - 4]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[3, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * HISTORY_WEIGHT_CONT_4
-
-    if ply > 5:
-        prev_move = search_context.move_stack[ply - 6]
-        prev_piece = search_context.piece_stack[ply - 6]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[4, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * HISTORY_WEIGHT_CONT_5
-
-    return score
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
-def get_quiet_ordering_score(
-    search_context, ply, from_sq, to_sq, aggressor_type, pawn_key_idx,
-):
-    """
-    Decoupled MovePicker quiet move scoring.
-    Uses ORDERING_WEIGHT_* so move ordering can be tuned independently of history pruning.
-    """
-    score = search_context.history_table[aggressor_type, to_sq] * ORDERING_WEIGHT_MAIN
-    score += search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq] * ORDERING_WEIGHT_PAWN
-    score += search_context.butterfly_history[from_sq, to_sq] * ORDERING_WEIGHT_BUTTERFLY
-
+def _weighted_cont_sum_raw(ptrs, ply, aggressor_type, to_sq, w1, w2, w3, w4, w5, c1_floor):
+    ss = _ctx_ss(ptrs)
+    ch_p = int_to_ptr(ptrs[RP_CONT_HIST], np.int16)
+    s = np.int32(0)
     if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += (
-                search_context.continuation_history[
-                    0, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-                ] * ORDERING_WEIGHT_CONT_1
-            )
+        pm, pp = ss[ply - 1]['move'], ss[ply - 1]['piece']
+        if pm != NO_MOVE and pp != -1:
+            c1 = ch_p[_cont_idx(0, pp, get_to_square(pm), aggressor_type, to_sq)] * w1
+            s += c1_floor if c1 < c1_floor else c1
+    for slot, min_p, w in ((1, 1, w2), (2, 2, w3), (3, 3, w4), (4, 5, w5)):
+        if ply > min_p:
+            back = slot + 1 if slot < 4 else 6
+            pm, pp = ss[ply - back]['move'], ss[ply - back]['piece']
+            if pm != NO_MOVE and pp != -1:
+                s += ch_p[_cont_idx(slot, pp, get_to_square(pm), aggressor_type, to_sq)] * w
+    return s
 
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def get_quiet_stat_score_raw(ctx_ptr, ply, from_sq, to_sq, aggressor_type, pawn_key_idx, cont1_floor=-1000000000):
+    """Zero-NRT weighted pruning quiet-stat score."""
+    ptrs = _ptrs(ctx_ptr)
+    hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
+    bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
+    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
+    return (hist_p[(np.int64(aggressor_type) << 6) | np.int64(to_sq)] * HISTORY_WEIGHT_MAIN + ph_p[_pawn_hist_idx(pawn_key_idx, aggressor_type, to_sq)] * 2 + bfly_p[(np.int64(from_sq) << 6) | np.int64(to_sq)] + _weighted_cont_sum_raw(ptrs, ply, aggressor_type, to_sq, HISTORY_WEIGHT_CONT_1, HISTORY_WEIGHT_CONT_2, HISTORY_WEIGHT_CONT_3, HISTORY_WEIGHT_CONT_4, HISTORY_WEIGHT_CONT_5, cont1_floor))
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def get_quiet_stat_score(search_context, ply, from_sq, to_sq, aggressor_type, pawn_key_idx, cont1_floor=-1000000000):
+    """Compute weighted pruning quiet-stat score for (aggressor_type, from_sq, to_sq)."""
+    return get_quiet_stat_score_raw(as_ctx_ptr(search_context), ply, from_sq, to_sq, aggressor_type, pawn_key_idx, cont1_floor)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def get_continuation_pruning_score_raw(ctx_ptr, ply, see_piece, to_sq, pawn_key_idx):
+    """Zero-NRT unweighted 1-ply + 2-ply continuation + pawn history for Step 14 pruning."""
+    ptrs = _ptrs(ctx_ptr)
+    ss = _ctx_ss(ptrs)
+    ch_p = int_to_ptr(ptrs[RP_CONT_HIST], np.int16)
+    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
+    s = np.int32(ph_p[_pawn_hist_idx(pawn_key_idx, see_piece, to_sq)])
+    if ply > 0:
+        pm, pp = ss[ply - 1]['move'], ss[ply - 1]['piece']
+        if pm != NO_MOVE and pp != -1:
+            s += np.int32(ch_p[_cont_idx(0, pp, get_to_square(pm), see_piece, to_sq)])
     if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[1, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * ORDERING_WEIGHT_CONT_2
+        pm, pp = ss[ply - 2]['move'], ss[ply - 2]['piece']
+        if pm != NO_MOVE and pp != -1:
+            s += np.int32(ch_p[_cont_idx(1, pp, get_to_square(pm), see_piece, to_sq)])
+    return s
 
-    if ply > 2:
-        prev_move = search_context.move_stack[ply - 3]
-        prev_piece = search_context.piece_stack[ply - 3]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[2, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * ORDERING_WEIGHT_CONT_3
-
-    if ply > 3:
-        prev_move = search_context.move_stack[ply - 4]
-        prev_piece = search_context.piece_stack[ply - 4]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[3, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * ORDERING_WEIGHT_CONT_4
-
-    if ply > 5:
-        prev_move = search_context.move_stack[ply - 6]
-        prev_piece = search_context.piece_stack[ply - 6]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[4, prev_piece, get_to_square(prev_move), aggressor_type, to_sq] * ORDERING_WEIGHT_CONT_5
-
-    return score
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def get_continuation_pruning_score(search_context, ply, see_piece, to_sq, pawn_key_idx):
-    """
-    Computes unweighted continuation history (1-ply, 2-ply) + pawn history
-    for Stockfish 17 Step 14 continuation history pruning.
-    """
-    cont_hist = np.int32(search_context.pawn_history[pawn_key_idx, see_piece, to_sq])
-    if ply > 0:
-        prev_m1 = search_context.move_stack[ply - 1]
-        prev_p1 = search_context.piece_stack[ply - 1]
-        if prev_m1 != NO_MOVE and prev_p1 != -1:
-            cont_hist += np.int32(search_context.continuation_history[0, prev_p1, get_to_square(prev_m1), see_piece, to_sq])
-    if ply > 1:
-        prev_m2 = search_context.move_stack[ply - 2]
-        prev_p2 = search_context.piece_stack[ply - 2]
-        if prev_m2 != NO_MOVE and prev_p2 != -1:
-            cont_hist += np.int32(search_context.continuation_history[1, prev_p2, get_to_square(prev_m2), see_piece, to_sq])
-    return cont_hist
+    """Compute unweighted 1-ply + 2-ply continuation + pawn history for Step 14 pruning."""
+    return get_continuation_pruning_score_raw(as_ctx_ptr(search_context), ply, see_piece, to_sq, pawn_key_idx)
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def get_quiet_stat_components(search_context, ply, from_sq, to_sq, aggressor_type, pawn_key_idx):
-    """Return the exact eight additive quiet-history terms for diagnostics."""
-    main = np.int64(search_context.history_table[aggressor_type, to_sq]) * HISTORY_WEIGHT_MAIN
-    butterfly = np.int64(search_context.butterfly_history[from_sq, to_sq])
-    pawn = np.int64(search_context.pawn_history[pawn_key_idx, aggressor_type, to_sq]) * 2
-    cont1 = np.int64(0)
-    cont2 = np.int64(0)
-    cont3 = np.int64(0)
-    cont4 = np.int64(0)
-    cont6 = np.int64(0)
 
-    if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont1 = np.int64(search_context.continuation_history[
-                0, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_1
-    if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont2 = np.int64(search_context.continuation_history[
-                1, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_2
-    if ply > 2:
-        prev_move = search_context.move_stack[ply - 3]
-        prev_piece = search_context.piece_stack[ply - 3]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont3 = np.int64(search_context.continuation_history[
-                2, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_3
-    if ply > 3:
-        prev_move = search_context.move_stack[ply - 4]
-        prev_piece = search_context.piece_stack[ply - 4]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont4 = np.int64(search_context.continuation_history[
-                3, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_4
-    if ply > 5:
-        prev_move = search_context.move_stack[ply - 6]
-        prev_piece = search_context.piece_stack[ply - 6]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            cont6 = np.int64(search_context.continuation_history[
-                4, prev_piece, get_to_square(prev_move), aggressor_type, to_sq
-            ]) * HISTORY_WEIGHT_CONT_5
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _mvv_lva_base(gs_ptr, move, to_square, from_sq, flag):
+    victim_type = mb_get_ptr(gs_ptr, to_square)
+    aggressor_type = mb_get_ptr(gs_ptr, from_sq)
+    if victim_type == -1 and flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
+        victim_type = np.int8(0)
+    victim_rel = capture_victim_index(victim_type)
+    mvv_lva = 0
+    if victim_rel != -1:
+        agg_rel = aggressor_type - 6 if aggressor_type >= 6 else aggressor_type
+        mvv_lva = (CAPTURE_ORDER_VICTIM_MULT * _ld_mg_mat(victim_rel) - CAPTURE_ORDER_AGGRESSOR_MULT * _ld_mg_mat(agg_rel))
+    is_promo = flag == SPECIAL_MOVE_FLAG_PROMOTION
+    if is_promo:
+        mvv_lva += CAPTURE_ORDER_VICTIM_MULT * (_ld_mg_mat(get_promotion_piece(move) + 1) - _ld_mg_mat(PAWN))
+    return mvv_lva, aggressor_type, victim_rel, is_promo
 
-    return main, butterfly, pawn, cont1, cont2, cont3, cont4, cont6
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def score_captures_lazy_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, start_idx, end_idx, ctx_ptr):
+    """Zero-NRT MVV-LVA + capture_history scoring on raw pointers."""
+    ptrs = _ptrs(ctx_ptr)
+    moves, scores = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
+    cap_hist_p = int_to_ptr(ptrs[RP_CAP_HIST], np.int32)
+    for i in range(start_idx, end_idx):
+        move = moves[i]
+        to_sq, from_sq, flag = get_to_square(move), get_from_square(move), get_special_move_flag(move)
+        mvv, agg, vrel, _ = _mvv_lva_base(gs_ptr, move, to_sq, from_sq, flag)
+        scores[i] = mvv + cap_hist_p[((np.int64(agg) << 6) | np.int64(to_sq)) * 6 + np.int64(vrel)] if vrel != -1 else mvv
+
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def score_captures_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, start_idx, end_idx, search_context, pinned_white, pinned_black, ply):
-    side_to_move = game_state[0]
-    opp_side = 1 - side_to_move
-    opp_occ = occupancy_bbs[opp_side]
+    """Score non-evasion captures & queen promotions using MVV-LVA + capture_history."""
+    score_captures_lazy_raw(array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), array_data_ptr(moves), array_data_ptr(scores), start_idx, end_idx, as_ctx_ptr(search_context))
 
-    for i in range(start_idx, end_idx):
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def score_captures_with_tt_lazy_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, move_count, tt_move, ctx_ptr, ply):
+    """Zero-NRT QSearch/evasion move scoring on raw pointers."""
+    game_state, ptrs = int_to_ptr(gs_ptr, np.uint64), _ptrs(ctx_ptr)
+    moves, scores = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
+    cap_hist_p = int_to_ptr(ptrs[RP_CAP_HIST], np.int32)
+
+    for i in range(move_count):
         move = moves[i]
-        to_square = get_to_square(move)
-        from_sq = get_from_square(move)
-        special_flag = get_special_move_flag(move)
-        
-        victim_type = find_piece_type_on_square_side(piece_bbs, to_square, opp_side) if (opp_occ & BB_SQUARES[to_square]) != np.uint64(0) else np.int8(-1)
-        aggressor_type = find_piece_type_on_square_side(piece_bbs, from_sq, side_to_move)
-        
-        if victim_type == -1 and special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-            victim_type = 0 # Pawn value for En Passant
-
-        mvv_lva = 0
-        victim_rel = capture_victim_index(victim_type)
-        if victim_rel != -1:
-            mvv_lva = (
-                CAPTURE_ORDER_VICTIM_MULT * MG_MATERIAL_VALUES[victim_rel]
-                - CAPTURE_ORDER_AGGRESSOR_MULT * MG_MATERIAL_VALUES[aggressor_type % 6]
-            )
-        if special_flag == SPECIAL_MOVE_FLAG_PROMOTION:
-            mvv_lva += CAPTURE_ORDER_VICTIM_MULT * (MG_MATERIAL_VALUES[get_promotion_piece(move) + 1] - MG_MATERIAL_VALUES[PAWN])
-        
-        # Base score formula: K * victim_value + capture_history_bonus
-        base_score = mvv_lva
-        if victim_rel != -1:
-            base_score += search_context.capture_history[aggressor_type, to_square, victim_rel]
-            
+        if move == tt_move:
+            scores[i] = SCORE_TT_MOVE
+            continue
+        to_sq, from_sq, flag = get_to_square(move), get_from_square(move), get_special_move_flag(move)
+        base_score, agg, vrel, is_promo = _mvv_lva_base(gs_ptr, move, to_sq, from_sq, flag)
+        if vrel != -1:
+            base_score += QS_EVASION_CAPTURE_BUCKET + cap_hist_p[((np.int64(agg) << 6) | np.int64(to_sq)) * 6 + np.int64(vrel)]
+        elif is_promo:
+            base_score += QS_EVASION_CAPTURE_BUCKET
+        elif agg >= 0:
+            pawn_key_idx = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
+            base_score = get_quiet_stat_score_raw(ctx_ptr, ply, from_sq, to_sq, agg, pawn_key_idx)
+            base_score = max(-QS_EVASION_QUIET_CLAMP, min(QS_EVASION_QUIET_CLAMP, base_score))
         scores[i] = base_score
+
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def score_captures_with_tt_lazy(piece_bbs, occupancy_bbs, game_state, moves, scores, move_count, tt_move, pinned_white, pinned_black, search_context, ply):
-    side_to_move = game_state[0]
-    opp_side = 1 - side_to_move
-    opp_occ = occupancy_bbs[opp_side]
-    pawn_key_idx = game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK
-    
+    """Score QSearch/evasion moves (TT move, captures, promotions, clamped quiet evasions)."""
+    score_captures_with_tt_lazy_raw(array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), array_data_ptr(moves), array_data_ptr(scores), move_count, tt_move, as_ctx_ptr(search_context), ply)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def score_qs_captures_only_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, move_count, tt_move, ctx_ptr):
+    """Zero-NRT non-check QSearch capture/promotion scorer matching score_captures_with_tt_lazy_raw."""
+    ptrs = _ptrs(ctx_ptr)
+    moves, scores = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
+    cap_hist_p = int_to_ptr(ptrs[RP_CAP_HIST], np.int32)
+
     for i in range(move_count):
         move = moves[i]
-        score = 0
-        
         if move == tt_move:
-            score = SCORE_TT_MOVE
-        else:
-            to_square = get_to_square(move)
-            from_sq = get_from_square(move)
-            special_flag = get_special_move_flag(move)
-            is_promotion = special_flag == SPECIAL_MOVE_FLAG_PROMOTION
-            
-            victim_type = find_piece_type_on_square_side(piece_bbs, to_square, opp_side) if (opp_occ & BB_SQUARES[to_square]) != np.uint64(0) else np.int8(-1)
-            aggressor_type = find_piece_type_on_square_side(piece_bbs, from_sq, side_to_move)
-            
-            if victim_type == -1 and special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-                victim_type = 0 # Pawn value for En Passant
+            scores[i] = SCORE_TT_MOVE
+            continue
+        to_sq, from_sq, flag = get_to_square(move), get_from_square(move), get_special_move_flag(move)
+        base_score, agg, vrel, is_promo = _mvv_lva_base(gs_ptr, move, to_sq, from_sq, flag)
+        if vrel != -1:
+            base_score += QS_EVASION_CAPTURE_BUCKET + cap_hist_p[((np.int64(agg) << 6) | np.int64(to_sq)) * 6 + np.int64(vrel)]
+        elif is_promo:
+            base_score += QS_EVASION_CAPTURE_BUCKET
+        scores[i] = base_score
 
-            mvv_lva = 0
-            victim_rel = capture_victim_index(victim_type)
-            if victim_rel != -1:
-                mvv_lva = (
-                    CAPTURE_ORDER_VICTIM_MULT * MG_MATERIAL_VALUES[victim_rel]
-                    - CAPTURE_ORDER_AGGRESSOR_MULT * MG_MATERIAL_VALUES[aggressor_type % 6]
-                )
-            if is_promotion:
-                mvv_lva += CAPTURE_ORDER_VICTIM_MULT * (MG_MATERIAL_VALUES[get_promotion_piece(move) + 1] - MG_MATERIAL_VALUES[PAWN])
-            
-            base_score = mvv_lva
-            if victim_rel != -1:
-                base_score += (
-                    QS_EVASION_CAPTURE_BUCKET
-                    + search_context.capture_history[aggressor_type, to_square, victim_rel]
-                )
-            elif is_promotion:
-                base_score += QS_EVASION_CAPTURE_BUCKET
-            elif aggressor_type >= 0:
-                # qsearch generates all evasions while in check.  Quiet evasions
-                # used to tie at zero and were therefore searched in generator
-                # order; reuse the main-search history stack to put previously
-                # successful evasions first.
-                base_score = get_quiet_stat_score(
-                    search_context, ply, from_sq, to_square,
-                    aggressor_type, pawn_key_idx,
-                )
-                base_score = max(
-                    -QS_EVASION_QUIET_CLAMP,
-                    min(QS_EVASION_QUIET_CLAMP, base_score),
-                )
-            score = base_score
-                 
-        scores[i] = score
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _compute_threat_by_lesser_masks(piece_bbs, side_to_move, all_occ):
-    """Return (threat_pawn, threat_rook_lvl, threat_queen_lvl) bitboards of opponent lesser attackers."""
+    """Return (threat_pawn, threat_rook_lvl, threat_queen_lvl) opponent lesser-attacker bitboards."""
     stm_off = 0 if side_to_move == WHITE else 6
-    enemy_side = 1 - side_to_move
-    enemy_off = 6 - stm_off
-    has_minor_or_major = (
-        piece_bbs[stm_off + KNIGHT] | piece_bbs[stm_off + BISHOP]
-        | piece_bbs[stm_off + ROOK] | piece_bbs[stm_off + QUEEN]
-    ) != 0
-    threat_pawn = np.uint64(0)
-    threat_rook_lvl = np.uint64(0)
-    threat_queen_lvl = np.uint64(0)
-    if has_minor_or_major:
-        enemy_pawns = piece_bbs[enemy_off + PAWN]
-        if enemy_pawns != 0:
-            if enemy_side == WHITE:
-                threat_pawn = ((enemy_pawns & NOT_A_FILE) << np.uint64(7)) | ((enemy_pawns & NOT_H_FILE) << np.uint64(9))
-            else:
-                threat_pawn = ((enemy_pawns & NOT_H_FILE) >> np.uint64(7)) | ((enemy_pawns & NOT_A_FILE) >> np.uint64(9))
+    enemy_side, enemy_off = 1 - side_to_move, 6 - stm_off
+    threat_pawn = threat_rook_lvl = threat_queen_lvl = np.uint64(0)
+    if (piece_bbs[stm_off + KNIGHT] | piece_bbs[stm_off + BISHOP] | piece_bbs[stm_off + ROOK] | piece_bbs[stm_off + QUEEN]) != 0:
+        ep = piece_bbs[enemy_off + PAWN]
+        if ep != 0:
+            threat_pawn = (((ep & NOT_A_FILE) << np.uint64(7)) | ((ep & NOT_H_FILE) << np.uint64(9))) if enemy_side == WHITE else (((ep & NOT_H_FILE) >> np.uint64(7)) | ((ep & NOT_A_FILE) >> np.uint64(9)))
         threat_rook_lvl = threat_pawn
         if (piece_bbs[stm_off + ROOK] | piece_bbs[stm_off + QUEEN]) != 0:
             bb = piece_bbs[enemy_off + KNIGHT]
             while bb:
-                sq = get_lsb_index(bb)
-                threat_rook_lvl |= KNIGHT_ATTACKS[sq]
+                threat_rook_lvl |= _ld_knight_att(get_lsb_index(bb))
                 bb &= bb - np.uint64(1)
             bb = piece_bbs[enemy_off + BISHOP]
             while bb:
-                sq = get_lsb_index(bb)
-                threat_rook_lvl |= get_bishop_attacks(sq, all_occ)
+                threat_rook_lvl |= get_bishop_attacks(get_lsb_index(bb), all_occ)
                 bb &= bb - np.uint64(1)
             threat_queen_lvl = threat_rook_lvl
             if piece_bbs[stm_off + QUEEN] != 0:
                 bb = piece_bbs[enemy_off + ROOK]
                 while bb:
-                    sq = get_lsb_index(bb)
-                    threat_queen_lvl |= get_rook_attacks(sq, all_occ)
+                    threat_queen_lvl |= get_rook_attacks(get_lsb_index(bb), all_occ)
                     bb &= bb - np.uint64(1)
     return threat_pawn, threat_rook_lvl, threat_queen_lvl
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def score_quiets(
-    piece_bbs, occupancy_bbs, game_state, moves, scores, start_idx, end_idx,
-    search_context, ply, killer_1, killer_2, counter_move, pawn_key_idx,
+@numba.njit(cache=True, inline='always')
+def _cont_ptr_at(ss, ch_base, zero_addr, ply, back, slot):
+    if ply >= back:
+        pm, pp = ss[ply - back]['move'], ss[ply - back]['piece']
+        if pm != NO_MOVE and pp != -1:
+            off = np.int64(slot) * np.int64(1179648) + ((np.int64(pp) << 6) | np.int64(get_to_square(pm))) * np.int64(1536)
+            return int_to_ptr(ch_base + off, np.int16)
+    return int_to_ptr(zero_addr, np.int16)
+
+
+_SCORE_QUIET_CHK_ARGS = (
+    numba.int64, numba.int64, numba.uint64, numba.int64, numba.int64, numba.int64, numba.int64,
+    numba.uint64, numba.uint64,
+    numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64,
+)
+_call_score_quiet_chk_sym = make_direct_sym_caller("chess_old_fn_score_quiet_chk", numba.int32, _SCORE_QUIET_CHK_ARGS)
+
+
+@njit_sig(numba.int32(*_SCORE_QUIET_CHK_ARGS), fn_sym="chess_old_fn_score_quiet_chk", cache=True, boundscheck=False, fastmath=True, inline='never')
+def _score_quiet_check_bonus_ptr(
+    pb_ptr, ob_ptr, side_to_move, from_sq, to_sq, rel_pt, agg,
     pinned_white, pinned_black,
-    check_sq_knight=np.uint64(0), check_sq_bishop=np.uint64(0),
-    check_sq_rook=np.uint64(0), check_sq_queen=np.uint64(0),
-    check_sq_pawn=np.uint64(0),
+    check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
 ):
-    if start_idx >= end_idx:
-        return
-        
-    side_to_move = game_state[0]
-    all_occ = occupancy_bbs[2]
-    
-    check_sq_computed = (
-        check_sq_knight != np.uint64(0)
-        or check_sq_bishop != np.uint64(0)
-        or check_sq_rook != np.uint64(0)
-        or check_sq_queen != np.uint64(0)
-        or check_sq_pawn != np.uint64(0)
+    """Out-of-line check-giving quiet verification + SEE gate keeping main scorer call-free."""
+    to_bb = np.uint64(1) << np.uint64(to_sq)
+    if rel_pt == KNIGHT: is_chk = (check_sq_knight & to_bb) != 0
+    elif rel_pt == BISHOP: is_chk = (check_sq_bishop & to_bb) != 0
+    elif rel_pt == ROOK: is_chk = (check_sq_rook & to_bb) != 0
+    elif rel_pt == QUEEN: is_chk = (check_sq_queen & to_bb) != 0
+    elif rel_pt == PAWN: is_chk = (check_sq_pawn & to_bb) != 0
+    else: is_chk = False
+    if is_chk and ((not ENABLE_CHECK_SEE_GATE) or _see_ge_ptr(pb_ptr, ob_ptr, int(side_to_move), int(from_sq), int(to_sq), int(CHECK_SEE_THRESHOLD), pinned_white, pinned_black, int(agg), -2, int(QUEEN))):
+        return np.int32(CHECK_BONUS)
+    return np.int32(0)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _score_one_quiet_core(
+    move, gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+    lph_score, killer_1, killer_2, counter_move,
+    pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
+    check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
+    any_threat, threat_pawn, threat_rook_lvl, threat_queen_lvl,
+):
+    """Score one quiet move with precomputed LPH bonus and out-of-line check SEE."""
+    to_sq, from_sq = get_to_square(move), get_from_square(move)
+    agg = mb_get_ptr(gs_ptr, from_sq)
+    rel_pt = agg - 6 if agg >= 6 else agg
+    agg_to = (np.int64(agg) << 6) | np.int64(to_sq)
+    score = (
+        hist_p[agg_to] * ORDERING_WEIGHT_MAIN
+        + ph_p[agg_to] * ORDERING_WEIGHT_PAWN
+        + bfly_p[(np.int64(from_sq) << 6) | np.int64(to_sq)] * ORDERING_WEIGHT_BUTTERFLY
+        + ch0_p[agg_to] * ORDERING_WEIGHT_CONT_1
+        + ch1_p[agg_to] * ORDERING_WEIGHT_CONT_2
+        + ch2_p[agg_to] * ORDERING_WEIGHT_CONT_3
+        + ch3_p[agg_to] * ORDERING_WEIGHT_CONT_4
+        + ch4_p[agg_to] * ORDERING_WEIGHT_CONT_5
+        + lph_score
     )
-
-    # Hoist loop-invariant continuation-history (prev_piece, prev_to) lookups outside the move loop.
-    has_c1 = False
-    p1 = np.int8(0)
-    to1 = np.uint8(0)
-    if ply > 0:
-        pm1 = search_context.move_stack[ply - 1]
-        pp1 = search_context.piece_stack[ply - 1]
-        if pm1 != NO_MOVE and pp1 != -1:
-            has_c1 = True
-            p1 = pp1
-            to1 = get_to_square(pm1)
-
-    has_c2 = False
-    p2 = np.int8(0)
-    to2 = np.uint8(0)
-    if ply > 1:
-        pm2 = search_context.move_stack[ply - 2]
-        pp2 = search_context.piece_stack[ply - 2]
-        if pm2 != NO_MOVE and pp2 != -1:
-            has_c2 = True
-            p2 = pp2
-            to2 = get_to_square(pm2)
-
-    has_c3 = False
-    p3 = np.int8(0)
-    to3 = np.uint8(0)
-    if ply > 2:
-        pm3 = search_context.move_stack[ply - 3]
-        pp3 = search_context.piece_stack[ply - 3]
-        if pm3 != NO_MOVE and pp3 != -1:
-            has_c3 = True
-            p3 = pp3
-            to3 = get_to_square(pm3)
-
-    has_c4 = False
-    p4 = np.int8(0)
-    to4 = np.uint8(0)
-    if ply > 3:
-        pm4 = search_context.move_stack[ply - 4]
-        pp4 = search_context.piece_stack[ply - 4]
-        if pm4 != NO_MOVE and pp4 != -1:
-            has_c4 = True
-            p4 = pp4
-            to4 = get_to_square(pm4)
-
-    has_c6 = False
-    p6 = np.int8(0)
-    to6 = np.uint8(0)
-    if ply > 5:
-        pm6 = search_context.move_stack[ply - 6]
-        pp6 = search_context.piece_stack[ply - 6]
-        if pm6 != NO_MOVE and pp6 != -1:
-            has_c6 = True
-            p6 = pp6
-            to6 = get_to_square(pm6)
-
-    threat_pawn, threat_rook_lvl, threat_queen_lvl = _compute_threat_by_lesser_masks(
-        piece_bbs, side_to_move, all_occ
-    )
-
-    for i in range(start_idx, end_idx):
-        move = moves[i]
-        to_square = get_to_square(move)
-        from_sq = get_from_square(move)
-        
-        aggressor_type = find_piece_type_on_square_side(piece_bbs, from_sq, side_to_move)
-        
-        score = (
-            search_context.history_table[aggressor_type, to_square] * ORDERING_WEIGHT_MAIN
-            + search_context.pawn_history[pawn_key_idx, aggressor_type, to_square] * ORDERING_WEIGHT_PAWN
-            + search_context.butterfly_history[from_sq, to_square] * ORDERING_WEIGHT_BUTTERFLY
+    to_bb = np.uint64(1) << np.uint64(to_sq)
+    if move == killer_1:
+        score += QUIET_ORDER_KILLER_1
+    elif move == killer_2:
+        score += (QUIET_ORDER_KILLER_1 + QUIET_ORDER_COUNTER) // 2
+    elif move == counter_move:
+        score += QUIET_ORDER_COUNTER
+    elif (check_sq_all & to_bb) != np.uint64(0):
+        score += _call_score_quiet_chk_sym(
+            pb_ptr, ob_ptr, side_to_move, np.int64(from_sq), np.int64(to_sq), np.int64(rel_pt), np.int64(agg),
+            pinned_white, pinned_black,
+            check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
         )
-        if has_c1:
-            score += search_context.continuation_history[0, p1, to1, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_1
-        if has_c2:
-            score += search_context.continuation_history[1, p2, to2, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_2
-        if has_c3:
-            score += search_context.continuation_history[2, p3, to3, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_3
-        if has_c4:
-            score += search_context.continuation_history[3, p4, to4, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_4
-        if has_c6:
-            score += search_context.continuation_history[4, p6, to6, aggressor_type, to_square] * ORDERING_WEIGHT_CONT_5
+    if any_threat and KNIGHT <= rel_pt <= QUEEN:
+        threat_bb = threat_rook_lvl if rel_pt == ROOK else (threat_queen_lvl if rel_pt == QUEEN else threat_pawn)
+        from_bb = np.uint64(1) << np.uint64(from_sq)
+        if (threat_bb & (from_bb | to_bb)) != np.uint64(0):
+            from_t = 1 if (threat_bb & from_bb) != np.uint64(0) else 0
+            to_t = 1 if (threat_bb & to_bb) != np.uint64(0) else 0
+            if from_t != to_t:
+                score += int(_ld_mg_mat(rel_pt)) * QUIET_THREAT_BY_LESSER_MULT * (from_t - to_t)
+    return np.int32(score)
 
-        if ply < LOW_PLY_HISTORY_SIZE:
-            lph_score = search_context.low_ply_history[ply, move & LOW_PLY_HISTORY_MASK]
-            score += LPH_ORDER_SCALE * lph_score // (1 + ply)
 
-        if move == killer_1:
-            score += search_context.tune[TUNE_ORDER_KILLER_1]
-        elif move == killer_2:
-            score += (search_context.tune[TUNE_ORDER_KILLER_1] + search_context.tune[TUNE_ORDER_COUNTER]) // 2
-        elif move == counter_move:
-            score += search_context.tune[TUNE_ORDER_COUNTER]
-        else:
-            # Lazy Check Squares (baseline production path).
-            if not check_sq_computed:
-                enemy_king_sq = get_lsb_index(
-                    piece_bbs[11] if side_to_move == 0 else piece_bbs[5]
-                )
-                check_sq_knight = KNIGHT_ATTACKS[enemy_king_sq]
-                check_sq_bishop = get_bishop_attacks(enemy_king_sq, all_occ)
-                check_sq_rook = get_rook_attacks(enemy_king_sq, all_occ)
-                check_sq_queen = check_sq_bishop | check_sq_rook
-                check_sq_pawn = PAWN_ATTACKS[side_to_move, enemy_king_sq]
-                check_sq_computed = True
-                if search_context.diag_enabled:
-                    search_context.diag_stats[
-                        DIAG_MAIN_SCORE_GEOMETRY_REBUILD
-                    ] += np.uint64(1)
+_SCORE_QUIETS_ARGS = (numba.int64, numba.int64, numba.int64, numba.int64, numba.int64, numba.int64, numba.int64, numba.int64, numba.int64, numba.uint16, numba.uint16, numba.uint16, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64)
+_call_score_quiets_sym = make_direct_sym_caller("chess_old_fn_score_quiets", numba.void, _SCORE_QUIETS_ARGS)
 
-            piece_rel_type = aggressor_type % 6
-            to_bb = BB_SQUARES[to_square]
 
-            # --- Check Bonus ---
-            is_check_candidate = False
-            if piece_rel_type == KNIGHT:
-                is_check_candidate = (check_sq_knight & to_bb) != 0
-            elif piece_rel_type == BISHOP:
-                is_check_candidate = (check_sq_bishop & to_bb) != 0
-            elif piece_rel_type == ROOK:
-                is_check_candidate = (check_sq_rook & to_bb) != 0
-            elif piece_rel_type == QUEEN:
-                is_check_candidate = (check_sq_queen & to_bb) != 0
-            elif piece_rel_type == PAWN:
-                is_check_candidate = (check_sq_pawn & to_bb) != 0
+@njit_sig(numba.void(*_SCORE_QUIETS_ARGS), fn_slot=FN_SCORE_QUIETS, fn_sym="chess_old_fn_score_quiets", cache=True, boundscheck=False, fastmath=True, inline='never')
+def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, start_idx, end_idx, ctx_ptr, ply, killer_1, killer_2, counter_move, pawn_key_idx, pinned_white, pinned_black, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn):
+    """Zero-NRT quiet move scorer with hoisted continuation/threat pointers and division-free LPH."""
+    if start_idx >= end_idx: return
+    piece_bbs, occupancy_bbs, game_state = int_to_ptr(pb_ptr, np.uint64), int_to_ptr(ob_ptr, np.uint64), int_to_ptr(gs_ptr, np.uint64)
+    moves, scores = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
+    ptrs = _ptrs(ctx_ptr)
+    side_to_move, all_occ = game_state[0], occupancy_bbs[2]
+    check_sq_all = check_sq_knight | check_sq_bishop | check_sq_rook | check_sq_queen | check_sq_pawn
+    if check_sq_all == np.uint64(0):
+        enemy_king_sq = get_lsb_index(piece_bbs[11] if side_to_move == 0 else piece_bbs[5])
+        check_sq_knight = _ld_knight_att(enemy_king_sq)
+        check_sq_bishop = get_bishop_attacks(enemy_king_sq, all_occ)
+        check_sq_rook = get_rook_attacks(enemy_king_sq, all_occ)
+        check_sq_queen = check_sq_bishop | check_sq_rook
+        check_sq_pawn = _ld_pawn_att(side_to_move, enemy_king_sq)
+        check_sq_all = check_sq_knight | check_sq_bishop | check_sq_rook | check_sq_queen | check_sq_pawn
 
-            if is_check_candidate:
-                if (not ENABLE_CHECK_SEE_GATE) or _see_ge_jit(
-                        piece_bbs, occupancy_bbs, int(side_to_move), int(from_sq), int(to_square),
-                        int(search_context.tune[TUNE_CHECK_SEE_THR]), pinned_white, pinned_black,
-                        int(aggressor_type), -2, int(QUEEN)):
-                    score += CHECK_BONUS
+    ss, ch_base, zero_addr = _ctx_ss(ptrs), ptrs[RP_CONT_HIST], ptrs[RP_ZERO_CONT]
+    ch0_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 1, 0)
+    ch1_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 2, 1)
+    ch2_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 3, 2)
+    ch3_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 4, 3)
+    ch4_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 6, 4)
 
-        # SF19 movepick.cpp:244: reward escaping / penalize walking into lesser-piece attacks
-        rel_pt = aggressor_type % 6
-        if rel_pt == KNIGHT or rel_pt == BISHOP:
-            threat_bb = threat_pawn
-        elif rel_pt == ROOK:
-            threat_bb = threat_rook_lvl
-        elif rel_pt == QUEEN:
-            threat_bb = threat_queen_lvl
-        else:
-            threat_bb = np.uint64(0)
-        if threat_bb != 0:
-            from_threat = 1 if (threat_bb & BB_SQUARES[from_sq]) != 0 else 0
-            to_threat = 1 if (threat_bb & BB_SQUARES[to_square]) != 0 else 0
-            if from_threat != to_threat:
-                score += int(MG_MATERIAL_VALUES[rel_pt]) * QUIET_THREAT_BY_LESSER_MULT * (from_threat - to_threat)
+    threat_pawn, threat_rook_lvl, threat_queen_lvl = _compute_threat_by_lesser_masks(piece_bbs, side_to_move, all_occ)
+    any_threat = (threat_pawn | threat_rook_lvl | threat_queen_lvl) != np.uint64(0)
+    hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
+    bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
+    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST] + np.int64(pawn_key_idx) * np.int64(1536), np.int16)
+    in_lph, lph_div = ply < LOW_PLY_HISTORY_SIZE, 1 + ply
+    lph_p = int_to_ptr(ptrs[RP_LPH] + (np.int64(ply) * np.int64(LOW_PLY_HISTORY_MOVE_SLOTS * 2) if in_lph else np.int64(0)), np.int16)
 
-        scores[i] = score
+    if not in_lph:
+        for i in range(start_idx, end_idx):
+            scores[i] = _score_one_quiet_core(
+                moves[i], gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+                0, killer_1, killer_2, counter_move,
+                pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
+                check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
+                any_threat, threat_pawn, threat_rook_lvl, threat_queen_lvl,
+            )
+    else:
+        for i in range(start_idx, end_idx):
+            move = moves[i]
+            lph_s = LPH_ORDER_SCALE * lph_p[move & LOW_PLY_HISTORY_MASK]
+            if ply == 0:
+                lph_t = lph_s
+            elif ply == 1:
+                lph_t = lph_s >> 1
+            elif ply == 2:
+                lph_t = lph_s // 3
+            elif ply == 3:
+                lph_t = lph_s >> 2
+            elif ply == 4:
+                lph_t = lph_s // 5
+            else:
+                lph_t = LPH_ORDER_SCALE * lph_p[move & LOW_PLY_HISTORY_MASK] // lph_div
+            scores[i] = _score_one_quiet_core(
+                move, gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+                lph_t, killer_1, killer_2, counter_move,
+                pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
+                check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
+                any_threat, threat_pawn, threat_rook_lvl, threat_queen_lvl,
+            )
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def score_quiets(piece_bbs, occupancy_bbs, game_state, moves, scores, start_idx, end_idx, search_context, ply, killer_1, killer_2, counter_move, pawn_key_idx, pinned_white, pinned_black, check_sq_knight=np.uint64(0), check_sq_bishop=np.uint64(0), check_sq_rook=np.uint64(0), check_sq_queen=np.uint64(0), check_sq_pawn=np.uint64(0)):
+    """Coercion stub delegating to zero-NRT _score_quiets_raw."""
+    _call_score_quiets_sym(
+        array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state),
+        array_data_ptr(moves), array_data_ptr(scores),
+        np.int64(start_idx), np.int64(end_idx), as_ctx_ptr(search_context), np.int64(ply),
+        np.uint16(killer_1), np.uint16(killer_2), np.uint16(counter_move),
+        np.uint64(pawn_key_idx), np.uint64(pinned_white), np.uint64(pinned_black),
+        np.uint64(check_sq_knight), np.uint64(check_sq_bishop),
+        np.uint64(check_sq_rook), np.uint64(check_sq_queen), np.uint64(check_sq_pawn),
+    )
+
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
-def compute_lmr_reduction_1024(
-    depth,
-    move_count,
-    improving,
-    table_scale_pct=LMR_TABLE_SCALE_PERCENT,
-    not_imp_num=LMR_NOT_IMP_NUM,
-):
-    """
-    Computes 1024-scale base reduction with improving flag.
-    SF: reductionScale = reductions[d] * reductions[mn]
-    r = reductionScale + !improving * reductionScale * NOT_IMP_NUM / NOT_IMP_DEN + BASE_ADD
-
-    table_scale_pct: scales the REDUCTIONS product (production default LMR_TABLE_SCALE_PERCENT).
-    not_imp_num: numerator for not-improving boost (default LMR_NOT_IMP_NUM).
-    """
-    d = min(depth, 255)
-    mc = min(move_count, 255)
-    if d < 1 or mc < 1:
-        return 0
-    reduction_scale = REDUCTIONS[d] * REDUCTIONS[mc]
+def compute_lmr_reduction_1024(depth, move_count, improving, table_scale_pct=LMR_TABLE_SCALE_PERCENT, not_imp_num=LMR_NOT_IMP_NUM):
+    """Compute 1024-scale base LMR reduction."""
+    d, mc = min(depth, 255), min(move_count, 255)
+    if d < 1 or mc < 1: return 0
+    r_scale = _ld_reduction(d) * _ld_reduction(mc)
     if table_scale_pct != 100:
-        reduction_scale = reduction_scale * table_scale_pct // 100
-    r = reduction_scale + LMR_REDUCTION_BASE_ADD
+        r_scale = r_scale * table_scale_pct // 100
+    r = r_scale + LMR_REDUCTION_BASE_ADD
     if not improving:
-        r += reduction_scale * not_imp_num // LMR_NOT_IMP_DEN
+        r += r_scale * not_imp_num // LMR_NOT_IMP_DEN
     return r
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def get_lmr_stat_score_raw(ctx_ptr, ply, from_sq, to_sq, aggressor_type):
+    """Zero-NRT simplified SF statScore for LMR."""
+    ptrs = _ptrs(ctx_ptr)
+    ss = _ctx_ss(ptrs)
+    hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
+    ch_p = int_to_ptr(ptrs[RP_CONT_HIST], np.int16)
+    score = hist_p[(np.int64(aggressor_type) << 6) | np.int64(to_sq)] * 2
+    for slot, min_p in ((0, 0), (1, 1)):
+        if ply > min_p:
+            pm, pp = ss[ply - slot - 1]['move'], ss[ply - slot - 1]['piece']
+            if pm != NO_MOVE and pp != -1:
+                score += ch_p[_cont_idx(slot, pp, get_to_square(pm), aggressor_type, to_sq)]
+    return score
+
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def get_lmr_stat_score(search_context, ply, from_sq, to_sq, aggressor_type):
-    """
-    Computes a simplified statScore matching Stockfish range (max ~65,536) for 1024-scale LMR.
-    SF: 2 * mainHistory + contHist[0] + contHist[1]
-    """
-    score = search_context.history_table[aggressor_type, to_sq] * 2
-    
-    if ply > 0:
-        prev_move = search_context.move_stack[ply - 1]
-        prev_piece = search_context.piece_stack[ply - 1]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[0, prev_piece, get_to_square(prev_move), aggressor_type, to_sq]
+    """Compute simplified SF statScore (2*mainHistory + cont[0] + cont[1]) for LMR."""
+    return get_lmr_stat_score_raw(as_ctx_ptr(search_context), ply, from_sq, to_sq, aggressor_type)
 
-    if ply > 1:
-        prev_move = search_context.move_stack[ply - 2]
-        prev_piece = search_context.piece_stack[ply - 2]
-        if prev_move != NO_MOVE and prev_piece != -1:
-            score += search_context.continuation_history[1, prev_piece, get_to_square(prev_move), aggressor_type, to_sq]
 
-    return score
-
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
-def partial_insertion_sort_moves(moves, scores, start_idx, end_idx, limit):
-    """
-    Sorts moves in descending order up to and including a given score limit.
-    Returns the index of the first element that is < limit (i.e. number of sorted elements + start_idx).
-    Moves with score < limit are left unsorted at the end.
-    """
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def partial_insertion_sort_moves_raw(moves_row_ptr, scores_row_ptr, start_idx, end_idx, limit):
+    """Zero-NRT insertion sort of moves with score >= limit in descending order."""
+    moves, scores = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
     sorted_end = start_idx - 1
-    
     for p in range(start_idx, end_idx):
         if scores[p] >= limit:
-            tmp_score = scores[p]
-            tmp_move = moves[p]
-            
+            tmp_s, tmp_m = scores[p], moves[p]
             sorted_end += 1
             if p != sorted_end:
-                scores[p] = scores[sorted_end]
-                moves[p] = moves[sorted_end]
-            
+                scores[p], moves[p] = scores[sorted_end], moves[sorted_end]
             q = sorted_end
-            while q > start_idx and scores[q - 1] < tmp_score:
-                scores[q] = scores[q - 1]
-                moves[q] = moves[q - 1]
+            while q > start_idx and scores[q - 1] < tmp_s:
+                scores[q], moves[q] = scores[q - 1], moves[q - 1]
                 q -= 1
-                
-            scores[q] = tmp_score
-            moves[q] = tmp_move
-            
+            scores[q], moves[q] = tmp_s, tmp_m
     return sorted_end + 1
 
 
-@numba.njit(
-    numba.boolean(numba.uint64, numba.int32, numba.int32, search_context_type),
-    cache=True,
-    nogil=True,
-    boundscheck=False,
-    fastmath=True,
-)
-def _is_repetition_jit(zobrist_key, halfmove_clock, ply, search_context):
-    """
-    Stockfish-aligned repetition check (`Position::is_repetition(ply)`):
-      - Respects `min(halfmove_clock, pliesFromNull)`: never scans across a null move (`NO_MOVE`).
-      - 2-fold repetition strictly inside the search tree (`ply_path_stack[1..ply-2]`): draw.
-      - Matching root (`ply_path_stack[0]`) or pre-root `game_history`: requires 3-fold (>= 2 prior hits).
-    Assumes `ply > 0` and `search_context.ply_path_stack[ply]` is already updated.
-    """
-    if halfmove_clock < 2:
-        return False
+@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def partial_insertion_sort_moves(moves, scores, start_idx, end_idx, limit):
+    """Sort moves with score >= limit in descending order, returning partition end index."""
+    return partial_insertion_sort_moves_raw(array_data_ptr(moves), array_data_ptr(scores), start_idx, end_idx, limit)
 
+
+_IS_REP_ARGS = (numba.uint64, numba.int32, numba.int32, numba.int64)
+_call_is_rep_sym = make_direct_sym_caller("chess_old_fn_is_rep", numba.boolean, _IS_REP_ARGS)
+
+
+@njit_sig(numba.boolean(*_IS_REP_ARGS), fn_sym="chess_old_fn_is_rep", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
+def _is_repetition_raw(zobrist_key, halfmove_clock, ply, ctx_ptr):
+    """Zero-NRT Stockfish Position::is_repetition(ply) alignment."""
+    if halfmove_clock < 2: return False
+    ptrs = _ptrs(ctx_ptr)
+    ss = _ctx_ss(ptrs)
     min_ply = max(0, ply - halfmove_clock)
-    crossed_null = False
-    root_hit = 0
-    i = ply - 2
+    root_hit, i = 0, ply - 2
     while i >= min_ply:
-        if (search_context.move_stack[i + 1] == NO_MOVE
-                or search_context.move_stack[i] == NO_MOVE):
-            crossed_null = True
-            break
-        if search_context.ply_path_stack[i] == zobrist_key:
-            if i > 0:
-                return True
+        if ss[i + 1]['move'] == NO_MOVE or ss[i]['move'] == NO_MOVE: return False
+        if ss[i]['ply_hash'] == zobrist_key:
+            if i > 0: return True
             root_hit += 1
         i -= 2
 
-    if crossed_null:
-        return False
-
     hist_to_check = halfmove_clock - ply
-    if hist_to_check < 1:
-        return False
-
-    if (ply & 1) != 0 and search_context.move_stack[0] == NO_MOVE:
-        return False
-
-    prior_hits = root_hit
-    count = search_context.game_history_count
-    start_offset = 2 if (ply & 1) != 0 else 3
-    start_idx = count - start_offset
+    if hist_to_check < 1 or ((ply & 1) != 0 and ss[0]['move'] == NO_MOVE): return False
+    prior_hits, count = root_hit, np.int32(ptrs[RP_GHIST_COUNT])
+    ghist = int_to_ptr(ptrs[RP_GHIST], np.uint64)
+    start_idx = count - (2 if (ply & 1) != 0 else 3)
     end_idx = max(0, count - hist_to_check - 1)
     for j in range(start_idx, end_idx - 1, -2):
-        if search_context.game_history[j] == zobrist_key:
+        if ghist[j] == zobrist_key:
             prior_hits += 1
-            if prior_hits >= 2:
-                return True
-
+            if prior_hits >= 2: return True
     return False
 
 
-@numba.njit(
-    numba.boolean(
-        occupancy_bbs_signature, numba.uint64, numba.uint64,
-        numba.int32, numba.int32, search_context_type,
-    ),
-    cache=True,
-    nogil=True,
-    boundscheck=False,
-    fastmath=True,
-)
-def _has_upcoming_repetition_jit(
-    occupancy_bbs, side_to_move, zobrist_key, halfmove_clock, ply, search_context
-):
-    """
-    Cuckoo upcoming repetition check (Marcel van Kervinck / SF19 Position::upcoming_repetition).
-    Returns True iff the side to move has a legal reversible move reaching a position that
-    triggers an immediate _is_repetition_jit draw at ply + 1 (2-fold inside tree, 3-fold at/before root).
-    """
-    if halfmove_clock < 3 or ply <= 0:
-        return False
+@njit_sig(numba.boolean(numba.uint64, numba.int32, numba.int32, search_context_type), cache=True, nogil=True, boundscheck=False, fastmath=True)
+def _is_repetition_jit(zobrist_key, halfmove_clock, ply, search_context):
+    """Stockfish Position::is_repetition(ply) alignment (2-fold in-tree, 3-fold across root)."""
+    return _call_is_rep_sym(zobrist_key, halfmove_clock, ply, as_ctx_ptr(search_context))
 
-    count = int(search_context.game_history_count)
-    gh_cap = len(search_context.game_history)
-    if count > gh_cap:
-        count = gh_cap
+
+_UP_REP_ARGS = (numba.int64, numba.uint64, numba.uint64, numba.int32, numba.int32, numba.int64)
+_call_has_up_rep_sym = make_direct_sym_caller("chess_old_fn_has_up_rep", numba.boolean, _UP_REP_ARGS)
+
+
+@njit_sig(numba.boolean(*_UP_REP_ARGS), fn_sym="chess_old_fn_has_up_rep", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
+def _has_upcoming_repetition_raw(ob_ptr, side_to_move, zobrist_key, halfmove_clock, ply, ctx_ptr):
+    """Zero-NRT Cuckoo upcoming repetition detection (SF19 Position::upcoming_repetition)."""
+    if halfmove_clock < 3 or ply <= 0: return False
+    ptrs = _ptrs(ctx_ptr)
+    count = min(int(ptrs[RP_GHIST_COUNT]), 1024)
     max_dist = ply + (count - 1) if count > 1 else ply
     end = halfmove_clock if halfmove_clock < max_dist else max_dist
-    if end < 3:
-        return False
+    if end < 3: return False
 
-    if search_context.move_stack[ply - 1] == NO_MOVE:
-        return False
-    prev_key = search_context.ply_path_stack[ply - 1]
-    other = zobrist_key ^ prev_key ^ SIDE_TO_MOVE_KEY
-
-    all_occ = occupancy_bbs[0] | occupancy_bbs[1]
-    our_occ = occupancy_bbs[side_to_move]
+    ss = _ctx_ss(ptrs)
+    if ss[ply - 1]['move'] == NO_MOVE: return False
+    other = zobrist_key ^ ss[ply - 1]['ply_hash'] ^ SIDE_TO_MOVE_KEY
+    occupancy_bbs = _ob(ob_ptr)
+    ghist = int_to_ptr(ptrs[RP_GHIST], np.uint64)
+    all_occ, our_occ = occupancy_bbs[0] | occupancy_bbs[1], occupancy_bbs[side_to_move]
 
     i = 3
     while i <= end:
         d1 = i - 1
         if d1 <= ply:
-            if search_context.move_stack[ply - d1] == NO_MOVE:
-                return False
-            k1 = search_context.ply_path_stack[ply - d1]
+            if ss[ply - d1]['move'] == NO_MOVE: return False
+            k1 = ss[ply - d1]['ply_hash']
         else:
-            k1 = search_context.game_history[count - 1 - (d1 - ply)]
-
+            k1 = ghist[count - 1 - (d1 - ply)]
         if i <= ply:
-            if search_context.move_stack[ply - i] == NO_MOVE:
-                return False
-            k2 = search_context.ply_path_stack[ply - i]
+            if ss[ply - i]['move'] == NO_MOVE: return False
+            k2 = ss[ply - i]['ply_hash']
         else:
-            k2 = search_context.game_history[count - 1 - (i - ply)]
+            k2 = ghist[count - 1 - (i - ply)]
 
         other ^= k1 ^ k2 ^ SIDE_TO_MOVE_KEY
         if other != np.uint64(0):
@@ -864,31 +655,26 @@ def _has_upcoming_repetition_jit(
 
         move_key = zobrist_key ^ k2
         j = int(move_key & np.uint64(0x1FFF))
-        if CUCKOO_KEYS[j] != move_key:
+        if _ld_cuckoo_key(j) != move_key:
             j = int((move_key >> np.uint64(16)) & np.uint64(0x1FFF))
-
-        if CUCKOO_KEYS[j] == move_key:
-            move = CUCKOO_MOVES[j]
-            s1 = get_from_square(move)
-            s2 = get_to_square(move)
-            if ((SQUARES_BETWEEN[s1, s2] & all_occ) == np.uint64(0)
-                    and (our_occ & (BB_SQUARES[s1] | BB_SQUARES[s2])) != np.uint64(0)):
-                if ply > i:
-                    return True
-                # Position at/before root: require at least 2 occurrences within reversible window
+        if _ld_cuckoo_key(j) == move_key:
+            mv = _ld_cuckoo_move(j)
+            s1, s2 = get_from_square(mv), get_to_square(mv)
+            if (_ld_sq_between(s1, s2) & all_occ) == np.uint64(0) and (our_occ & ((np.uint64(1) << np.uint64(s1)) | (np.uint64(1) << np.uint64(s2)))) != np.uint64(0):
+                if ply > i: return True
                 if count > 0:
                     start_k = (count - 1) if ((i - ply) & 1) == 0 else (count - 2)
-                    min_k = count - 1 - (halfmove_clock - ply)
-                    if min_k < 0:
-                        min_k = 0
+                    min_k = max(0, count - 1 - (halfmove_clock - ply))
                     hits = 0
                     for k in range(start_k, min_k - 1, -2):
-                        if search_context.game_history[k] == k2:
+                        if ghist[k] == k2:
                             hits += 1
-                            if hits >= 2:
-                                return True
-
+                            if hits >= 2: return True
         i += 2
-
     return False
 
+
+@njit_sig(numba.boolean(occupancy_bbs_signature, numba.uint64, numba.uint64, numba.int32, numba.int32, search_context_type), cache=True, nogil=True, boundscheck=False, fastmath=True)
+def _has_upcoming_repetition_jit(occupancy_bbs, side_to_move, zobrist_key, halfmove_clock, ply, search_context):
+    """Cuckoo upcoming repetition detection (SF19 Position::upcoming_repetition)."""
+    return _call_has_up_rep_sym(array_data_ptr(occupancy_bbs), side_to_move, zobrist_key, halfmove_clock, ply, as_ctx_ptr(search_context))

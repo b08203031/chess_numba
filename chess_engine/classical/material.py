@@ -11,6 +11,7 @@ from chess_engine.classical.constants import (
 )
 from chess_engine.classical.engine_types import (
     int_to_ptr, carray_from_addr, array_data_ptr, numba_material_table_entry_type, njit_sig,
+    make_direct_sym_caller,
 )
 
 # Must match tune_eval_match.eval_weights
@@ -23,7 +24,29 @@ _MAT_EW_Q_MG, _MAT_EW_Q_EG = 42, 43
 
 @numba.njit(cache=True, inline="always")
 def _trunc_div(n, d):
+    if d > 0 and (d & (d - 1)) == 0:
+        x = np.int64(n)
+        d64 = np.int64(d)
+        adj = (x >> np.int64(63)) & (d64 - np.int64(1))
+        # Exact shift loop constant-folded when d is literal
+        val = x + adj
+        s = val // d64 if d64 == 0 else val
+        k = 0
+        t = d64
+        while t > 1:
+            t >>= np.int64(1)
+            k += 1
+        return s >> np.int64(k)
     return n // d if n >= 0 else -((-n) // d)
+
+
+@numba.njit(cache=True, inline="always")
+def _trunc_div_pow2(n, k):
+    """Branchless signed truncation division by 2**k (exact for all int64)."""
+    x = np.int64(n)
+    k64 = np.int64(k)
+    mask = (np.int64(1) << k64) - np.int64(1)
+    return (x + ((x >> np.int64(63)) & mask)) >> k64
 
 
 @numba.njit(cache=True, inline="always")
@@ -59,14 +82,16 @@ def compute_imbalance(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cn
     return compute_imbalance_ptr(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, array_data_ptr(ew))
 
 
-@njit_sig(
-    numba.types.UniTuple(numba.int32, 4)(
-        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
-        numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
-        numba.int64, numba.int64, numba.uint64, numba.uint64, numba.int64,
-    ),
-    cache=True, boundscheck=False, fastmath=True, inline='never',
+_FILL_MAT_RET_TY = numba.types.UniTuple(numba.int32, 4)
+_FILL_MAT_ARG_TYS = (
+    numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+    numba.int32, numba.int32, numba.int32, numba.int32, numba.int32,
+    numba.int64, numba.int64, numba.uint64, numba.uint64, numba.int64,
 )
+_call_fill_mat_tbl_sym = make_direct_sym_caller("chess_fn_fill_mat_tbl", _FILL_MAT_RET_TY, _FILL_MAT_ARG_TYS)
+
+
+@njit_sig(_FILL_MAT_RET_TY(*_FILL_MAT_ARG_TYS), fn_sym="chess_fn_fill_mat_tbl", cache=True, boundscheck=False, fastmath=True, inline='never')
 def _fill_material_table_ptr(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew_ptr, mt_ptr, mat_key, ew_sig, idx):
     """Out-of-line material table miss fill (imbalance + phase calculation)."""
     ew = int_to_ptr(ew_ptr, np.int32)
@@ -135,7 +160,7 @@ def _probe_material_table_ptr(cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_6, cnt_7, c
     entry = mt[idx]
     if entry['key'] == mat_key and entry['ew_sig'] == ew_sig:
         return entry['mg_val'], entry['eg_val'], entry['npm'], entry['phase']
-    return _fill_material_table_ptr(np.int32(cnt_0), np.int32(cnt_1), np.int32(cnt_2), np.int32(cnt_3), np.int32(cnt_4), np.int32(cnt_6), np.int32(cnt_7), np.int32(cnt_8), np.int32(cnt_9), np.int32(cnt_10), np.int64(ew_ptr), np.int64(mt_ptr), mat_key, ew_sig, np.int64(idx))
+    return _call_fill_mat_tbl_sym(np.int32(cnt_0), np.int32(cnt_1), np.int32(cnt_2), np.int32(cnt_3), np.int32(cnt_4), np.int32(cnt_6), np.int32(cnt_7), np.int32(cnt_8), np.int32(cnt_9), np.int32(cnt_10), np.int64(ew_ptr), np.int64(mt_ptr), mat_key, ew_sig, np.int64(idx))
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")

@@ -1,14 +1,17 @@
-# chess_engine/zobrist.py
+"""Polyglot Zobrist keys, Rule50 GHI key mixing, and SF19 Cuckoo repetition tables."""
 import numpy as np
 import numba
+from numba import types
 from chess_engine.classical_old.bitboard_utils import get_lsb_index
-from chess_engine.classical_old.engine_types import piece_bbs_signature, game_state_signature
+from chess_engine.classical_old.engine_types import (
+    piece_bbs_signature,
+    game_state_signature,
+    register_shared_table,
+    make_sym_loader_1d,
+    make_sym_loader_2d,
+)
 
-WHITE = 0
-BLACK = 1
-"""
-代表黑方的常量。
-"""
+WHITE, BLACK = 0, 1
 
 PIECE_SQUARE_KEYS = np.array([
     [0x5355f900c2a82dc7, 0x07fb9f855a997142, 0x5093417aa8a7ed5e, 0x7bcbc38da25a7f3c, 0x19fc8a768cf4b6d4, 0x637a7780decfc0d9, 0x8249a47aee0e41f7, 0x79ad695501e7d1e8, 0x14acbaf4777d5776, 0xf145b6beccdea195, 0xdabf2ac8201752fc, 0x24c3c94df9c8d3f6, 0xbb6e2924f03912ea, 0x0ce26c0b95c980d9, 0xa49cd132bfbf7cc4, 0xe99d662af4243939, 0x27e6ad7891165c3f, 0x8535f040b9744ff1, 0x54b3f4fa5f40d873, 0x72b12c32127fed2b, 0xee954d3c7b411f47, 0x9a85ac909a24eaa1, 0x70ac4cd9f04f21f5, 0xf9b89d3e99a075c2, 0x87b3e2b2b5c907b1, 0xa366e5b8c54f48b8, 0xae4a9346cc3f7cf2, 0x1920c04d47267bbd, 0x87bf02c6b49e2ae9, 0x092237ac237f3859, 0xff07f64ef8ed14d0, 0x8de8dca9f03cc54e, 0x9c1633264db49c89, 0xb3f22c3d0b0b38ed, 0x390e5fb44d01144b, 0x5bfea5b4712768e9, 0x1e1032911fa78984, 0x9a74acb964e78cb3, 0x4f80f7a035dafb04, 0x6304d09a0b3738c4, 0x2171e64683023a08, 0x5b9b63eb9ceff80c, 0x506aacf489889342, 0x1881afc9a3a701d6, 0x6503080440750644, 0xdfd395339cdbf4a7, 0xef927dbcf00c20f2, 0x7b32f7d1e03680ec, 0xb9fd7620e7316243, 0x05a7e8a57db91b77, 0xb5889c6e15630a75, 0x4a750a09ce9573f7, 0xcf464cec899a2f8a, 0xf538639ce705b824, 0x3c79a0ff5580ef7f, 0xede6c87f8477609d, 0x799e81f05bc93f31, 0x86536b8cf3428a8c, 0x97d7374c60087b73, 0xa246637cff328532, 0x043fcae60cc0eba0, 0x920e449535dd359e, 0x70eb093b15b290cc, 0x73a1921916591cbd],
@@ -24,21 +27,8 @@ PIECE_SQUARE_KEYS = np.array([
     [0x001f837cc7350524, 0x1877b51e57a764d5, 0xa2853b80f17f58ee, 0x993e1de72d36d310, 0xb3598080ce64a656, 0x252f59cf0d9f04bb, 0xd23c8e176d113600, 0x1bda0492e7e4586e, 0x21e0bd5026c619bf, 0x3b097adaf088f94e, 0x8d14dedb30be846e, 0xf95cffa23af5f6f4, 0x3871700761b3f743, 0xca672b91e9e4fa16, 0x64c8e531bff53b55, 0x241260ed4ad1e87d, 0x106c09b972d2e822, 0x7fba195410e5ca30, 0x7884d9bc6cb569d8, 0x0647dfedcd894a29, 0x63573ff03e224774, 0x4fc8e9560f91b123, 0x1db956e450275779, 0xb8d91274b9e9d4fb, 0xa2ebee47e2fbfce1, 0xd9f1f30ccd97fb09, 0xefed53d75fd64e6b, 0x2e6d02c36017f67f, 0xa9aa4d20db084e9b, 0xb64be8d8b25396c1, 0x70cb6af7c2d5bcf0, 0x98f076a4f7a2322e, 0xbf84470805e69b5f, 0x94c3251f06f90cf3, 0x3e003e616a6591e9, 0xb925a6cd0421aff3, 0x61bdd1307c66e300, 0xbf8d5108e27e0d48, 0x240ab57a8b888b20, 0xfc87614baf287e07, 0xef02cdd06ffdb432, 0xa1082c0466df6c0a, 0x8215e577001332c8, 0xd39bb9c3a48db6cf, 0x2738259634305c14, 0x61cf4f94c97df93d, 0x1b6baca2ae4e125b, 0x758f450c88572e0b, 0x959f587d507a8359, 0xb063e962e045f54d, 0x60e8ed72c0dff5d1, 0x7b64978555326f9f, 0xfd080d236da814ba, 0x8c90fd9b083f4558, 0x106f72fe81e2c590, 0x7976033a39f7d952, 0xa4ec0132764ca04b, 0x733ea705fae4fa77, 0xb4d8f77bc3e56167, 0x9e21f4f903b33fd9, 0x9d765e419fb69f6d, 0xd30c088ba61ea5ef, 0x5d94337fbfaf7f5b, 0x1a4e4822eb4d7a59],
     [0x230e343dfba08d33, 0x43ed7f5a0fae657d, 0x3a88a0fbbcb05c63, 0x21874b8b4d2dbc4f, 0x1bdea12e35f6a8c9, 0x53c065c6c8e63528, 0xe34a1d250e7a8d6b, 0xd6b04d3b7651dd7e, 0x5e90277e7cb39e2d, 0x2c046f22062dc67d, 0xb10bb459132d0a26, 0x3fa9ddfb67e2f199, 0x0e09b88e1914f7af, 0x10e8b35af3eeab37, 0x9eedeca8e272b933, 0xd4c718bc4ae8ae5f, 0x81536d601170fc20, 0x91b534f885818a06, 0xec8177f83f900978, 0x190e714fada5156e, 0xb592bf39b0364963, 0x89c350c893ae7dc1, 0xac042e70f8b383f2, 0xb49b52e587a1ee60, 0xfb152fe3ff26da89, 0x3e666e6f69ae2c15, 0x3b544ebe544c19f9, 0xe805a1e290cf2456, 0x24b33c9d7ed25117, 0xe74733427b72f0c1, 0x0a804d18b7097475, 0x57e3306d881edb4f, 0x4ae7d6a36eb5dbcb, 0x2d8d5432157064c8, 0xd1e649de1e7f268b, 0x8a328a1cedfe552c, 0x07a3aec79624c7da, 0x84547ddc3e203c94, 0x990a98fd5071d263, 0x1a4ff12616eefc89, 0xf6f7fd1431714200, 0x30c05b1ba332f41c, 0x8d2636b81555a786, 0x46c9feb55d120902, 0xccec0a73b49c9921, 0x4e9d2827355fc492, 0x19ebb029435dcb0f, 0x4659d2b743848a2c, 0x963ef2c96b33be31, 0x74f85198b05a2e7d, 0x5a0f544dd2b1fb18, 0x03727073c2e134b1, 0xc7f6aa2de59aea61, 0x352787baa0d7c22f, 0x9853eab63b5e0b35, 0xabbdcdd7ed5c0860, 0xcf05daf5ac8d77b0, 0x49cad48cebf4a71e, 0x7a4c10ec2158c4a6, 0xd9e92aa246bf719e, 0x13ae978d09fe5557, 0x730499af921549ff, 0x4e4b705b92903ba4, 0xff577222c14f0a3a],
 ], dtype=np.uint64)
-"""
-用於每個方格上每個棋子的 Zobrist 鍵值。
-是一個 12x64 的二維陣列。
-"""
 
 SIDE_TO_MOVE_KEY = np.uint64(0xf8d626aaaf278509)
-"""
-用於當前行棋方的 Zobrist 鍵值（如果輪到白方走棋，則 XOR 此值）。
-"""
-
-# --- GHI (Graph History Interaction) 防護 ---
-# 12 組隨機鍵值，每組對應 8 個 halfmove 的「bucket」，覆蓋 halfmove 14~109。
-# 使用獨立隨機值（與 PIECE_SQUARE_KEYS 無關），在 TT 查詢時區分不同 halfmove 狀態，
-# 防止不同路徑下的相同棋盤位置互相污染 TT。
-# 重複判定（game_history / ply_path_stack）繼續使用原始 Zobrist key，不受此影響。
 RULE50_KEYS = np.array([
     0xb3e60c6043a12eb7, 0xa7f9d3e8b1c5420f, 0x5d8a4f2e6b9c7103,
     0xe2c41a9f580db367, 0x9f1b73c5a8e4d60e, 0x4c7e20b9f3618a5d,
@@ -46,31 +36,25 @@ RULE50_KEYS = np.array([
     0x8b1fa043d5962e7c, 0x3a9c7b41e80df265, 0x0e5d3a982c7f14b6,
 ], dtype=np.uint64)
 
+register_shared_table("chess_old_psq_keys", PIECE_SQUARE_KEYS)
+register_shared_table("chess_old_rule50_keys", RULE50_KEYS)
+_ld_psq_key = make_sym_loader_2d("chess_old_psq_keys", 64, types.uint64)
+_ld_rule50_key = make_sym_loader_1d("chess_old_rule50_keys", types.uint64)
+
+
 @numba.njit(numba.uint64(numba.uint64, numba.int64), cache=True, inline='always')
 def get_tt_key(raw_key: np.uint64, halfmove_clock: int) -> np.uint64:
-    """將 halfmove clock 折入 Zobrist key，供 TT Probe/Store 使用。
-
-    - halfmove < 14：直接返回原始 key（開局及中局早期 GHI 罕見，保持高命中率）
-    - halfmove >= 14：每 8 步切換一個 bucket，XOR 對應的 RULE50_KEYS 值
-    
-    此函數是 V2 引擎 GHI 防護的核心，將路徑相關資訊（halfmove clock）
-    以低開銷的方式編碼進 TT 索引，避免不同 rule50 狀態的相同盤面互相污染。
-    """
+    """Fold rule50 bucket into Zobrist key at halfmove >= 14 for TT GHI protection."""
     if halfmove_clock < 14:
         return raw_key
-    bucket = (halfmove_clock - 14) >> 3  # 右移 3 = 除以 8，效率優於除法
-    if bucket >= 12:
-        bucket = 11  # 上界保護：halfmove > 109 仍安全
-    return raw_key ^ RULE50_KEYS[bucket]
+    bucket = min((halfmove_clock - 14) >> 3, 11)
+    return raw_key ^ _ld_rule50_key(bucket)
+
 
 EN_PASSANT_FILE_KEYS = np.array([
     0x70cc73d90bc26e24, 0xe21a6b35df0c3ad7, 0x003a93d8b2806962, 0x1c99ded33cb890a1,
     0xcf3145de0add4289, 0xd0e4427a5514fb72, 0x77c621cc9fb3a483, 0x67a34dac4356550b,
 ], dtype=np.uint64)
-"""
-用於每個吃過路兵直線（File）的 Zobrist 鍵值。
-是一個長度為 8 的一維陣列。
-"""
 
 CASTLING_RIGHTS_KEYS = np.array([
     0x0000000000000000, 0x31d71dce64b2c310, 0xf165b587df898190, 0xc0b2a849bb3b4280,
@@ -78,102 +62,73 @@ CASTLING_RIGHTS_KEYS = np.array([
     0x1ef6e6dbb1961ec9, 0x2f21fb15d524ddd9, 0xef93535c6e1f9f59, 0xde444e920aad5c49,
     0xbb8885e26cbaed69, 0x8a5f982c08082e79, 0x4aed3065b3336cf9, 0x7b3a2dabd781afe9,
 ], dtype=np.uint64)
-"""
-用於每種王車易位權限組合的 Zobrist 鍵值。
-是一個長度為 16 的一維陣列（對應 4 個位元的組合）。
-"""
+
+register_shared_table("chess_old_ep_keys", EN_PASSANT_FILE_KEYS)
+register_shared_table("chess_old_castle_keys", CASTLING_RIGHTS_KEYS)
+_ld_ep_key = make_sym_loader_1d("chess_old_ep_keys", types.uint64)
+_ld_castle_key = make_sym_loader_1d("chess_old_castle_keys", types.uint64)
+
 
 @numba.jit(numba.uint64(piece_bbs_signature, game_state_signature), nopython=True, cache=True)
 def compute_initial_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.uint64:
-    """
-    從頭計算當前局面的 Zobrist 哈希值。
-    通常僅在初始化或除錯時使用，後續更新應使用增量更新。
-
-    Args:
-        piece_bbs (np.ndarray): 12 個棋子的位元棋盤。
-        game_state (np.ndarray): 遊戲狀態陣列（包含行棋方、易位權限等）。
-
-    Returns:
-        np.uint64: 計算出的 Zobrist 哈希值。
-    """
+    """Compute initial Polyglot-compatible Zobrist hash (including valid EP check)."""
     zobrist_key = np.uint64(0)
-    side_to_move = game_state[0]
-    castling_rights = game_state[1]
-    en_passant_square = game_state[2]
-
-    # XOR 所有棋子的鍵值
+    side_to_move, castling_rights, en_passant_square = game_state[0], game_state[1], game_state[2]
     for piece_type in range(12):
         bb = piece_bbs[piece_type]
         while bb != 0:
-            square = get_lsb_index(bb)
-            zobrist_key ^= PIECE_SQUARE_KEYS[piece_type, square]
-            bb &= np.uint64(bb - 1) # 清除 LSB
+            zobrist_key ^= _ld_psq_key(piece_type, get_lsb_index(bb))
+            bb &= np.uint64(bb - 1)
+    zobrist_key ^= _ld_castle_key(castling_rights)
 
-    # XOR 易位權限鍵值
-    zobrist_key ^= CASTLING_RIGHTS_KEYS[castling_rights]
-
-    # XOR 吃過路兵直線鍵值（Bug #13 / Polyglot 標準：僅當相鄰格確實存在可吃過路兵之己方兵）
     if en_passant_square != 64:
-        ep_file = en_passant_square & np.uint64(7)
-        ep_rank = en_passant_square >> np.uint64(3)
+        ep_file, ep_rank = en_passant_square & np.uint64(7), en_passant_square >> np.uint64(3)
         if (side_to_move == WHITE and ep_rank == 5) or (side_to_move == BLACK and ep_rank == 2):
-            pawn_rank_sq = (
-                en_passant_square - np.uint64(8)
-                if side_to_move == WHITE
-                else en_passant_square + np.uint64(8)
-            )
+            pawn_sq = en_passant_square - np.uint64(8) if side_to_move == WHITE else en_passant_square + np.uint64(8)
             our_pawns = piece_bbs[0] if side_to_move == WHITE else piece_bbs[6]
             adj_mask = np.uint64(0)
             if ep_file > 0:
-                adj_mask |= np.uint64(1) << (pawn_rank_sq - np.uint64(1))
+                adj_mask |= np.uint64(1) << (pawn_sq - np.uint64(1))
             if ep_file < 7:
-                adj_mask |= np.uint64(1) << (pawn_rank_sq + np.uint64(1))
+                adj_mask |= np.uint64(1) << (pawn_sq + np.uint64(1))
             if (our_pawns & adj_mask) != np.uint64(0):
-                zobrist_key ^= EN_PASSANT_FILE_KEYS[ep_file]
+                zobrist_key ^= _ld_ep_key(ep_file)
 
-    # 如果是白方走棋，XOR 行棋方鍵值 (依據 Polyglot 標準，白方為特殊方)
     if side_to_move == WHITE:
         zobrist_key ^= SIDE_TO_MOVE_KEY
-
     return zobrist_key
 
 
-# --- Cuckoo Repetition Tables (SF19 Position::init / upcoming_repetition) ---
-# Stores Zobrist diffs of all 3,668 reversible non-pawn pseudo-moves (80 KiB total, << 1 MB cache limit).
 CUCKOO_TABLE_SIZE = 8192
 CUCKOO_TABLE_MASK = np.uint64(0x1FFF)
 
 
 def _init_cuckoo_tables():
-    """Build Cuckoo hash tables mapping reversible non-pawn move Zobrist diffs to moves."""
+    """Build Cuckoo hash tables mapping reversible non-pawn Zobrist diffs to moves."""
     cuckoo_keys = np.zeros(CUCKOO_TABLE_SIZE, dtype=np.uint64)
     cuckoo_moves = np.zeros(CUCKOO_TABLE_SIZE, dtype=np.uint16)
     count = 0
-
     for pc in range(12):
         pt = pc % 6
-        if pt == 0:  # PAWN moves are irreversible
+        if pt == 0:
             continue
         for s1 in range(64):
             r1, f1 = s1 >> 3, s1 & 7
             for s2 in range(s1 + 1, 64):
                 r2, f2 = s2 >> 3, s2 & 7
-                dr = abs(r1 - r2)
-                df = abs(f1 - f2)
-                if pt == 1:  # KNIGHT
-                    reachable = (dr == 2 and df == 1) or (dr == 1 and df == 2)
-                elif pt == 2:  # BISHOP
-                    reachable = dr == df
-                elif pt == 3:  # ROOK
-                    reachable = dr == 0 or df == 0
-                elif pt == 4:  # QUEEN
-                    reachable = dr == df or dr == 0 or df == 0
-                else:  # KING (castling is irreversible)
-                    reachable = dr <= 1 and df <= 1
-
-                if not reachable:
+                dr, df = abs(r1 - r2), abs(f1 - f2)
+                if pt == 1:
+                    ok = (dr == 2 and df == 1) or (dr == 1 and df == 2)
+                elif pt == 2:
+                    ok = dr == df
+                elif pt == 3:
+                    ok = dr == 0 or df == 0
+                elif pt == 4:
+                    ok = dr == df or dr == 0 or df == 0
+                else:
+                    ok = dr <= 1 and df <= 1
+                if not ok:
                     continue
-
                 move = np.uint16(s1 | (s2 << 6))
                 key = np.uint64(PIECE_SQUARE_KEYS[pc, s1] ^ PIECE_SQUARE_KEYS[pc, s2] ^ SIDE_TO_MOVE_KEY)
                 idx = int(key & CUCKOO_TABLE_MASK)
@@ -183,12 +138,14 @@ def _init_cuckoo_tables():
                     if move == 0:
                         break
                     h1 = int(key & CUCKOO_TABLE_MASK)
-                    h2 = int((key >> np.uint64(16)) & CUCKOO_TABLE_MASK)
-                    idx = h2 if idx == h1 else h1
+                    idx = int((key >> np.uint64(16)) & CUCKOO_TABLE_MASK) if idx == h1 else h1
                 count += 1
-
     assert count == 3668, f"Expected 3668 cuckoo entries, got {count}"
     return cuckoo_keys, cuckoo_moves
 
 
 CUCKOO_KEYS, CUCKOO_MOVES = _init_cuckoo_tables()
+register_shared_table("chess_old_cuckoo_keys", CUCKOO_KEYS)
+register_shared_table("chess_old_cuckoo_moves", CUCKOO_MOVES)
+_ld_cuckoo_key = make_sym_loader_1d("chess_old_cuckoo_keys", types.uint64)
+_ld_cuckoo_move = make_sym_loader_1d("chess_old_cuckoo_moves", types.uint16)

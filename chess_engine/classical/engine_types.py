@@ -1,52 +1,333 @@
-"""Numba StructRef definitions, stable type signatures, and deferred compilation helpers."""
+"""Numba StructRef definitions, stable type signatures, and zero-copy LLVM symbol dispatch."""
 import os
 import sys
+import llvmlite.binding as _llvm_binding
+from llvmlite import ir as _llvm_ir
 import numba
 import numpy as np
 from numba import types
 from numba.core import cgutils
 from numba.extending import intrinsic
 from numba.experimental import structref
-from chess_engine.classical.transposition_table import (tt_entry_dtype, numba_tt_entry_type, int_to_ptr, carray_from_addr, array_data_ptr)
-from chess_engine.classical.constants import (MAX_PLY, CORRECTION_HISTORY_SIZE, CORRECTION_COLOR_SIZE, MATERIAL_TABLE_SIZE, LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS)
+from chess_engine.classical.transposition_table import (
+    tt_entry_dtype,
+    numba_tt_entry_type,
+    int_to_ptr,
+    carray_from_addr,
+    array_data_ptr,
+)
+from chess_engine.classical.constants import (
+    MAX_PLY,
+    CORRECTION_HISTORY_SIZE,
+    CORRECTION_COLOR_SIZE,
+    MATERIAL_TABLE_SIZE,
+    LOW_PLY_HISTORY_SIZE,
+    LOW_PLY_HISTORY_MOVE_SLOTS,
+    BB_SQUARES,
+    RANK_MASKS,
+    KING_FLANKS,
+    MG_MATERIAL_VALUES,
+    EG_MATERIAL_VALUES,
+    LMP_MOVE_COUNT,
+    PST_PACKED,
+    REDUCTIONS,
+)
 
-
+# Global table of compiled native function pointers indexed by FN_* slot ids.
 _GLOBAL_FN_PTRS = np.zeros(20, dtype=np.int64)
+
+# Strong references keeping shared read-only NumPy buffers alive for LLVM MCJIT symbols.
+_SHARED_TABLE_REFS = {}
+
+
+# Single consolidated read-only constant blob (1 external LLVM symbol for all LUTs).
+_RO_BLOB_SIZE = 262144
+_RO_BLOB = np.zeros(_RO_BLOB_SIZE, dtype=np.uint8)
+_llvm_binding.add_symbol("chess_ro_blob", int(_RO_BLOB.ctypes.data))
+
+_RO_LAYOUT = (
+    ("chess_bb_squares", 512), ("chess_rank_masks", 64), ("chess_king_flanks", 64),
+    ("chess_mg_mat_vals", 64), ("chess_eg_mat_vals", 64), ("chess_see_piece_values", 64),
+    ("chess_file_masks", 64), ("chess_knight_attacks", 512), ("chess_king_attacks", 512),
+    ("chess_pawn_attacks", 1024), ("chess_bishop_row_ptrs", 512), ("chess_rook_row_ptrs", 512),
+    ("chess_bishop_masks", 512), ("chess_rook_masks", 512), ("chess_bishop_magics", 512),
+    ("chess_rook_magics", 512), ("chess_bishop_rel_bits", 64), ("chess_rook_rel_bits", 64),
+    ("chess_rook_rays", 512), ("chess_bishop_rays", 512), ("chess_king_zones", 512),
+    ("chess_king_ring_masks", 4096), ("chess_lmp_move_count", 512), ("chess_reductions", 1024),
+    ("chess_pst_packed", 6144), ("chess_psq_keys", 6144), ("chess_rule50_keys", 128),
+    ("chess_ep_keys", 64), ("chess_castle_keys", 128), ("chess_castling_update_mask", 512),
+    ("chess_adjacent_sq_mask", 512), ("chess_adj_files", 64), ("chess_w_fwd_ranks", 512),
+    ("chess_b_fwd_ranks", 512), ("chess_w_passed_masks", 512), ("chess_b_passed_masks", 512),
+    ("chess_w_fwd_file", 512), ("chess_b_fwd_file", 512), ("chess_phalanx_mask", 512),
+    ("chess_w_support_mask", 512), ("chess_b_support_mask", 512), ("chess_w_bwd_mask", 512),
+    ("chess_b_bwd_mask", 512), ("chess_push_to_edges", 256), ("chess_push_close", 64),
+    ("chess_push_away", 64), ("chess_push_to_corners", 256), ("chess_krppkrp_scale", 64),
+    ("chess_sq_between", 32768), ("chess_line_bb", 32768), ("chess_manhattan_dist", 16384),
+    ("chess_manhattan_dist", 16384), ("chess_chebyshev_dist", 16384), ("chess_kpk_bitbase", 24576),
+    ("chess_cuckoo_keys", 65536), ("chess_cuckoo_moves", 16384),
+    ("chess_knight_mob_p", 128), ("chess_bishop_mob_p", 128), ("chess_rook_mob_p", 128),
+    ("chess_queen_mob_p", 256), ("chess_outpost_kn_p", 128), ("chess_outpost_bi_p", 128),
+    ("chess_passed_p", 128),
+)
+
+_RO_OFFSETS = {}
+_RO_CAPS = {}
+_ro_cur = 0
+for _nm, _cap in _RO_LAYOUT:
+    _RO_OFFSETS[_nm] = _ro_cur
+    _RO_CAPS[_nm] = _cap
+    _ro_cur += _cap
+assert _ro_cur <= _RO_BLOB_SIZE, f"RO_BLOB overflow: {_ro_cur} > {_RO_BLOB_SIZE}"
+
+
+def register_shared_table(sym_name: str, arr: np.ndarray) -> np.ndarray:
+    """Pin a C-contiguous NumPy array into chess_ro_blob (or bind standalone LLVM symbol)."""
+    c_arr = arr if arr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(arr)
+    _SHARED_TABLE_REFS[sym_name] = c_arr
+    off = _RO_OFFSETS.get(sym_name)
+    if off is not None:
+        cap = _RO_CAPS[sym_name]
+        if c_arr.nbytes > cap:
+            raise RuntimeError(f"RO_BLOB slot {sym_name} overflow: {c_arr.nbytes} > {cap}")
+        _RO_BLOB[off : off + c_arr.nbytes] = np.frombuffer(c_arr, dtype=np.uint8)
+    else:
+        _llvm_binding.add_symbol(sym_name, int(c_arr.ctypes.data))
+    return c_arr
+
+
+def _extend_idx_i64(builder, val, numba_ty):
+    """Cast any integer value to LLVM i64 preserving signedness."""
+    i64 = _llvm_ir.IntType(64)
+    width = val.type.width
+    if width == 64:
+        return val
+    unlit_ty = types.unliteral(numba_ty)
+    is_signed = getattr(unlit_ty, "signed", True)
+    if width < 64:
+        return builder.sext(val, i64) if is_signed else builder.zext(val, i64)
+    return builder.trunc(val, i64)
+
+
+def make_sym_loader_1d(sym_name: str, elem_ty):
+    """Build a zero-copy @intrinsic loader from chess_ro_blob (or standalone symbol)."""
+    blob_off = _RO_OFFSETS.get(sym_name, -1)
+    ns = {
+        "intrinsic": intrinsic,
+        "types": types,
+        "_llvm_ir": _llvm_ir,
+        "_extend_idx_i64": _extend_idx_i64,
+        "sym_name": sym_name,
+        "blob_off": blob_off,
+        "elem_ty": elem_ty,
+    }
+    if blob_off >= 0:
+        src = """
+@intrinsic
+def _load_1d(typingctx, idx_t):
+    if not isinstance(idx_t, types.Integer):
+        return None
+    sig = elem_ty(types.unliteral(idx_t))
+
+    def codegen(context, builder, sig, args):
+        mod = builder.module
+        i8 = _llvm_ir.IntType(8)
+        i64 = _llvm_ir.IntType(64)
+        ll_elem = context.get_data_type(elem_ty)
+        gv = mod.globals.get("chess_ro_blob")
+        if gv is None:
+            gv = _llvm_ir.GlobalVariable(mod, _llvm_ir.ArrayType(i8, 0), name="chess_ro_blob")
+            gv.linkage = "external"
+            gv.global_constant = True
+        base = builder.bitcast(gv, i8.as_pointer())
+        idx64 = _extend_idx_i64(builder, args[0], sig.args[0])
+        elem_sz = context.get_abi_sizeof(ll_elem)
+        byte_off = builder.add(_llvm_ir.Constant(i64, blob_off), builder.mul(idx64, _llvm_ir.Constant(i64, elem_sz)))
+        return builder.load(builder.bitcast(builder.gep(base, [byte_off], inbounds=True), ll_elem.as_pointer()))
+
+    return sig, codegen
+"""
+    else:
+        src = """
+@intrinsic
+def _load_1d(typingctx, idx_t):
+    if not isinstance(idx_t, types.Integer):
+        return None
+    sig = elem_ty(types.unliteral(idx_t))
+
+    def codegen(context, builder, sig, args):
+        mod = builder.module
+        ll_elem = context.get_data_type(elem_ty)
+        gv = mod.globals.get(sym_name)
+        if gv is None:
+            gv = _llvm_ir.GlobalVariable(mod, _llvm_ir.ArrayType(ll_elem, 0), name=sym_name)
+            gv.linkage = "external"
+            gv.global_constant = True
+        ptr = builder.bitcast(gv, ll_elem.as_pointer())
+        idx64 = _extend_idx_i64(builder, args[0], sig.args[0])
+        return builder.load(builder.gep(ptr, [idx64], inbounds=True))
+
+    return sig, codegen
+"""
+    exec(src, ns)
+    return ns["_load_1d"]
+
+
+def make_sym_loader_2d(sym_name: str, cols: int, elem_ty):
+    """Build a zero-copy @intrinsic loader for a 2D table via chess_ro_blob (or standalone symbol)."""
+    blob_off = _RO_OFFSETS.get(sym_name, -1)
+    ns = {
+        "intrinsic": intrinsic,
+        "types": types,
+        "_llvm_ir": _llvm_ir,
+        "_extend_idx_i64": _extend_idx_i64,
+        "sym_name": sym_name,
+        "blob_off": blob_off,
+        "cols": int(cols),
+        "elem_ty": elem_ty,
+    }
+    if blob_off >= 0:
+        src = """
+@intrinsic
+def _load_2d(typingctx, row_t, col_t):
+    if not (isinstance(row_t, types.Integer) and isinstance(col_t, types.Integer)):
+        return None
+    sig = elem_ty(types.unliteral(row_t), types.unliteral(col_t))
+
+    def codegen(context, builder, sig, args):
+        mod = builder.module
+        i8 = _llvm_ir.IntType(8)
+        i64 = _llvm_ir.IntType(64)
+        ll_elem = context.get_data_type(elem_ty)
+        gv = mod.globals.get("chess_ro_blob")
+        if gv is None:
+            gv = _llvm_ir.GlobalVariable(mod, _llvm_ir.ArrayType(i8, 0), name="chess_ro_blob")
+            gv.linkage = "external"
+            gv.global_constant = True
+        base = builder.bitcast(gv, i8.as_pointer())
+        r64 = _extend_idx_i64(builder, args[0], sig.args[0])
+        c64 = _extend_idx_i64(builder, args[1], sig.args[1])
+        flat = builder.add(builder.mul(r64, _llvm_ir.Constant(i64, cols)), c64)
+        elem_sz = context.get_abi_sizeof(ll_elem)
+        byte_off = builder.add(_llvm_ir.Constant(i64, blob_off), builder.mul(flat, _llvm_ir.Constant(i64, elem_sz)))
+        return builder.load(builder.bitcast(builder.gep(base, [byte_off], inbounds=True), ll_elem.as_pointer()))
+
+    return sig, codegen
+"""
+    else:
+        src = """
+@intrinsic
+def _load_2d(typingctx, row_t, col_t):
+    if not (isinstance(row_t, types.Integer) and isinstance(col_t, types.Integer)):
+        return None
+    sig = elem_ty(types.unliteral(row_t), types.unliteral(col_t))
+
+    def codegen(context, builder, sig, args):
+        mod = builder.module
+        i64 = _llvm_ir.IntType(64)
+        ll_elem = context.get_data_type(elem_ty)
+        gv = mod.globals.get(sym_name)
+        if gv is None:
+            gv = _llvm_ir.GlobalVariable(mod, _llvm_ir.ArrayType(ll_elem, 0), name=sym_name)
+            gv.linkage = "external"
+            gv.global_constant = True
+        ptr = builder.bitcast(gv, ll_elem.as_pointer())
+        r64 = _extend_idx_i64(builder, args[0], sig.args[0])
+        c64 = _extend_idx_i64(builder, args[1], sig.args[1])
+        flat = builder.add(builder.mul(r64, _llvm_ir.Constant(i64, cols)), c64)
+        return builder.load(builder.gep(ptr, [flat], inbounds=True))
+
+    return sig, codegen
+"""
+    exec(src, ns)
+    return ns["_load_2d"]
+
+
+def make_direct_sym_caller(sym_name: str, resty, argtys):
+    """Build a zero-NRT, zero-exception @intrinsic calling an exported @njit_sig LLVM symbol."""
+    n = len(argtys)
+    pnames = ", ".join(f"a{i}" for i in range(n))
+    ns = {
+        "intrinsic": intrinsic,
+        "types": types,
+        "cgutils": cgutils,
+        "_llvm_ir": _llvm_ir,
+        "sym_name": sym_name,
+        "resty": resty,
+        "argtys": tuple(argtys),
+    }
+    src = (
+        f"@intrinsic\n"
+        f"def _sym_call(typingctx{', ' + pnames if n else ''}):\n"
+        f"    call_sig = resty(*argtys)\n"
+        f"    def codegen(context, builder, sig, args):\n"
+        f"        mod = builder.module\n"
+        f"        cc = context.call_conv\n"
+        f"        fnty = cc.get_function_type(resty, argtys)\n"
+        f"        fn = mod.globals.get(sym_name)\n"
+        f"        if fn is None:\n"
+        f"            fn = _llvm_ir.Function(mod, fnty, name=sym_name)\n"
+        f"            fn.linkage = 'external'\n"
+        f"            fn.attributes.add('nounwind')\n"
+        f"        exc_ptr = _llvm_ir.Constant(fnty.args[1], None)\n"
+        f"        arginfo = cc._get_arg_packer(argtys)\n"
+        f"        packed = list(arginfo.as_arguments(builder, args))\n"
+        f"        ret_ptr = cgutils.alloca_once(builder, cc.get_return_type(resty).pointee)\n"
+        f"        builder.call(fn, [ret_ptr, exc_ptr] + packed, attrs=('nounwind',))\n"
+        f"        if resty == types.void:\n"
+        f"            return context.get_dummy_value()\n"
+        f"        return context.get_returned_value(builder, resty, builder.load(ret_ptr))\n"
+        f"    return call_sig, codegen\n"
+    )
+    exec(src, ns)
+    return ns["_sym_call"]
 
 
 def _register_fn_slot(disp):
     slot = getattr(disp, "_fn_slot", None)
-    if slot is not None and disp.signatures:
+    sym = getattr(disp, "_fn_sym", None)
+    if (slot is not None or sym is not None) and disp.signatures:
         cres = disp.overloads[disp.signatures[0]]
-        _GLOBAL_FN_PTRS[slot] = np.int64(cres.library.get_pointer_to_function(cres.fndesc.llvm_func_name))
+        ptr = cres.library.get_pointer_to_function(cres.fndesc.llvm_func_name)
+        if slot is not None:
+            _GLOBAL_FN_PTRS[slot] = np.int64(ptr)
+        if sym is not None:
+            _llvm_binding.add_symbol(sym, int(ptr))
 
 
 def make_indirect_caller(resty, argtys):
-    """Build a zero-NRT @intrinsic calling a Numba native-ABI function pointer."""
+    """Build a zero-NRT, zero-exception @intrinsic calling a Numba native-ABI function pointer."""
     n = len(argtys)
     pnames = ", ".join(f"a{i}" for i in range(n))
-    ns = {"intrinsic": intrinsic, "types": types, "resty": resty, "argtys": tuple(argtys)}
+    ns = {"intrinsic": intrinsic, "types": types, "cgutils": cgutils, "_llvm_ir": _llvm_ir, "resty": resty, "argtys": tuple(argtys)}
     src = (
         f"@intrinsic\n"
         f"def _call(typingctx, addr_t{', ' + pnames if n else ''}):\n"
         f"    call_sig = resty(types.int64, *argtys)\n"
         f"    def codegen(context, builder, sig, args):\n"
-        f"        fnty = context.call_conv.get_function_type(resty, argtys)\n"
+        f"        cc = context.call_conv\n"
+        f"        fnty = cc.get_function_type(resty, argtys)\n"
         f"        callee = builder.inttoptr(args[0], fnty.as_pointer())\n"
-        f"        _, out = context.call_conv.call_function(builder, callee, resty, argtys, args[1:])\n"
-        f"        return out\n"
+        f"        exc_ptr = _llvm_ir.Constant(fnty.args[1], None)\n"
+        f"        arginfo = cc._get_arg_packer(argtys)\n"
+        f"        packed = list(arginfo.as_arguments(builder, args[1:]))\n"
+        f"        ret_ptr = cgutils.alloca_once(builder, cc.get_return_type(resty).pointee)\n"
+        f"        builder.call(callee, [ret_ptr, exc_ptr] + packed, attrs=('nounwind',))\n"
+        f"        if resty == types.void:\n"
+        f"            return context.get_dummy_value()\n"
+        f"        return context.get_returned_value(builder, resty, builder.load(ret_ptr))\n"
         f"    return call_sig, codegen\n"
     )
     exec(src, ns)
     return ns["_call"]
 
 
-def njit_sig(sig, fn_slot=None, defer=False, **kwargs):
-    """Explicit-signature @numba.njit that defers eager compile when CHESS_NUMBA_DEFER_EAGER=1 or defer=True."""
+def njit_sig(sig, fn_slot=None, fn_sym=None, defer=False, **kwargs):
+    """Explicit-signature @numba.njit registering slot & symbol pointers; defers when requested."""
     def decorator(fn):
         disp = numba.njit(**kwargs)(fn)
         disp._explicit_sig = sig
         disp._fn_slot = fn_slot
+        disp._fn_sym = fn_sym
         if not defer and not os.environ.get("CHESS_NUMBA_DEFER_EAGER"):
             disp.compile(sig)
             disp.disable_compile()
@@ -56,13 +337,44 @@ def njit_sig(sig, fn_slot=None, defer=False, **kwargs):
 
 
 def compile_explicit(*dispatchers):
-    """Compile (or load from disk cache), register slot pointers, and lock dispatchers."""
+    """Compile (or load from disk cache), register slot/symbol pointers, and lock dispatchers."""
     for disp in dispatchers:
         sig = getattr(disp, "_explicit_sig", None)
         if sig is not None and not disp.overloads:
             disp.compile(sig)
             disp.disable_compile()
         _register_fn_slot(disp)
+
+
+# Register shared constant lookup tables (zero .rodata duplication across .nbc caches).
+register_shared_table("chess_bb_squares", BB_SQUARES)
+register_shared_table("chess_rank_masks", RANK_MASKS)
+register_shared_table("chess_king_flanks", KING_FLANKS)
+register_shared_table("chess_mg_mat_vals", MG_MATERIAL_VALUES)
+register_shared_table("chess_eg_mat_vals", EG_MATERIAL_VALUES)
+register_shared_table("chess_lmp_move_count", LMP_MOVE_COUNT)
+register_shared_table("chess_pst_packed", PST_PACKED)
+register_shared_table("chess_reductions", REDUCTIONS)
+
+_ld_bb_sq = make_sym_loader_1d("chess_bb_squares", types.uint64)
+_ld_rank_mask = make_sym_loader_1d("chess_rank_masks", types.uint64)
+_ld_king_flank = make_sym_loader_1d("chess_king_flanks", types.uint64)
+_ld_mg_mat = make_sym_loader_1d("chess_mg_mat_vals", types.int32)
+_ld_eg_mat = make_sym_loader_1d("chess_eg_mat_vals", types.int32)
+_ld_lmp_cnt = make_sym_loader_1d("chess_lmp_move_count", types.int32)
+_ld_pst_packed = make_sym_loader_2d("chess_pst_packed", 64, types.uint64)
+_ld_reduction = make_sym_loader_1d("chess_reductions", types.int32)
+
+_call_penalize_tt_sym = make_direct_sym_caller(
+    "chess_fn_penalize_tt",
+    types.void,
+    (types.int64, types.int64, types.uint64, types.int64),
+)
+_call_store_tt_sym = make_direct_sym_caller(
+    "chess_fn_store_tt",
+    types.void,
+    (types.int64, types.int64, types.uint64, types.int64, types.int64, types.int16, types.int64, types.uint16, types.uint8, types.boolean),
+)
 
 
 @intrinsic
@@ -85,6 +397,8 @@ def as_ctx_ptr(typingctx, ctx_t):
         return sig, codegen
 
 
+EVAL_CACHE_SIZE = 16384
+EVAL_CACHE_MASK = EVAL_CACHE_SIZE - 1
 RAW_PTRS_LEN = 48
 RP_TT, RP_TT_LEN, RP_TT_MASK, RP_KILLER, RP_PV, RP_HIST = 0, 1, 2, 3, 4, 5
 RP_NODES_ARR, RP_STOP, RP_GHIST, RP_COUNTER, RP_SS, RP_UNDO = 6, 7, 8, 9, 10, 11
@@ -93,7 +407,7 @@ RP_LPH, RP_PAWN_HIST, RP_PCORR, RP_MCORR, RP_NPCORR_W, RP_NPCORR_B = 18, 19, 20,
 RP_CCORR, RP_BFLY, RP_CAP_HIST, RP_CM_TRIED, RP_CA_TRIED, RP_CV_TRIED = 24, 25, 26, 27, 28, 29
 RP_CT_TRIED, RP_LIPV, RP_PAWN_TBL, RP_MAT_TBL, RP_EW = 30, 31, 32, 33, 34
 RP_NODES_SEARCHED, RP_GHIST_COUNT, RP_TT_GEN, RP_NMP_MIN_PLY, RP_LIPV_LEN, RP_EW_LEN = 35, 36, 37, 38, 39, 40
-RP_ZERO_CONT, RP_FN_TABLE = 41, 42
+RP_ZERO_CONT, RP_FN_TABLE, RP_EVAL_SCRATCH, RP_NODE_STATE, RP_EVAL_CACHE = 41, 42, 43, 44, 45
 FN_EVAL, FN_EVAL_AMT_KS, FN_EVAL_PASSED, FN_QS, FN_NEXT_MOVE, FN_POST_HEUR = 0, 1, 2, 3, 4, 5
 FN_PRUNE_QUIET, FN_PRUNE_CAP, FN_TT_FH, FN_TT_VERIFY, FN_PROBCUT_PREP, FN_SEARCH, FN_SCORE_QUIETS = 6, 7, 8, 9, 10, 11, 12
 FN_LMR, FN_NMP, FN_PROBCUT, FN_SINGULAR = 13, 14, 15, 16
@@ -182,6 +496,9 @@ search_context_spec = [
     ('raw_ptrs', numba.int64[::1]),
     ('raw_ptrs_addr', numba.int64),
     ('zero_cont', numba.int16[::1]),
+    ('eval_scratch', numba.uint64[::1]),
+    ('node_state', numba.uint64[:, ::1]),
+    ('eval_cache', numba.uint64[:, ::1]),
 ]
 _SEARCH_CONTEXT_FIELD_NAMES = [name for name, _ in search_context_spec]
 
@@ -216,7 +533,7 @@ def _construct_search_context_proxy(
     continuation_correction_history, butterfly_history, capture_history, capture_moves_tried,
     capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
     last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
-    raw_ptrs, raw_ptrs_addr, zero_cont,
+    raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
     return SearchContextProxy(
@@ -228,7 +545,7 @@ def _construct_search_context_proxy(
         continuation_correction_history, butterfly_history, capture_history, capture_moves_tried,
         capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
         last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
-        raw_ptrs, raw_ptrs_addr, zero_cont,
+        raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache,
     )
 
 
@@ -302,7 +619,11 @@ def _sc_get_i32_2d(self, idx):
 @numba.njit(cache=True, nogil=True)
 def _sc_get_i32_3d(self): return self.capture_history
 @numba.njit(cache=True, nogil=True)
-def _sc_get_u64_1d(self, idx): return self.nodes_searched_array if idx == 0 else self.game_history
+def _sc_get_u64_1d(self, idx):
+    if idx == 0: return self.nodes_searched_array
+    return self.game_history if idx == 1 else self.eval_scratch
+@numba.njit(cache=True, nogil=True)
+def _sc_get_u64_2d(self, idx): return self.node_state if idx == 0 else self.eval_cache
 @numba.njit(cache=True, nogil=True)
 def _sc_get_raw_ptrs(self): return self.raw_ptrs
 @numba.njit(cache=True, nogil=True)
@@ -360,7 +681,8 @@ _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_i32_1d, ("eval_weights",)),
     (_sc_get_i32_2d, ("history_table", "move_scores", "butterfly_history")),
     (_sc_get_i32_3d, ("capture_history",)),
-    (_sc_get_u64_1d, ("nodes_searched_array", "game_history")),
+    (_sc_get_u64_1d, ("nodes_searched_array", "game_history", "eval_scratch")),
+    (_sc_get_u64_2d, ("node_state", "eval_cache")),
     (_sc_get_bool_1d, ("stop_flag",)),
     (_sc_get_raw_ptrs, ("raw_ptrs",)),
     (_sc_get_raw_ptrs_addr, ("raw_ptrs_addr",)),
@@ -478,6 +800,9 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
     ctt_c = np.zeros((MAX_PLY, 64), dtype=np.int8)
     lipv_c = np.zeros(MAX_PLY, dtype=np.uint16)
     zero_cont = np.zeros(12 * 64, dtype=np.int16)
+    eval_scratch = np.zeros(140, dtype=np.uint64)
+    node_state = np.zeros((MAX_PLY + 4, 32), dtype=np.uint64)
+    eval_cache = np.zeros((EVAL_CACHE_SIZE, 4), dtype=np.uint64)
     raw_ptrs = np.array([
         tt_c.ctypes.data, len(tt_c), len(tt_c) - 1, km_c.ctypes.data, pv_c.ctypes.data, hi_c.ctypes.data,
         nodes_searched_array.ctypes.data, stop_flag.ctypes.data, gh_c.ctypes.data, cm_c.ctypes.data,
@@ -486,13 +811,15 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
         pawn_correction_history.ctypes.data, minor_correction_history.ctypes.data, npw_c.ctypes.data, npb_c.ctypes.data,
         cch_c.ctypes.data, bf_c.ctypes.data, caph_c.ctypes.data, cmt_c.ctypes.data, cat_c.ctypes.data,
         cvt_c.ctypes.data, ctt_c.ctypes.data, lipv_c.ctypes.data, pawn_table.ctypes.data,
-        material_table.ctypes.data, eval_weights.ctypes.data, 0, 0, 0, 0, 0, len(eval_weights), zero_cont.ctypes.data, _GLOBAL_FN_PTRS.ctypes.data, 0, 0, 0, 0, 0,
+        material_table.ctypes.data, eval_weights.ctypes.data, 0, 0, 0, 0, 0, len(eval_weights), zero_cont.ctypes.data,
+        _GLOBAL_FN_PTRS.ctypes.data, eval_scratch.ctypes.data, node_state.ctypes.data, eval_cache.ctypes.data, 0, 0,
     ], dtype=np.int64)
     return SearchContextProxy(
         tt_c, km_c, pv_c, hi_c, np.uint64(0), nodes_searched_array, 0.0, stop_flag, gh_c, np.int32(0), np.uint8(0),
         cm_c, search_stack, un_c, ms_c, mb_c, qm_c, qp_c, bc_c, ch_c, lph_c, ph_c, pawn_correction_history,
         minor_correction_history, npw_c, npb_c, cch_c, bf_c, caph_c, cmt_c, cat_c, cvt_c, ctt_c, np.int32(0),
-        lipv_c, np.int32(0), pawn_table, material_table, eval_weights, raw_ptrs, np.int64(raw_ptrs.ctypes.data), zero_cont,
+        lipv_c, np.int32(0), pawn_table, material_table, eval_weights, raw_ptrs, np.int64(raw_ptrs.ctypes.data),
+        zero_cont, eval_scratch, node_state, eval_cache,
     )
 
 
@@ -517,7 +844,7 @@ def create_smp_helper_context(main_context):
 
 def reset_search_context(ctx, reset_shared=True):
     """Reset per-game/thread histories, stacks, and hash tables on ctx (ucinewgame)."""
-    for arr in (ctx.killer_moves, ctx.pv_table, ctx.history_table, ctx.butterfly_history, ctx.capture_history, ctx.continuation_correction_history, ctx.counter_moves, ctx.low_ply_history, ctx.last_iteration_pv, ctx.nodes_searched_array, ctx.game_history):
+    for arr in (ctx.killer_moves, ctx.pv_table, ctx.history_table, ctx.butterfly_history, ctx.capture_history, ctx.continuation_correction_history, ctx.counter_moves, ctx.low_ply_history, ctx.last_iteration_pv, ctx.nodes_searched_array, ctx.game_history, ctx.eval_scratch, ctx.node_state, ctx.eval_cache):
         arr.fill(0)
     if reset_shared:
         for arr in (ctx.continuation_history, ctx.pawn_correction_history, ctx.minor_correction_history, ctx.non_pawn_correction_history_white, ctx.non_pawn_correction_history_black):

@@ -1,4 +1,5 @@
 """Transposition table layout, lockless XOR checksum verification, and 4-way replacement."""
+import llvmlite.binding as _llvm_binding
 import numpy as np
 import numba as nb
 from llvmlite import ir as _llvm_ir
@@ -210,6 +211,11 @@ def penalize_tt_raw(tt_ptr, tt_len, zobrist_key, penalty):
             break
 
 
+if penalize_tt_raw.signatures:
+    _pt_cres = penalize_tt_raw.overloads[penalize_tt_raw.signatures[0]]
+    _llvm_binding.add_symbol("chess_fn_penalize_tt", int(_pt_cres.library.get_pointer_to_function(_pt_cres.fndesc.llvm_func_name)))
+
+
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def penalize_tt(tt, zobrist_key, penalty):
     """Reduce stored TT depth for zobrist_key by penalty (clamped at 0)."""
@@ -234,13 +240,13 @@ def probe_tt(tt, zobrist_key):
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
 def probe_tt_snapshot_raw(tt_ptr, tt_len, zobrist_key):
-    """Zero-NRT lockless two-word register scalar-snapshot TT probe."""
+    """Zero-NRT lockless unrolled 4-way scalar-snapshot TT probe."""
     if tt_len >= 4:
         tt_u64 = int_to_ptr(tt_ptr, np.uint64)
         zk = np.uint64(zobrist_key)
         base = np.int64(((zk >> np.uint64(32)) & np.uint64((tt_len >> 2) - 1)) << np.uint64(2))
         key32 = np.uint32(zk)
-        for i in range(4):
+        for i in nb.literal_unroll((0, 1, 2, 3)):
             w = (base + i) << 1
             lo = tt_u64[w]
             if np.uint32(lo) == key32:
@@ -276,7 +282,7 @@ def probe_tt_best_move(tt, zobrist_key):
     return np.uint8(TT_FLAG_NONE), np.uint16(0)
 
 
-@nb.njit(nb.void(nb.int64, nb.int64, nb.uint64, nb.int64, nb.int64, nb.int16, nb.int64, nb.uint16, nb.uint8, nb.boolean), cache=True, nogil=True, boundscheck=False, fastmath=True)
+@nb.njit(nb.void(nb.int64, nb.int64, nb.uint64, nb.int64, nb.int64, nb.int16, nb.int64, nb.uint16, nb.uint8, nb.boolean), cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
 def store_tt_raw(tt_ptr, tt_len, zobrist_key, depth, score, static_eval, flag, best_move, current_generation, is_pv):
     """Zero-NRT two-word register 4-way TT store with Stockfish-style replacement and aging."""
     if tt_len < 4: return
@@ -286,7 +292,7 @@ def store_tt_raw(tt_ptr, tt_len, zobrist_key, depth, score, static_eval, flag, b
     gen_u8 = np.uint8(current_generation)
 
     empty_w, replace_w, min_val = np.int64(-1), base << 1, 999999
-    for i in range(4):
+    for i in nb.literal_unroll((0, 1, 2, 3)):
         w = (base + i) << 1
         lo, hi = tt_u64[w], tt_u64[w + 1]
         e_flag_raw = np.uint8((hi >> np.uint64(8)) & np.uint64(0xFF))
@@ -329,6 +335,11 @@ def store_tt_raw(tt_ptr, tt_len, zobrist_key, depth, score, static_eval, flag, b
 
     dst_w = empty_w if empty_w >= 0 else replace_w
     tt_u64[dst_w], tt_u64[dst_w + 1] = _pack_tt_words(key32, np.uint8(depth), np.int16(score), np.int16(static_eval), np.uint8(flag), gen_u8, np.uint16(best_move), bool(is_pv))
+
+
+if store_tt_raw.signatures:
+    _st_cres = store_tt_raw.overloads[store_tt_raw.signatures[0]]
+    _llvm_binding.add_symbol("chess_fn_store_tt", int(_st_cres.library.get_pointer_to_function(_st_cres.fndesc.llvm_func_name)))
 
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
