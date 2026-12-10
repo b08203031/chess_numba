@@ -1481,4 +1481,30 @@
   * **實戰深度與速度（PGN `300` 局統計）**：平均深度 **`17.88 vs 17.53（+0.35 ply）`**、平均 NPS **`587,877 vs 546,542（+7.6%）`**。
   * **處置**：✅ **正式接納並同步 [`classical_old/`](../classical_old/)**（`python tools/sync_classical_old.py --sync-code`，含 `M7 B1`、`Wave 4-9 Track 2B #6` 與 `parallel_warmup.py --workers 8`，`--diff-code` 零邏輯差異）成為新衛冕基準；準備推進下一項單軸搜尋改動（`Track 2B #5` 對流 RFP 或 `#9` TT fail-high bonus 收斂）。
 
+---
+
+## Wave 4-10：Track 2B #5 對流 RFP 對齊（2026-12-10，待 Colab 對戰驗收）
+
+> **對照基準**：Commit `29c6a76`（[`classical_old/`](../classical_old/) 已同步為 Wave 4-9 `Track 2B #6` 基準）。本輪不跑本機對戰，僅完成實作、8-worker 編譯／測試與 `long_warm_bench` 預診斷，交由 Colab 對戰驗收。
+
+### 1. 修改內容
+1. **對流 RFP 常數對齊 `T-A1` + SF19（[`constants.py`](constants.py)、[`tune_search/search_param_registry.py`](../../tune_search/search_param_registry.py)、[`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)）**：
+   * `RFP_MAX_DEPTH`: `8 → 16`、`RFP_BASE_MULT`: `185 → 150`、`RFP_NO_TT_PENALTY`: `+30 → -20`（修正無 TT 命中時符號反轉，對齊 SF19 `futilityMult -= 20 * !ss->ttHit`）、`RFP_SCORE_BETA_WEIGHT`: `412 → 661`（對齊 SF19 `(661 * beta + 363 * eval) / 1024`）。
+   * 同步放寬 `tune_search/search_param_registry.py` 之 `RFP_MAX_DEPTH` 上限（`10 → 20`）與 `RFP_NO_TT_PENALTY` 下限（`0 → -40`），並更新 `tuner/constants_snapshot.py`。
+2. **`d=1` 解鎖 `improving` 減免（[`search.py`](search.py)）**：
+   * `_search_preloop_prune_raw` 將 `max(1, depth - (1 if improving else 0))` 改為 `max(0, depth - (1 if improving else 0))`，讓 `d=1` 且 `improving` 且 `tt_refined_eval >= beta` 的非 PV／無安靜 TT 節點可執行 `margin = 0` RFP 剪枝。
+3. **合約測試（[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)）**：新增 `test_track2b5_convective_rfp_alignment`。
+
+### 2. 驗證與預診斷數據（vs Wave 4-9 `classical_old/`）
+* **JIT 編譯與潔淨度**：`parallel_warmup --workers 8` **`31.70s | cache_files=306 (14.85 MiB) | warnings=0`**；暖重載 `warm_import=2.65s, warmup=0.16s, warnings=0, unresolved=0, overloads=1,1,1`。
+* **單元測試**：`pytest tests/test_search.py tests/test_search_core_contracts.py tests/test_tournament_threads.py tests/test_texel_parameterization.py -q` → **`64 passed in 23.60s`**（註：`tests/test_search_param_registry.py` 因 M5 已移除 `constants.TUNE_SIZE` 無法單獨收集，屬既有環境問題）。
+* **長序列與 EPD 預診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`）**：
+  * **`48×24 @ D13`（保留 TT）**：Old `67,016,395 nodes (9.3s)` → `prod` **`Total = -30.96% (6.1s)`**、`gm = 0.7193`、`gm_ply = 0.7320`、`W/L = 778/307`（`Early = -31.74%`, `Mid = -33.88%`, `Late = -26.93%`）。
+  * **`16×24 @ 300k n` 暖序列（`n = 384` plies）**：Old `mean_d = 17.02 (NPS 969,149)` → **`New mean_d = 18.26 (med 18, NPS 954,111, -1.6%)`**（**`paired Δd = +1.232 ± 0.141 ply`**）。
+  * **完整 EPD 解題**：
+    * `@ D12`：Tactical `164/240 (16.77M) → 160/240 (11.03M, -34.24%)`；Fortress **`8/154 (9.73M) → 9/154 (7.01M, -27.96%)`**。
+    * `@ 300k n`：Tactical **`177/240 (mean_d 16.26) → 178/240 (mean_d 17.45, +1.19 ply)`**；Fortress `13/154 (mean_d 17.70) → 11/154 (mean_d 19.01, +1.30 ply)`。
+* **處置（🧪 待 Colab 實戰驗收）**：因 `d=1 improving` 與對流邊界使 D13 節點劇降 `30.96%`、等節點深度暴增 `+1.23 ply`（固定深度 D12 戰術微降 4 題但 300k n 反超回 `178/240`），須由 **Colab 長時／高局數 SPRT** 驗證實戰淨 Elo 後再決定是否接納並同步 `classical_old/`。
+
+
 

@@ -532,6 +532,19 @@ class TestSearchCoreContracts(unittest.TestCase):
         self.assertIn('if skip_quiets:', raw_src)
         self.assertIn('skip_quiets = True', raw_src)
 
+    def test_track2b5_convective_rfp_alignment(self):
+        constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
+        search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
+        self.assertIn('RFP_MAX_DEPTH = 16', constants)
+        self.assertIn('RFP_BASE_MULT = 150', constants)
+        self.assertIn('RFP_NO_TT_PENALTY = -20', constants)
+        self.assertIn('RFP_SCORE_BETA_WEIGHT = 661', constants)
+
+        preloop_start = search.index('def _search_preloop_prune_raw(')
+        preloop_end = search.index('def _search_lmr_research_raw(', preloop_start)
+        preloop_src = search[preloop_start:preloop_end]
+        self.assertIn('max(0, depth - (1 if improving else 0))', preloop_src)
+
 
 if __name__ == '__main__':
     unittest.main()
