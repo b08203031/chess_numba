@@ -512,6 +512,26 @@ class TestSearchCoreContracts(unittest.TestCase):
                 self.assertEqual(int(ctx.pawn_table_b_king_sq[adv_idx]), 60)
                 self.assertNotEqual(int(ctx.pawn_table_mg[adv_idx]), 9999)
 
+    def test_step14_15_lmr_depth_fp_no_depth_cap_and_skip_quiets(self):
+        constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
+        search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
+        self.assertIn('FP_MAX_LMR_DEPTH = 12', constants)
+
+        prune_quiet_start = search.index('def _prune_shallow_quiet_noncheck_jit(')
+        prune_quiet_end = search.index('def _compute_lmr_reduction_jit(', prune_quiet_start)
+        prune_quiet_src = search[prune_quiet_start:prune_quiet_end]
+        self.assertIn('if lmr_d < FP_MAX_LMR_DEPTH and tt_refined_eval != -INFINITY:', prune_quiet_src)
+        self.assertNotIn('FP_MAX_DEPTH', prune_quiet_src)
+
+        raw_start = search.index('def _search_raw(')
+        raw_end = search.index('def _search(', raw_start)
+        raw_src = search[raw_start:raw_end]
+        self.assertNotIn('PRUNING_SHALLOW_DEPTH', raw_src)
+        self.assertNotIn('FP_MAX_DEPTH', raw_src)
+        self.assertIn('if not skip_quiets:', raw_src)
+        self.assertIn('if skip_quiets:', raw_src)
+        self.assertIn('skip_quiets = True', raw_src)
+
 
 if __name__ == '__main__':
     unittest.main()

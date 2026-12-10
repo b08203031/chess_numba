@@ -6,7 +6,7 @@ from llvmlite import ir as _llvm_ir
 import numba
 import numpy as np
 from numba import types
-from numba.core import cgutils
+from numba.core import cgutils, debuginfo
 from numba.extending import intrinsic
 from numba.experimental import structref
 from chess_engine.classical_old.transposition_table import (
@@ -242,6 +242,26 @@ def _load_2d(typingctx, row_t, col_t):
     return ns["_load_2d"]
 
 
+def _alloca_uninit_entry(builder, ty):
+    """Allocate an uninitialized stack slot in the function entry block (no dead zero-fill)."""
+    with debuginfo.suspend_emission(builder):
+        with builder.goto_entry_block():
+            return builder.alloca(ty)
+
+
+def _emit_lifetime(builder, ptr, size_bytes, is_start):
+    """Emit llvm.lifetime.start/end.p0i8 so LLVM StackSlotColoring reuses disjoint return slots."""
+    mod = builder.module
+    i64 = _llvm_ir.IntType(64)
+    i8p = _llvm_ir.IntType(8).as_pointer()
+    name = "llvm.lifetime.start.p0i8" if is_start else "llvm.lifetime.end.p0i8"
+    fn = mod.globals.get(name)
+    if fn is None:
+        fn = _llvm_ir.Function(mod, _llvm_ir.FunctionType(_llvm_ir.VoidType(), [i64, i8p]), name=name)
+    p8 = builder.bitcast(ptr, i8p)
+    builder.call(fn, [_llvm_ir.Constant(i64, int(size_bytes)), p8])
+
+
 def make_direct_sym_caller(sym_name: str, resty, argtys):
     """Build a zero-NRT, zero-exception @intrinsic calling an exported @njit_sig LLVM symbol."""
     n = len(argtys)
@@ -251,6 +271,8 @@ def make_direct_sym_caller(sym_name: str, resty, argtys):
         "types": types,
         "cgutils": cgutils,
         "_llvm_ir": _llvm_ir,
+        "_alloca_uninit_entry": _alloca_uninit_entry,
+        "_emit_lifetime": _emit_lifetime,
         "sym_name": sym_name,
         "resty": resty,
         "argtys": tuple(argtys),
@@ -271,11 +293,17 @@ def make_direct_sym_caller(sym_name: str, resty, argtys):
         f"        exc_ptr = _llvm_ir.Constant(fnty.args[1], None)\n"
         f"        arginfo = cc._get_arg_packer(argtys)\n"
         f"        packed = list(arginfo.as_arguments(builder, args))\n"
-        f"        ret_ptr = cgutils.alloca_once(builder, cc.get_return_type(resty).pointee)\n"
+        f"        ret_ll_ty = cc.get_return_type(resty).pointee\n"
+        f"        ret_sz = context.get_abi_sizeof(ret_ll_ty)\n"
+        f"        ret_ptr = _alloca_uninit_entry(builder, ret_ll_ty)\n"
+        f"        _emit_lifetime(builder, ret_ptr, ret_sz, True)\n"
         f"        builder.call(fn, [ret_ptr, exc_ptr] + packed, attrs=('nounwind',))\n"
         f"        if resty == types.void:\n"
+        f"            _emit_lifetime(builder, ret_ptr, ret_sz, False)\n"
         f"            return context.get_dummy_value()\n"
-        f"        return context.get_returned_value(builder, resty, builder.load(ret_ptr))\n"
+        f"        raw_ret = builder.load(ret_ptr)\n"
+        f"        _emit_lifetime(builder, ret_ptr, ret_sz, False)\n"
+        f"        return context.get_returned_value(builder, resty, raw_ret)\n"
         f"    return call_sig, codegen\n"
     )
     exec(src, ns)
@@ -298,7 +326,16 @@ def make_indirect_caller(resty, argtys):
     """Build a zero-NRT, zero-exception @intrinsic calling a Numba native-ABI function pointer."""
     n = len(argtys)
     pnames = ", ".join(f"a{i}" for i in range(n))
-    ns = {"intrinsic": intrinsic, "types": types, "cgutils": cgutils, "_llvm_ir": _llvm_ir, "resty": resty, "argtys": tuple(argtys)}
+    ns = {
+        "intrinsic": intrinsic,
+        "types": types,
+        "cgutils": cgutils,
+        "_llvm_ir": _llvm_ir,
+        "_alloca_uninit_entry": _alloca_uninit_entry,
+        "_emit_lifetime": _emit_lifetime,
+        "resty": resty,
+        "argtys": tuple(argtys),
+    }
     src = (
         f"@intrinsic\n"
         f"def _call(typingctx, addr_t{', ' + pnames if n else ''}):\n"
@@ -310,11 +347,17 @@ def make_indirect_caller(resty, argtys):
         f"        exc_ptr = _llvm_ir.Constant(fnty.args[1], None)\n"
         f"        arginfo = cc._get_arg_packer(argtys)\n"
         f"        packed = list(arginfo.as_arguments(builder, args[1:]))\n"
-        f"        ret_ptr = cgutils.alloca_once(builder, cc.get_return_type(resty).pointee)\n"
+        f"        ret_ll_ty = cc.get_return_type(resty).pointee\n"
+        f"        ret_sz = context.get_abi_sizeof(ret_ll_ty)\n"
+        f"        ret_ptr = _alloca_uninit_entry(builder, ret_ll_ty)\n"
+        f"        _emit_lifetime(builder, ret_ptr, ret_sz, True)\n"
         f"        builder.call(callee, [ret_ptr, exc_ptr] + packed, attrs=('nounwind',))\n"
         f"        if resty == types.void:\n"
+        f"            _emit_lifetime(builder, ret_ptr, ret_sz, False)\n"
         f"            return context.get_dummy_value()\n"
-        f"        return context.get_returned_value(builder, resty, builder.load(ret_ptr))\n"
+        f"        raw_ret = builder.load(ret_ptr)\n"
+        f"        _emit_lifetime(builder, ret_ptr, ret_sz, False)\n"
+        f"        return context.get_returned_value(builder, resty, raw_ret)\n"
         f"    return call_sig, codegen\n"
     )
     exec(src, ns)

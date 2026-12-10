@@ -283,14 +283,14 @@ P3 的診斷分成三條 opt-in funnel：
 *   **架構重構（SF18 Step 14 完整對齊）**：
     *   將原本位於 `make_move` 之後、需調用 `unmake_move` 復原的安靜著剪枝（LMP、History Pruning、Futility Pruning），全部前移至走步迴圈開頭的 **Step 14 前置淺層剪枝區**（在 `make_move` 之前直接 `continue`）。
     *   **代價由低至高階梯式評估**：
-        1.  **Step 14a: LMP**：純計數器 $O(1)$ 判定（`quiet_move_counter >= limit`）。
+        1.  **Step 14a: LMP 與 `skip_quiets`**：純計數器 $O(1)$ 判定（`quiet_move_counter >= lmp_limit`）；一旦觸發即設定 `skip_quiets = True`，於 `STAGE_GOOD_QUIETS` 直接跳往 `STAGE_BAD_CAPTURES`（保留壞吃子搜尋），並於 `STAGE_BAD_QUIETS` 直接結束迴圈，避免無效合法性／將軍幾何探測（對齊 SF19 `mp.skip_quiet_moves()`）。
         2.  **Step 14b: History Pruning**：查閱綜合曆史表與主曆史表。
-        3.  **Step 14c: Futility Pruning (FP)**：`static_score + margin < alpha`。若需要 full static eval，可直接在當前 parent state 執行，不再需要舊架構中 `unmake -> full eval -> remake` 的沉重往返。
+        3.  **Step 14c: Futility Pruning (FP)**：`lmr_d < FP_MAX_LMR_DEPTH`（`12`）且 `tt_refined_eval + margin < alpha`。若需要 full static eval，可直接在當前 parent state 執行，不再需要舊架構中 `unmake -> full eval -> remake` 的沉重往返。
         4.  **Step 14d: Quiet SEE Pruning**：僅在通過上述所有輕量剪枝後才調用射線攻防計算。
     *   **守護條件**：
-        *   `ply > 0`（對齊 SF18 `!rootNode`，根節點永遠不執行淺層啟發式剪枝）。
+        *   `ply > 0`（對齊 SF18/19 `!rootNode`，根節點永遠不執行淺層啟發式剪枝）。
         *   `move != tt_move`（**核心保護**：置換表最佳走步永遠穿透 Step 14，直達 Step 15 奇異擴展與 Multi-Cut 檢驗，根絕 TT Move Drop 引發的搜尋不穩定性）。
-        *   `depth <= PRUNING_SHALLOW_DEPTH` (12)、`side_non_pawn_count > 0`（對齊 SF19 `pos.non_pawn_material(us)` 僅保留純兵殘局保護，取代原 `<= 7` 子全面禁剪並搭配 `_is_stalemate_last_piece_sac` 保護 `alpha < 0` 最後非兵單子逼和犧牲）、`!is_pv`、`!follow_pv`、`!is_exclusion_search`、`!is_currently_in_check`。
+        *   無 `PRUNING_SHALLOW_DEPTH` 硬深度上限（由 `lmrDepth < 12`、深度遞增之 history/SEE/LMP 門檻自然隨深度收斂，對齊 SF19 `search.cpp:1166-1231`）、`side_non_pawn_count > 0`（對齊 SF19 `pos.non_pawn_material(us)` 僅保留純兵殘局保護，取代原 `<= 7` 子全面禁剪並搭配 `_is_stalemate_last_piece_sac` 保護 `alpha < 0` 最後非兵單子逼和犧牲）、`!is_pv`、`!follow_pv`、`!is_exclusion_search`、`!is_currently_in_check`。
         *   利用 `_qsearch_ordinary_move_gives_check` 前置探測將軍，將軍著走 Checking SEE 專屬通道，絕不被安靜剪枝過濾。
         *   使用 `quiet_counted` 旗標精確追蹤計數，確保跳過 Step 14 的深層節點、PV 節點與 `tt_move` 在 `make_move` 後仍準確累計 `quiet_move_counter` 供後續 LMR 減深使用。
     *   **實戰成果（E33, 2026-09-21）**：

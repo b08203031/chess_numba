@@ -282,7 +282,10 @@ _LOAD_ALL_BATCHES = (
 _SEARCH_MAIN_BATCHES = _LOAD_ALL_BATCHES
 
 
-def warmup_classical_parallel(max_workers: int = 4, clear_cache: bool = False, verbose: bool = True) -> dict:
+DEFAULT_COMPILE_WORKERS = 8
+
+
+def warmup_classical_parallel(max_workers: int = DEFAULT_COMPILE_WORKERS, clear_cache: bool = False, verbose: bool = True) -> dict:
     """Execute topological parallel cold JIT compilation across all classical kernels."""
     t_total = time.perf_counter()
     removed = clear_classical_numba_cache() if clear_cache else 0
@@ -336,7 +339,7 @@ def warmup_classical_parallel(max_workers: int = 4, clear_cache: bool = False, v
 
 def _main() -> None:
     parser = argparse.ArgumentParser(description="Topological parallel JIT warmup for chess_engine.classical_old")
-    parser.add_argument("--workers", type=int, default=4, help="Max worker processes (default: 4)")
+    parser.add_argument("--workers", type=int, default=DEFAULT_COMPILE_WORKERS, help=f"Max worker processes (default: {DEFAULT_COMPILE_WORKERS})")
     parser.add_argument("--clear-cache", action="store_true", help="Delete classical .nbi/.nbc files before compiling")
     parser.add_argument("--quiet", action="store_true", help="Suppress progress output")
     args = parser.parse_args()

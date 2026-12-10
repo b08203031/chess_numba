@@ -3,80 +3,77 @@
 【過濾規則】
   * 主統計排除: eval 為將殺 (#…) 的著法
   * 主統計排除: 和棋局 (1/2-1/2) 且 depth>=40 的著法
-  * 對局: 356  (其中和棋 174)
+  * 對局: 300  (其中和棋 192)
 
 【排除與將殺樣本】
-  * New: comments=17759 malformed=0  raw=17759  main=17749  mate=0  draw_deep(d>=40)=10
-  * Old: comments=17759 malformed=0  raw=17759  main=17749  mate=0  draw_deep(d>=40)=10
+  * Track2B6: comments=15211 malformed=0  raw=15211  main=15165  mate=0  draw_deep(d>=40)=46
+  * OldC4: comments=15223 malformed=0  raw=15223  main=15186  mate=0  draw_deep(d>=40)=37
 
 【將殺著法額外統計 (eval=#…)】
-  * New: (no mate moves)
-  * Old: (no mate moves)
+  * Track2B6: (no mate moves)
+  * OldC4: (no mate moves)
 
 【來源 PGN 與起始盤面 (FEN) 查重】
-  * 來源檔案: tournament_results.pgn
-  * 總對局數: 356 局
+  * 來源檔案: match_track2b6_250ms.pgn
+  * 總對局數: 300 局
   * 盤面類型: 自訂開局庫 (FEN)
-  * 獨立起始盤面: 178 組 (預期換先配對: 178 對)
+  * 獨立起始盤面: 150 組 (預期換先配對: 150 對)
   * ✅ 起始盤面配對檢查通過：所有開局均為嚴格成對測試（各 2 局，持白 1 局 / 持黑 1 局）。
   * ✅ 對局唯一性檢查通過：無完全重複之對局。
 
 【樣本 (主統計)】
-  * New 著步數: 17749
-  * Old 著步數: 17749
+  * Track2B6 著步數: 15165
+  * OldC4 著步數: 15186
 
 【1. 搜尋深度 (Depth)】
-  * New: mean=13.80 σ=3.08 med=13 max=90
-  * Old: mean=13.80 σ=3.08 med=13 max=90
-  * 差異 (New-Old): +0.00
-  * Welch t=+0.000, p=1.0000e+00  [不顯著]
-  * depth>=14: New 43.4% vs Old 43.4%
+  * Track2B6: mean=17.79 σ=4.42 med=17 max=128
+  * OldC4: mean=17.46 σ=4.37 med=16 max=128
+  * 差異 (Track2B6-OldC4): +0.33
+  * Welch t=+6.599, p=4.1990e-11  [顯著]
+  * depth>=14: Track2B6 93.2% vs OldC4 90.7%
 
 【2. 節點數 (Nodes)】
-  * New: mean=27039 σ=4697 med=27007
-  * Old: mean=27039 σ=4697 med=27007
-  * 差異: +0.0%
-  * Welch t=+0.000, p=1.0000e+00  [不顯著]
+  * Track2B6: mean=102994 σ=39148 med=95214
+  * OldC4: mean=96459 σ=38074 med=88928
+  * 差異: +6.8%
+  * Welch t=+14.741, p=5.2291e-49  [顯著]
 
 【3. 每步耗時 (ms)】
-  * New: mean=55.9 σ=9.4
-  * Old: mean=57.0 σ=9.5
-  * Welch t=-10.535, p=6.5201e-26  [顯著]
+  * Track2B6: mean=177.2 σ=38.9
+  * OldC4: mean=178.3 σ=39.7
+  * Welch t=-2.504, p=1.2280e-02  [顯著]
 
 【4. NPS】
-  * New: mean=503549 σ=155787 med=474409
-  * Old: mean=493689 σ=150914 med=465679
-  * 差異: +2.0%
-  * Welch t=+6.057, p=1.4046e-09  [顯著]
+  * Track2B6: mean=586246 σ=197841 med=534723
+  * OldC4: mean=545073 σ=187161 med=496081
+  * 差異: +7.6%
+  * Welch t=+18.623, p=5.6228e-77  [顯著]
 
 【5. 分執色搜尋統計 (engine × color, 主統計樣本)】
-  New W: moves=8904 mean_d=13.82 med_d=13 d>=14=44.6% mean_n=27026 mean_nps=505433
-  New B: moves=8845 mean_d=13.78 med_d=13 d>=14=42.1% mean_n=27051 mean_nps=501653
-  Old W: moves=8904 mean_d=13.82 med_d=13 d>=14=44.6% mean_n=27026 mean_nps=497435
-  Old B: moves=8845 mean_d=13.78 med_d=13 d>=14=42.1% mean_n=27051 mean_nps=489918
+  Track2B6 W: moves=8389 mean_d=17.87 med_d=17 d>=14=93.7% mean_n=104622 mean_nps=595397
+  Track2B6 B: moves=6776 mean_d=17.69 med_d=17 d>=14=92.6% mean_n=100977 mean_nps=574916
+  OldC4 W: moves=6853 mean_d=17.38 med_d=16 d>=14=90.1% mean_n=96363 mean_nps=541859
+  OldC4 B: moves=8333 mean_d=17.52 med_d=16 d>=14=91.2% mean_n=96539 mean_nps=547717
 
 【6. 深度直方圖 (%, 主統計樣本)】
-  New: 1-10:3.6% 11-12:32.8% 13-13:20.2% 14-15:25.8% 16-20:14.0% 21-39:3.5% 40-128:0.0%
-    mean_d=13.80 med=13 d>=14=43.4%
-  Old: 1-10:3.6% 11-12:32.8% 13-13:20.2% 14-15:25.8% 16-20:14.0% 21-39:3.5% 40-128:0.0%
-    mean_d=13.80 med=13 d>=14=43.4%
+  Track2B6: 1-10:0.0% 11-12:1.0% 13-13:5.8% 14-15:27.6% 16-20:46.5% 21-39:19.0% 40-128:0.0%
+    mean_d=17.79 med=17 d>=14=93.2%
+  OldC4: 1-10:0.0% 11-12:1.9% 13-13:7.4% 14-15:29.2% 16-20:43.9% 21-39:17.6% 40-128:0.0%
+    mean_d=17.46 med=16 d>=14=90.7%
 
 【7. 同深度平均節點比 (min 20 samples each)】
-  d=9: New 17456 (n=45)  Old 17456 (n=45)  ratio=1.000
-  d=10: New 19639 (n=589)  Old 19639 (n=589)  ratio=1.000
-  d=11: New 21871 (n=2236)  Old 21871 (n=2236)  ratio=1.000
-  d=12: New 24319 (n=3589)  Old 24319 (n=3589)  ratio=1.000
-  d=13: New 26650 (n=3588)  Old 26650 (n=3588)  ratio=1.000
-  d=14: New 28475 (n=2735)  Old 28475 (n=2735)  ratio=1.000
-  d=15: New 29802 (n=1849)  Old 29802 (n=1849)  ratio=1.000
-  d=16: New 31268 (n=1121)  Old 31268 (n=1121)  ratio=1.000
-  d=17: New 32365 (n=645)  Old 32365 (n=645)  ratio=1.000
-  d=18: New 33223 (n=346)  Old 33223 (n=346)  ratio=1.000
-  d=19: New 33906 (n=214)  Old 33906 (n=214)  ratio=1.000
-  d=20: New 33527 (n=162)  Old 33527 (n=162)  ratio=1.000
-  d=21: New 33730 (n=97)  Old 33730 (n=97)  ratio=1.000
-  d=22: New 33473 (n=85)  Old 33473 (n=85)  ratio=1.000
-  d=23: New 35069 (n=85)  Old 35069 (n=85)  ratio=1.000
-  d=24: New 36772 (n=71)  Old 36772 (n=71)  ratio=1.000
+  d=12: Track2B6 56982 (n=142)  OldC4 54722 (n=256)  ratio=1.041
+  d=13: Track2B6 65146 (n=880)  OldC4 61847 (n=1131)  ratio=1.053
+  d=14: Track2B6 73912 (n=1900)  OldC4 71451 (n=2062)  ratio=1.034
+  d=15: Track2B6 83323 (n=2288)  OldC4 80690 (n=2378)  ratio=1.033
+  d=16: Track2B6 92374 (n=2008)  OldC4 89672 (n=2011)  ratio=1.030
+  d=17: Track2B6 101961 (n=1668)  OldC4 100365 (n=1617)  ratio=1.016
+  d=18: Track2B6 110195 (n=1396)  OldC4 107541 (n=1290)  ratio=1.025
+  d=19: Track2B6 118647 (n=1106)  OldC4 113298 (n=979)  ratio=1.047
+  d=20: Track2B6 126650 (n=877)  OldC4 120639 (n=763)  ratio=1.050
+  d=21: Track2B6 133946 (n=633)  OldC4 128311 (n=629)  ratio=1.044
+  d=22: Track2B6 140650 (n=487)  OldC4 130195 (n=491)  ratio=1.080
+  d=23: Track2B6 147473 (n=379)  OldC4 130892 (n=347)  ratio=1.127
+  d=24: Track2B6 147455 (n=304)  OldC4 139041 (n=232)  ratio=1.061
 
 =========================================

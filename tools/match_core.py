@@ -999,31 +999,83 @@ class EnginePair:
         self.second.terminate()
 
 
-def create_engine_pairs(factory1: object, factory2: object, concurrency: int) -> list[EnginePair]:
+def create_engine_pairs(
+    factory1: object,
+    factory2: object,
+    concurrency: int,
+    *,
+    warmup_workers: int = 8,
+) -> list[EnginePair]:
     """Create workers and run both Kiwipete-d14 and startpos-d1 warm-ups.
 
-    Shared in-process namespaces need one complete warm-up game.  A Python UCI
-    process has its own Numba runtime, so every worker containing one gets its
-    own warm-up game. Native external engines do not force extra games.
+    Shared in-process namespaces allocate contexts sequentially while running
+    worker-0 Kiwipete searches concurrently; per-instance Python UCI workers
+    allocate and warm up in parallel using up to ``warmup_workers`` threads.
     """
+    n_workers = max(1, int(concurrency))
+    max_warmup_threads = max(1, int(warmup_workers))
+    per_instance = bool(getattr(factory1, "requires_per_instance_warmup", False)) or bool(
+        getattr(factory2, "requires_per_instance_warmup", False)
+    )
     pairs: list[EnginePair] = []
+
+    if per_instance and n_workers > 1 and max_warmup_threads > 1:
+        def _init_worker(worker_id: int) -> EnginePair:
+            print(f"[pool] allocate worker {worker_id + 1}/{n_workers}", flush=True)
+            first = factory1.create(worker_id)
+            second = factory2.create(worker_id)
+            try:
+                first.start()
+                second.start()
+                factory1.prepare(first, worker_id)
+                factory2.prepare(second, worker_id)
+                pair = EnginePair(first, second)
+                run_depth1_warmup_game(pair, worker_id=worker_id)
+                return pair
+            except Exception:
+                for eng in (first, second):
+                    try:
+                        eng.terminate()
+                    except Exception:
+                        pass
+                raise
+
+        ordered: list[Optional[EnginePair]] = [None] * n_workers
+        try:
+            with ThreadPoolExecutor(
+                max_workers=min(n_workers, max_warmup_threads),
+                thread_name_prefix="warmup",
+            ) as executor:
+                futs = {executor.submit(_init_worker, wid): wid for wid in range(n_workers)}
+                for fut, wid in futs.items():
+                    ordered[wid] = fut.result()
+            return [pair for pair in ordered if pair is not None]
+        except Exception:
+            for pair in ordered:
+                if pair is not None:
+                    pair.terminate()
+            raise
+
     try:
-        for worker_id in range(max(1, int(concurrency))):
-            print(f"[pool] allocate worker {worker_id + 1}/{max(1, int(concurrency))}", flush=True)
+        for worker_id in range(n_workers):
+            print(f"[pool] allocate worker {worker_id + 1}/{n_workers}", flush=True)
             first = factory1.create(worker_id)
             second = factory2.create(worker_id)
             first.start()
             second.start()
-            factory1.prepare(first, worker_id)
-            factory2.prepare(second, worker_id)
+            if worker_id == 0 or per_instance:
+                if max_warmup_threads > 1 and worker_id == 0:
+                    with ThreadPoolExecutor(max_workers=min(2, max_warmup_threads), thread_name_prefix="warmup") as ex:
+                        f1 = ex.submit(factory1.prepare, first, worker_id)
+                        f2 = ex.submit(factory2.prepare, second, worker_id)
+                        f1.result()
+                        f2.result()
+                else:
+                    factory1.prepare(first, worker_id)
+                    factory2.prepare(second, worker_id)
             pair = EnginePair(first, second)
             pairs.append(pair)
-            needs_warmup = (
-                worker_id == 0
-                or bool(getattr(factory1, "requires_per_instance_warmup", False))
-                or bool(getattr(factory2, "requires_per_instance_warmup", False))
-            )
-            if needs_warmup:
+            if worker_id == 0 or per_instance:
                 run_depth1_warmup_game(pair, worker_id=worker_id)
         return pairs
     except Exception:

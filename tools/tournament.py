@@ -7,9 +7,12 @@ is shared by every worker in the same backend namespace.
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import inspect
 import math
 import os
 import random
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -41,6 +44,7 @@ DEFAULT_ENGINE1 = ROOT / "main.py"
 DEFAULT_ENGINE2 = ROOT / "main_old.py"
 DEFAULT_NODES = 50_000
 DEFAULT_TT_MB = 128
+DEFAULT_COMPILE_WORKERS = 8
 
 # Backwards-compatible name for scripts that imported the old UCI wrapper.
 Engine = UciEngine
@@ -180,6 +184,61 @@ def _validate_positive_int(value: object, label: str) -> int:
     return parsed
 
 
+def _has_parallel_warmup(namespace: str) -> bool:
+    try:
+        return importlib.util.find_spec(f"{namespace}.parallel_warmup") is not None
+    except (ModuleNotFoundError, ValueError, AttributeError):
+        return False
+
+
+def _resolve_uci_namespace(engine_path: str) -> Optional[str]:
+    try:
+        resolved = Path(engine_path).resolve()
+    except OSError:
+        return None
+    if resolved == DEFAULT_ENGINE1.resolve():
+        return "chess_engine.classical"
+    if resolved == DEFAULT_ENGINE2.resolve():
+        return "chess_engine.classical_old"
+    return None
+
+
+def _precompile_modules_parallel(
+    targets: Sequence[tuple[str, Optional[Mapping[str, object]]]],
+    compile_workers: int,
+) -> None:
+    """Pre-compile and warm Numba disk caches via parallel_warmup subprocesses."""
+    seen: set[tuple[str, str]] = set()
+    for namespace, env_extra in targets:
+        ns = namespace.rstrip(".")
+        if not ns or not _has_parallel_warmup(ns):
+            continue
+        extra = {str(k): str(v) for k, v in (env_extra or {}).items()}
+        cache_key = (ns, extra.get("NUMBA_CACHE_DIR", ""))
+        if cache_key in seen:
+            continue
+        seen.add(cache_key)
+        env = dict(os.environ)
+        env.update(extra)
+        print(
+            f"[compile] {ns}.parallel_warmup --workers {compile_workers}...",
+            flush=True,
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                "-u",
+                "-m",
+                f"{ns}.parallel_warmup",
+                "--workers",
+                str(compile_workers),
+            ],
+            cwd=str(ROOT),
+            env=env,
+            check=True,
+        )
+
+
 def run_tournament(
     engine1_path: str,
     engine2_path: str,
@@ -223,6 +282,7 @@ def run_tournament(
     sprt_elo0: float = 0.0,
     sprt_elo1: float = 10.0,
     seed: int = 0,
+    compile_workers: int = DEFAULT_COMPILE_WORKERS,
     adjudicate: bool = True,
     adjudicate_win_score: int = 500,
     adjudicate_win_plies: int = 10,
@@ -239,6 +299,7 @@ def run_tournament(
     threads1 = _validate_positive_int(threads1, "threads1")
     threads2 = _validate_positive_int(threads2, "threads2")
     max_plies = _validate_positive_int(max_plies, "max_plies")
+    compile_workers = _validate_positive_int(compile_workers, "compile_workers")
     if float(search_timeout_s) <= 0.0:
         raise ValueError("search_timeout_s must be > 0")
     if adjudicate_win_score < 0 or adjudicate_draw_score < 0:
@@ -321,6 +382,10 @@ def run_tournament(
 
     selected = _select_backend(backend, engine1_path, engine2_path, own_book1, own_book2)
     if selected == "inprocess":
+        _precompile_modules_parallel(
+            [(engine1_module, engine1_env), (engine2_module, engine2_env)],
+            compile_workers,
+        )
         factory1 = InProcessEngineFactory(
             engine1_name,
             engine1_module,
@@ -339,6 +404,13 @@ def run_tournament(
         for path in (engine1_path, engine2_path):
             if not os.path.exists(path):
                 raise FileNotFoundError(path)
+        uci_targets: list[tuple[str, Optional[Mapping[str, object]]]] = []
+        for path, env_extra in ((engine1_path, engine1_env), (engine2_path, engine2_env)):
+            ns = _resolve_uci_namespace(path)
+            if ns is not None:
+                uci_targets.append((ns, env_extra))
+        if uci_targets:
+            _precompile_modules_parallel(uci_targets, compile_workers)
         factory1 = UciEngineFactory(
             engine1_name,
             engine1_path,
@@ -409,7 +481,15 @@ def run_tournament(
         flush=True,
     )
 
-    pool = create_engine_pairs(factory1, factory2, actual_concurrency)
+    if "warmup_workers" in inspect.signature(create_engine_pairs).parameters:
+        pool = create_engine_pairs(
+            factory1,
+            factory2,
+            actual_concurrency,
+            warmup_workers=compile_workers,
+        )
+    else:
+        pool = create_engine_pairs(factory1, factory2, actual_concurrency)
     results: list[StageResult] = []
     try:
         multi = len(normalized) > 1
@@ -556,6 +636,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-plies", type=int, default=400)
     parser.add_argument("--search-timeout", type=float, default=300.0, metavar="SECONDS")
     parser.add_argument("--clear-cache", action="store_true", help="explicitly clear Numba caches before startup")
+    parser.add_argument(
+        "--compile-workers",
+        type=int,
+        default=DEFAULT_COMPILE_WORKERS,
+        help=f"worker processes/threads for parallel JIT precompile and warm-up (default: {DEFAULT_COMPILE_WORKERS})",
+    )
     parser.add_argument("--no-clear-cache", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--adjudicate",
@@ -679,6 +765,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             sprt_elo0=args.sprt_elo0,
             sprt_elo1=args.sprt_elo1,
             seed=args.seed,
+            compile_workers=args.compile_workers,
             adjudicate=args.adjudicate,
             adjudicate_win_score=args.adjudicate_win_score,
             adjudicate_win_plies=args.adjudicate_win_moves * 2,

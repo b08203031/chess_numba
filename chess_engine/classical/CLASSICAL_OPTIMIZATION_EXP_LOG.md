@@ -1444,3 +1444,41 @@
     * **多模型 SPRT LLR**：`[0, 10] = -5.76`（**`H0 ❌`** @ 532 對 / 1,064 局）、`[0, 5] = -2.04`、`[-3, 3] = -1.44`、`[-5, 0] = -0.36`。
   * **處置（❌ 完整回退至 Wave C-4）**：實戰明確顯示 C-5 方案 2A 相對 Wave C-4 偏弱（`WW:LL = 28:41`、淨負 `27` 局、`-3.56 Elo`）。依使用者決議將 `chess_engine/classical/{search.py,constants.py}`、`tuner/constants_snapshot.py` 與 `tests/test_wave3_improvements.py` 回退至 **Wave C-4（`e94283d`）**，維持 `classical/` 與 `classical_old/` 完全一致（`python tools/sync_classical_old.py --diff-code` 零差異）；`34416a2` 之 ProbCut 位元遮罩 fast-path 可保留於 git 歷史，待日後若有需要再對 Wave C-4 獨立抽離驗證。
 
+---
+
+## Wave 4-9：Track 2B #6 Quiet FP `lmrDepth < 12` ＋ 解除 `PRUNING_SHALLOW_DEPTH` 上限 ＋ LMP `skip_quiets`（2026-12-10）
+
+> **對照基準**：M6+M7 B1 之 Wave C-4 基準（`classical_old/` 位於 M6 Wave C-4 `718e885`，`engine_types.py` 含 M7 B1）。本輪依「單軸推進、不改變搜尋樹即過關、改變搜尋樹則以 `250ms` 等時對戰驗證」原則推進 `Track 2B #6`。
+
+### 1. 修改內容
+1. **Quiet Futility Pruning 改以 `lmrDepth < 12` 門控（[`constants.py`](constants.py)、[`search.py`](search.py)）**：
+   * 新增 `FP_MAX_LMR_DEPTH = 12`（保留 `FP_MAX_DEPTH = 6` 與 `PRUNING_SHALLOW_DEPTH = 12` 於 `constants.py` 以相容 `tune_search.search_param_registry`）；同步執行 `python -m tuner.sync_constants_snapshot` 更新 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)。
+   * `_prune_shallow_quiet_noncheck_jit` 由 `if depth <= FP_MAX_DEPTH` 改為 `if lmr_d < FP_MAX_LMR_DEPTH`；`_search_raw` 的 `fp_fast_active`（`depth < LMR_MIN_DEPTH` 快速路徑）同步改為 `depth < FP_MAX_LMR_DEPTH`。
+2. **解除 Step 14/15 `PRUNING_SHALLOW_DEPTH = 12` 硬上限（[`search.py`](search.py)）**：
+   * 移除 `_search_raw` 淺層剪枝外層門控之 `depth <= PRUNING_SHALLOW_DEPTH` 及 `lmp_limit` 的 `if depth <= PRUNING_SHALLOW_DEPTH else 9999`，讓 LMR 降深後的 Quiet FP、Capture FP／SEE、History Pruning 與 LMP 依各自深度函式自然收斂（對齊 SF19 `search.cpp:1166-1231`）。
+3. **LMP 觸發後啟用 `skip_quiets`（[`search.py`](search.py)）**：
+   * 於 `_search_raw` 節點迴圈維護 `skip_quiets = False`；當 `quiet_move_counter >= lmp_limit` 時設為 `True`。
+   * `STAGE_GOOD_QUIETS` 見 `skip_quiets == True` 時跳過剩餘安靜著法掃描，直接轉進 `STAGE_BAD_CAPTURES`（保留壞吃子搜尋，對齊 SF19 `movepick.cpp:330-356`）；`STAGE_BAD_QUIETS` 見 `skip_quiets == True` 時直接設 `STAGE_DONE` 並 `break`，省去後續全部安靜著法的合法性／`pre_move_gives_check` 探測與 `_call_prune_quiet_sym`。
+4. **診斷匯入相容修復（[`diagnostics/__init__.py`](../../diagnostics/__init__.py)）**：`diagnostics.eval_breakdown` 仍匯入 M5/M6 已移除之 `_DUMMY_EW`；為避免 `diagnostics.long_warm_bench` 被 `__init__.py` 阻斷，改為 PEP 562 `__getattr__` 延遲匯入 `eval_breakdown` 符號。
+5. **合約測試（[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)）**：新增 `test_step14_15_lmr_depth_fp_no_depth_cap_and_skip_quiets`。
+
+### 2. 驗證與實測數據
+* **JIT 冷編譯與暖重載**：
+  * `parallel_warmup --clear-cache --workers 4`：`57.52s | cache_files=253 (11.10 MiB) | warnings=0`；暖重載 `warm_import=3.35s, warmup=0.55s, warnings=0, unresolved=0, overloads=1,1,1`。
+  * 將 [`parallel_warmup.py`](parallel_warmup.py) 預設進程數提升至 `--workers 8`，並於 [`tools/tournament.py`](../../tools/tournament.py)（`--compile-workers 8`）與 [`tools/match_core.py`](../../tools/match_core.py)（`create_engine_pairs` `warmup_workers=8`）加入開賽前 8-worker 平行預編譯與並行 Kiwipete d14／per-instance UCI 暖機；全清重建 `parallel_warmup --clear-cache`（預設 `--workers 8`）降至 **`46.26s | cache_files=254 (11.11 MiB) | warnings=0`**（較 4-worker `57.52s` 再快 **`-19.6%`**）。
+* **單元測試與 Perft**：`pytest tests/test_tournament_threads.py tests/test_search.py tests/test_search_core_contracts.py tests/test_texel_parameterization.py -q` **`63 passed in 24.56s`**；`perft depth 5` **`5/5 PASSED`**。
+* **長序列與 EPD 診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`，vs `classical_old/` M6 Wave C-4）**：
+  * **`48×24 @ D13`（保留 TT）**：Old `69,339,894 nodes (10.2s)` → `prod` **`Total = -3.35% (8.1s)`**、`gm = 0.9684`、`gm_ply = 0.9900`、`W/L = 569/499`（`Early = -2.97%`, `Mid = -1.86%`, `Late = -5.31%`）。
+  * **`16×24 @ 300k n` 暖序列（`n = 384` plies）**：Old `mean_d = 16.99 (NPS 872,518)` → **`New mean_d = 17.02 (med 17, NPS 975,763, +11.8%)`**（`paired Δd = +0.029 ± 0.129`）。
+  * **完整 EPD 解題**：
+    * `@ D12`：Tactical **`163/240 (17.01M) → 164/240 (16.77M, -1.45%)`**；Fortress `9/154 (9.87M) → 8/154 (9.73M, -1.41%)`。
+    * `@ 300k n`：Tactical `181/240 (mean_d 16.25, NPS 756,722) → 177/240 (mean_d 16.26, NPS 810,598, +7.1%)`；Fortress **`9/154 → 13/154 (NPS 843,496, +7.8%)`**。
+* **本機 `250ms` 等時實戰對戰（`python -u tools/tournament.py --backend inprocess --time 250 --games 300 -c 8 --threads 1 --tt-mb 64 --sprt-elo0 -3 --sprt-elo1 5 --pgn tournament_analysis/match_track2b6_250ms.pgn`）**：
+  * **總戰績（`300` 局 / `150` 對）**：**`67W - 192D - 41L`**（`163.0 / 300 = 54.3%`，淨勝 **`+26` 局**）。
+  * **Pentanomial `[LL, LD, WL/DD, WD, WW]`**：**`[4, 25, 72, 39, 10]`**（`WW:LL = 10:4`、`WD:LD = 39:25`）。
+  * **相對 Elo**：**`+30.19 ± 23.52`（`95% CI [+6.67, +53.71]`）**，信心區間下界嚴格大於 `0`。
+  * **多模型 SPRT LLR**：`[+0, +10] = +1.62`、`[+0, +5] = +0.89`、`[-3, +3] = +1.17`、`[-5, 0] = +1.05`、`[-3, +5] = +1.50`（皆正且持續走高，300 局達標結束）。
+  * **實戰深度與速度（PGN `300` 局統計）**：平均深度 **`17.88 vs 17.53（+0.35 ply）`**、平均 NPS **`587,877 vs 546,542（+7.6%）`**。
+  * **處置**：✅ **正式接納並同步 [`classical_old/`](../classical_old/)**（`python tools/sync_classical_old.py --sync-code`，含 `M7 B1`、`Wave 4-9 Track 2B #6` 與 `parallel_warmup.py --workers 8`，`--diff-code` 零邏輯差異）成為新衛冕基準；準備推進下一項單軸搜尋改動（`Track 2B #5` 對流 RFP 或 `#9` TT fail-high bonus 收斂）。
+
+

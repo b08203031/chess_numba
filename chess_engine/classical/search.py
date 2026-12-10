@@ -22,7 +22,7 @@ from chess_engine.classical.constants import (
     CORRECTION_CNTCV_WEIGHT, CORRECTION_COLOR_MASK, CORRECTION_COLOR_SHIFT, CORRECTION_COLOR_SIZE, CORRECTION_CONT_2PLY_NUM, CORRECTION_CONT_4PLY_NUM, CORRECTION_CONT_SCALE_DEN, CORRECTION_HISTORY_CNTCV_FALLBACK, CORRECTION_HISTORY_DIVISOR, CORRECTION_HISTORY_LIMIT,
     CORRECTION_HISTORY_MASK, CORRECTION_HISTORY_MINOR_WEIGHT, CORRECTION_HISTORY_NON_PAWN_WEIGHT, CORRECTION_HISTORY_OUTER_SCALE, CORRECTION_HISTORY_PAWN_WEIGHT, CORRECTION_HISTORY_SIZE, CORRECTION_HISTORY_UPDATE_DEPTH, CORRECTION_MINOR_SCALE_DEN, CORRECTION_MINOR_SCALE_NUM,
     CORRECTION_NP_SCALE_DEN, CORRECTION_NP_SCALE_NUM, DELTA_PRUNING_MARGIN, DISSONANCE_TT_DEPTH_SLACK, ENABLE_CAPTURE_FUTILITY, ENABLE_CONTINUATION_HISTORY_PRUNING, ENABLE_DELTA_PRUNING, ENABLE_HISTORY_PRUNING, ENABLE_HIST_LMR_DEPTH_PRUNING, ENABLE_IIR,
-    ENABLE_MATE_DISTANCE_PRUNING, ENABLE_PROBCUT_TT_SHORTCUT, ENABLE_SEE_IN_QUIESCENCE, ENABLE_SINGULAR_EXTENSIONS, FAIL_LOW_MIN_LEGAL_MOVES, FIFTY_MOVE_RULE_LIMIT, FP_BASE, FP_DISSONANCE_THRESHOLD, FP_MAX_DEPTH, FP_MULTIPLIER, GOOD_QUIET_THRESHOLD, HINDSIGHT_EVAL_SUM_MARGIN,
+    ENABLE_MATE_DISTANCE_PRUNING, ENABLE_PROBCUT_TT_SHORTCUT, ENABLE_SEE_IN_QUIESCENCE, ENABLE_SINGULAR_EXTENSIONS, FAIL_LOW_MIN_LEGAL_MOVES, FIFTY_MOVE_RULE_LIMIT, FP_BASE, FP_DISSONANCE_THRESHOLD, FP_MAX_LMR_DEPTH, FP_MULTIPLIER, GOOD_QUIET_THRESHOLD, HINDSIGHT_EVAL_SUM_MARGIN,
     HINDSIGHT_INCREASE_MIN_PRIOR, HINDSIGHT_REDUCE_MIN_PRIOR, HISTORY_AGE_MAIN_DEN, HISTORY_AGE_MAIN_NUM, HISTORY_BONUS_CAP, HISTORY_BONUS_SCALE, HISTORY_MALUS_CAP, HISTORY_MAX_BUTTERFLY, HISTORY_MAX_CAPTURE, HISTORY_MAX_MAIN, HISTORY_NODE_WIDTH_DIV, HISTORY_PRUNE_CONT1_FLOOR, HISTORY_QUIET_MALUS_DECAY_DEN,
     HISTORY_QUIET_MALUS_DECAY_NUM, HISTORY_QUIET_MALUS_SCALE_DEN, HISTORY_QUIET_MALUS_SCALE_NUM, HISTORY_WEIGHT_CONT_1, HISTORY_WEIGHT_CONT_2, HISTORY_WEIGHT_CONT_3, HISTORY_WEIGHT_CONT_4, HISTORY_WEIGHT_CONT_5, HISTORY_WEIGHT_MAIN, IIR_MIN_DEPTH, INFINITY, KING, KNIGHT, LMP_MIN_LIMIT, LMP_MOVE_COUNT, LMP_SCALE_PERCENT, LMR_ADVANCED_PAWN_BLACK_RANK, LMR_ADVANCED_PAWN_RELIEF, LMR_ADVANCED_PAWN_WHITE_RANK,
     LMR_ALLNODE_EXTRA, LMR_ALLNODE_SCALE_DENOM_BASE, LMR_ALLNODE_SCALE_DENOM_OFFSET, LMR_ALLNODE_SCALE_NUM, LMR_BAD_CAPTURE_BONUS, LMR_BASE_OFFSET, LMR_CAPTURE_VICTIM_DIV, LMR_CAPTURE_VICTIM_SCALE, LMR_CORRECTION_DIVISOR, LMR_CUTNODE_BONUS, LMR_CUTOFF_CNT_BASE,
@@ -30,7 +30,7 @@ from chess_engine.classical.constants import (
     LMR_RESEARCH_DEEPER_MARGIN, LMR_RESEARCH_SHALLOWER_MARGIN, LMR_STAT_SCORE_DIV, LMR_TABLE_SCALE_PERCENT, LMR_TTCAPTURE_BONUS, LMR_TTPV_DECREASE_BASE, LMR_TTPV_INCREASE, LMR_TTPV_PV_BONUS, LMR_TT_DEPTH_GE, LMR_TT_DEPTH_GE_CUT, LMR_TT_SCORE_GT_ALPHA,
     LOW_PLY_HISTORY_AGE_RESET, LOW_PLY_HISTORY_MOVE_SLOTS, LOW_PLY_HISTORY_SIZE, MATE_IN_MAX_PLY, MATE_SCORE, MAX_PLY, MAX_QUIESCENCE_DEPTH, MG_MATERIAL_VALUES, MINOR_KEY_INDEX, MIN_SINGULAR_DEPTH, NMP_BASE, NMP_BETA_FLOOR, NMP_DEPTH_COEF, NMP_EVAL_MARGIN_DIV, NMP_EVAL_MARGIN_MAX, NMP_IMP_COEF,
     NMP_MIN_DEPTH, NMP_MIN_SIDE_NON_PAWNS, NMP_R_BASE, NMP_R_DIV, NMP_VERIFICATION_DEPTH, NON_PAWN_KEY_BLACK_INDEX, NON_PAWN_KEY_WHITE_INDEX, NO_MOVE, PAWN, PAWN_HISTORY_MASK, PAWN_KEY_INDEX, PINNED_UNCOMPUTED_SENTINEL, PRIOR_CAPTURE_FAIL_LOW_BONUS, PROBCUT_MARGIN,
-    PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING, PROBCUT_TT_SHORTCUT_MARGIN, PRUNING_CAPTURE_SEE_MARGIN, PRUNING_CONTINUATION_THRESHOLD, PRUNING_HISTORY_THRESHOLD, PRUNING_QUIET_SEE_MARGIN, PRUNING_SHALLOW_DEPTH, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B,
+    PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING, PROBCUT_TT_SHORTCUT_MARGIN, PRUNING_CAPTURE_SEE_MARGIN, PRUNING_CONTINUATION_THRESHOLD, PRUNING_HISTORY_THRESHOLD, PRUNING_QUIET_SEE_MARGIN, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B,
     QS_MOVE_COUNT_LIMIT, QS_SEE_THRESHOLD, QS_SMOOTH_DIV, QS_STANDPAT_SMOOTH_A, QS_STANDPAT_SMOOTH_B, QUEEN, RAZORING_COEFF, RAZORING_MAX_DEPTH, RFP_BASE_MULT, RFP_MAX_DEPTH, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT, ROOK, SCORE_MAX, SCORE_MIN, SCORE_TT_MOVE,
     SINGULAR_DOUBLE_EXT_MIN_DEPTH, SINGULAR_DOUBLE_EXT_MULTIPLIER, SINGULAR_MARGIN_BASE, SINGULAR_MARGIN_DIV, SINGULAR_TTPV_BONUS, SINGULAR_TT_DEPTH_SLACK, STAGE_BAD_CAPTURES, STAGE_BAD_QUIETS, STAGE_DONE, STAGE_GEN_CAPTURES, STAGE_GEN_QUIETS, STAGE_GOOD_CAPTURES,
     STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH, VALUE_KNOWN_WIN, WHITE,
@@ -1176,7 +1176,7 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
         dyn_div = LMR_STAT_SCORE_DIV + max(0, depth - LMR_DIVISOR_MIN_DEPTH) * LMR_DIVISOR_DEPTH_STEP
         r = max(0, r - trunc_div((hist_val * 2 + c1_raw + c2_raw) * LMR_HISTORY_SCALE, dyn_div))
         lmr_d = max(0, max(0, depth - 1) - trunc_div(r, 1024))
-    if depth <= FP_MAX_DEPTH and tt_refined_eval != -INFINITY:
+    if lmr_d < FP_MAX_LMR_DEPTH and tt_refined_eval != -INFINITY:
         margin = FP_BASE + FP_MULTIPLIER * lmr_d + (dissonance // 2 if dissonance > FP_DISSONANCE_THRESHOLD else 0)
         if margin > 0 and tt_refined_eval + margin < alpha: return True
     # --- Step 14d: Quiet SEE Pruning ---
@@ -1910,9 +1910,10 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
     ss[ply]['mp_stage'] = STAGE_TT_MOVE
     ss[ply]['mp_current_idx'] = ss[ply]['mp_captures_end'] = ss[ply]['mp_quiets_end'] = ss[ply]['mp_bad_captures_count'] = ss[ply]['mp_bad_captures_idx'] = 0
     opponent_pieces_bb = occupancy_bbs[1] if side_to_move_s == 0 else occupancy_bbs[0]
-    lmp_limit = max(((_ld_lmp_cnt(min(depth, MAX_PLY - 1)) // (2 - (1 if improving else 0))) * LMP_SCALE_PERCENT) // 100, LMP_MIN_LIMIT) if depth <= PRUNING_SHALLOW_DEPTH else 9999
+    lmp_limit = max(((_ld_lmp_cnt(min(depth, MAX_PLY - 1)) // (2 - (1 if improving else 0))) * LMP_SCALE_PERCENT) // 100, LMP_MIN_LIMIT)
+    skip_quiets = False
     fp_fast_margin = FP_BASE + FP_MULTIPLIER * depth + (dissonance // 2 if dissonance > FP_DISSONANCE_THRESHOLD else 0)
-    fp_fast_active = (depth > 0) and (depth < LMR_MIN_DEPTH) and (depth <= FP_MAX_DEPTH) and (tt_refined_eval != -INFINITY) and (fp_fast_margin > 0)
+    fp_fast_active = (depth > 0) and (depth < LMR_MIN_DEPTH) and (depth < FP_MAX_LMR_DEPTH) and (tt_refined_eval != -INFINITY) and (fp_fast_margin > 0)
     fp_fast_rhs = tt_refined_eval + fp_fast_margin
     while True:
         move, mp_st = NO_MOVE, ss[ply]['mp_stage']
@@ -1922,14 +1923,15 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
             ss[ply]['mp_stage'] = STAGE_GEN_CAPTURES
         elif mp_st >= STAGE_GOOD_QUIETS:
             if mp_st == STAGE_GOOD_QUIETS:
-                cur_q, end_q = ss[ply]['mp_current_idx'], ss[ply]['mp_quiets_end']
-                while cur_q < end_q and scores_row_p[cur_q] >= GOOD_QUIET_THRESHOLD:
-                    cand_q = moves_row_p[cur_q]
-                    cur_q += 1
-                    if cand_q != tt_move and cand_q != excluded_move:
-                        move = cand_q
-                        break
-                ss[ply]['mp_current_idx'] = cur_q
+                if not skip_quiets:
+                    cur_q, end_q = ss[ply]['mp_current_idx'], ss[ply]['mp_quiets_end']
+                    while cur_q < end_q and scores_row_p[cur_q] >= GOOD_QUIET_THRESHOLD:
+                        cand_q = moves_row_p[cur_q]
+                        cur_q += 1
+                        if cand_q != tt_move and cand_q != excluded_move:
+                            move = cand_q
+                            break
+                    ss[ply]['mp_current_idx'] = cur_q
                 if move == NO_MOVE:
                     mp_st = STAGE_BAD_CAPTURES
                     ss[ply]['mp_stage'] = mp_st
@@ -1942,6 +1944,9 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
                     mp_st = STAGE_BAD_QUIETS
                     ss[ply]['mp_stage'] = mp_st
             if move == NO_MOVE and mp_st == STAGE_BAD_QUIETS:
+                if skip_quiets:
+                    ss[ply]['mp_stage'] = STAGE_DONE
+                    break
                 cur_bq, end_bq = ss[ply]['mp_current_idx'], ss[ply]['mp_quiets_end']
                 while cur_bq < end_bq:
                     cand_bq = moves_row_p[cur_bq]
@@ -1980,9 +1985,9 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
                 if not _call_special_legal_sym(pb_ptr, ob_ptr, np.int32(from_sq), np.int32(to_sq), np.int32(flag), np.int32(our_king_sq_s), np.uint64(our_king_bb_s), np.int32(opponent_side_s)):
                     continue
                 skip_post_legality_s = True
-        # --- NEW: Shallow Depth Pruning (Stockfish Step 14/15) ---
+        # --- NEW: Shallow Depth Pruning (SF19 Step 14/15: no depth cap; LMP triggers skip_quiets) ---
         if (ply > 0 and move != tt_move and side_non_pawn_count > 0 and not is_loss(max_eval)
-                and depth <= PRUNING_SHALLOW_DEPTH and not is_currently_in_check and not is_pv):
+                and not is_currently_in_check and not is_pv):
             if not their_pin_ready:
                 _ensure_their_pin_ns(pb_ptr, ob_ptr, side_to_move_s, ns)
                 pinned_white, pinned_black, their_pin_ready = ns[0], ns[1], True
@@ -2013,6 +2018,7 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
                     quiet_move_counter += 1
                     quiet_counted = True
                     if quiet_move_counter >= lmp_limit:
+                        skip_quiets = True
                         pruned_moves += 1
                         continue
                     if fp_fast_active and fp_fast_rhs < alpha:

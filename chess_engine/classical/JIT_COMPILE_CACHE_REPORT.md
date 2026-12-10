@@ -747,3 +747,16 @@ Warm 剩餘 **~85 s** 當時幾乎全是 **每 process 重編 `_search` + `quies
 `eval_pos` `170.7 ns`（其中 `amt_ks` `107.5 ns`）、`pawn_struct_miss` `163.6 ns`、`score_quiets` `175.0 ns`（`ply==4` `471.1 ns`）、`movegen caps+quiets` `81.7 ns`、`make+unmake` `33.5 ns`、`store_tt`（隨機 miss）`28.9 ns`、`see_ge` `18.3 ns`、直呼開銷 `1.46 ns`。D12 節點組成：QSearch `58.5%`、主搜尋 `41.5%`。
 
 **M7 結論：** 熱路徑已無 Python/NRT/boxing，BMI2 PEXT／POPCNT／CTTZ／prefetch 均已 emit，剩餘時間花在實際計算（QS、HCE、走法排序、5 層 `cont_hist`）。要再取得明顯 NPS 提升須改變搜尋樹（剪枝、減少評估次數），並依規則以 `tools/tournament.py --time 250` 對戰衛冕者驗證。
+
+---
+
+### 6.17 `--workers 8` 冷編譯預設與 `tournament.py` 預編譯／並行暖機升級（2026-12-10）
+
+> [!NOTE]
+> 在 Wave 4-9（Track 2B #6 ＋ M7 B1）之上將 [`parallel_warmup.py`](parallel_warmup.py) 預設工作進程數由 `4` 調升為 **`8`**（`DEFAULT_COMPILE_WORKERS = 8`），並同步整合至對戰管線：
+> - [`tools/tournament.py`](../../tools/tournament.py)：新增 `--compile-workers`（預設 `8`），於建立 `InProcessEngineFactory` / `UciEngineFactory` 前透過子進程執行 `<ns>.parallel_warmup --workers 8` 完成雙邊（`classical` 與 `classical_old`）DAG 預編譯與 `.nbi/.nbc` 磁碟快取預熱。
+> - [`tools/match_core.py`](../../tools/match_core.py)：`create_engine_pairs(..., warmup_workers=8)` 在 `inprocess` worker 0 並行跑雙方 `Kiwipete d=14` 暖機（`nogil=True`），並於 `uci` 模式下使用最多 `warmup_workers`（`8`）執行緒並行初始化及暖機。
+
+* **全清冷編譯實測（`python -u -m chess_engine.classical.parallel_warmup --clear-cache`，預設 `--workers 8`）**：
+  * 清除 `345` 個舊檔後總計 **`46.26s`**（同碼 `--workers 4` 為 `57.52s`，縮短 **`-19.6%`**）：`DAG [eval_amt]=27.21s`、`DAG [_search_raw]=31.01s`、`DAG [_quiescence_search_raw]=21.66s`、`Verify (load_and_warmup)=6.90s`，產出 **`254`** 個 `.nb[ic]`（**`11.11 MiB`**）、**`warnings=0`**。
+* **`tournament.py` 端對端驗證**：2 局煙霧實測於暖快取載入 `classical` 費時 `6.48s`、重建同步後的 `classical_old` 費時 `34.44s`（`warnings=0`），並行 `Kiwipete d=14` 暖機總計 `2.6s`。
