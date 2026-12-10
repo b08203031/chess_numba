@@ -1,8 +1,7 @@
 # chess_engine/zobrist.py
 import numpy as np
 import numba
-from numba.extending import intrinsic
-from numba import types
+from chess_engine.classical_old.bitboard_utils import get_lsb_index
 from chess_engine.classical_old.engine_types import piece_bbs_signature, game_state_signature
 
 WHITE = 0
@@ -84,28 +83,6 @@ CASTLING_RIGHTS_KEYS = np.array([
 是一個長度為 16 的一維陣列（對應 4 個位元的組合）。
 """
 
-# New implementation using intrinsic
-@intrinsic
-def count_trailing_zeros(typingctx, val):
-    def codegen(context, builder, signature, args):
-        val_arg = args[0]
-        # llvm.cttz.i64(i64 <src>, i1 <is_zero_undef>)
-        # We pass False for is_zero_undef, so it is defined for 0 (returns 64).
-        return builder.cttz(val_arg, context.get_constant(types.boolean, False))
-
-    sig = types.int64(types.uint64)
-    return sig, codegen
-
-@numba.jit(numba.int8(numba.uint64), nopython=True, cache=True, inline='always')
-def get_lsb_index(bitboard: np.uint64) -> int:
-    """
-    Uses hardware CTZ (Count Trailing Zeros) intrinsic via LLVM to find LSB index.
-    Replacing De Bruijn multiplication for better performance.
-    """
-    if bitboard == 0:
-        return -1
-    return numba.int8(count_trailing_zeros(bitboard))
-
 @numba.jit(numba.uint64(piece_bbs_signature, game_state_signature), nopython=True, cache=True)
 def compute_initial_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.uint64:
     """
@@ -135,10 +112,24 @@ def compute_initial_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.ui
     # XOR 易位權限鍵值
     zobrist_key ^= CASTLING_RIGHTS_KEYS[castling_rights]
 
-    # XOR 吃過路兵直線鍵值（如果有）
+    # XOR 吃過路兵直線鍵值（Bug #13 / Polyglot 標準：僅當相鄰格確實存在可吃過路兵之己方兵）
     if en_passant_square != 64:
-        ep_file = en_passant_square % 8
-        zobrist_key ^= EN_PASSANT_FILE_KEYS[ep_file]
+        ep_file = en_passant_square & np.uint64(7)
+        ep_rank = en_passant_square >> np.uint64(3)
+        if (side_to_move == WHITE and ep_rank == 5) or (side_to_move == BLACK and ep_rank == 2):
+            pawn_rank_sq = (
+                en_passant_square - np.uint64(8)
+                if side_to_move == WHITE
+                else en_passant_square + np.uint64(8)
+            )
+            our_pawns = piece_bbs[0] if side_to_move == WHITE else piece_bbs[6]
+            adj_mask = np.uint64(0)
+            if ep_file > 0:
+                adj_mask |= np.uint64(1) << (pawn_rank_sq - np.uint64(1))
+            if ep_file < 7:
+                adj_mask |= np.uint64(1) << (pawn_rank_sq + np.uint64(1))
+            if (our_pawns & adj_mask) != np.uint64(0):
+                zobrist_key ^= EN_PASSANT_FILE_KEYS[ep_file]
 
     # 如果是白方走棋，XOR 行棋方鍵值 (依據 Polyglot 標準，白方為特殊方)
     if side_to_move == WHITE:
@@ -146,41 +137,58 @@ def compute_initial_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.ui
 
     return zobrist_key
 
-@numba.jit(numba.uint64(piece_bbs_signature, game_state_signature), nopython=True, cache=True)
-def compute_initial_pawn_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.uint64:
-    """計算僅包含兵的 Zobrist 哈希值"""
-    zobrist_key = np.uint64(0)
-    for piece_type in (0, 6): # 白兵、黑兵
-        bb = piece_bbs[piece_type]
-        while bb != 0:
-            square = get_lsb_index(bb)
-            zobrist_key ^= PIECE_SQUARE_KEYS[piece_type, square]
-            bb &= np.uint64(bb - 1)
-    return zobrist_key
 
-@numba.jit(numba.uint64(piece_bbs_signature, game_state_signature), nopython=True, cache=True)
-def compute_initial_minor_hash(piece_bbs: np.ndarray, game_state: np.ndarray) -> np.uint64:
-    """計算包含馬與象 (輕子) 的 Zobrist 哈希值"""
-    zobrist_key = np.uint64(0)
-    for piece_type in (1, 2, 7, 8): # 白馬、白象、黑馬、黑象
-        bb = piece_bbs[piece_type]
-        while bb != 0:
-            square = get_lsb_index(bb)
-            zobrist_key ^= PIECE_SQUARE_KEYS[piece_type, square]
-            bb &= np.uint64(bb - 1)
-    return zobrist_key
+# --- Cuckoo Repetition Tables (SF19 Position::init / upcoming_repetition) ---
+# Stores Zobrist diffs of all 3,668 reversible non-pawn pseudo-moves (80 KiB total, << 1 MB cache limit).
+CUCKOO_TABLE_SIZE = 8192
+CUCKOO_TABLE_MASK = np.uint64(0x1FFF)
 
-@numba.jit(numba.uint64(piece_bbs_signature, game_state_signature, numba.boolean), nopython=True, cache=True)
-def compute_initial_non_pawn_hash(piece_bbs: np.ndarray, game_state: np.ndarray, is_white: bool) -> np.uint64:
-    """計算非兵棋子的 Zobrist 哈希值 (分黑白)"""
-    zobrist_key = np.uint64(0)
-    # 取決於顏色，計算 1~5 (白) 或 7~11 (黑)
-    start_idx = 1 if is_white else 7
-    end_idx = 6 if is_white else 12
-    for piece_type in range(start_idx, end_idx):
-        bb = piece_bbs[piece_type]
-        while bb != 0:
-            square = get_lsb_index(bb)
-            zobrist_key ^= PIECE_SQUARE_KEYS[piece_type, square]
-            bb &= np.uint64(bb - 1)
-    return zobrist_key
+
+def _init_cuckoo_tables():
+    """Build Cuckoo hash tables mapping reversible non-pawn move Zobrist diffs to moves."""
+    cuckoo_keys = np.zeros(CUCKOO_TABLE_SIZE, dtype=np.uint64)
+    cuckoo_moves = np.zeros(CUCKOO_TABLE_SIZE, dtype=np.uint16)
+    count = 0
+
+    for pc in range(12):
+        pt = pc % 6
+        if pt == 0:  # PAWN moves are irreversible
+            continue
+        for s1 in range(64):
+            r1, f1 = s1 >> 3, s1 & 7
+            for s2 in range(s1 + 1, 64):
+                r2, f2 = s2 >> 3, s2 & 7
+                dr = abs(r1 - r2)
+                df = abs(f1 - f2)
+                if pt == 1:  # KNIGHT
+                    reachable = (dr == 2 and df == 1) or (dr == 1 and df == 2)
+                elif pt == 2:  # BISHOP
+                    reachable = dr == df
+                elif pt == 3:  # ROOK
+                    reachable = dr == 0 or df == 0
+                elif pt == 4:  # QUEEN
+                    reachable = dr == df or dr == 0 or df == 0
+                else:  # KING (castling is irreversible)
+                    reachable = dr <= 1 and df <= 1
+
+                if not reachable:
+                    continue
+
+                move = np.uint16(s1 | (s2 << 6))
+                key = np.uint64(PIECE_SQUARE_KEYS[pc, s1] ^ PIECE_SQUARE_KEYS[pc, s2] ^ SIDE_TO_MOVE_KEY)
+                idx = int(key & CUCKOO_TABLE_MASK)
+                while True:
+                    cuckoo_keys[idx], key = key, cuckoo_keys[idx]
+                    cuckoo_moves[idx], move = move, cuckoo_moves[idx]
+                    if move == 0:
+                        break
+                    h1 = int(key & CUCKOO_TABLE_MASK)
+                    h2 = int((key >> np.uint64(16)) & CUCKOO_TABLE_MASK)
+                    idx = h2 if idx == h1 else h1
+                count += 1
+
+    assert count == 3668, f"Expected 3668 cuckoo entries, got {count}"
+    return cuckoo_keys, cuckoo_moves
+
+
+CUCKOO_KEYS, CUCKOO_MOVES = _init_cuckoo_tables()

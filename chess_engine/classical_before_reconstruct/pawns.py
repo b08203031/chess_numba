@@ -5,13 +5,12 @@ import numpy as np
 
 from chess_engine.classical_old.constants import *
 from chess_engine.classical_old.bitboard_utils import get_lsb_index, get_msb_index, count_bits, FILE_MASKS
+from chess_engine.classical_old.material import _trunc_div
 from chess_engine.classical_old.move_generator import PAWN_ATTACKS
 from chess_engine.classical_old.engine_types import (
     piece_bbs_signature, piece_counts_signature
 )
 
-NOT_A_FILE = ~np.uint64(0x0101010101010101)
-NOT_H_FILE = ~np.uint64(0x8080808080808080)
 CENTER_FILES = np.uint64(0x3C3C3C3C3C3C3C3C)  # Files C, D, E, F
 
 # --- Pre-computed Manhattan Distance Table / 預計算曼哈頓距離表 ---
@@ -133,7 +132,6 @@ _EW_SHELTER_BASE_MG = 22
 _EW_SHELTER_BASE_EG = 23
 _EW_BLOCKED_STORM = 24
 _EW_BLOCKED_STORM_EG = 25
-_DUMMY_EW = np.zeros(64, dtype=np.int32)
 
 
 @numba.njit(cache=True, inline="always")
@@ -141,6 +139,16 @@ def _ew_get_pawns(ew, use_ew, idx, default):
     if use_ew:
         return ew[idx]
     return np.int32(default)
+
+
+@numba.njit(numba.int64(numba.int64), cache=True, inline="never")
+def _p_i64(x):
+    return np.int64(x)
+
+
+@numba.njit(numba.boolean(numba.boolean), cache=True, inline="never")
+def _p_bool(x):
+    return bool(x)
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
@@ -245,9 +253,9 @@ def evaluate_pawn_structure(piece_bbs, castling_rights, ew, use_ew):
         file_idx = sq & 7
         mask_sq = BB_SQUARES[sq]
 
-        # Extract bits for backward and lever checks
-        lever = black_pawns & PAWN_ATTACKS[0, sq]
-        lever_push = black_pawns & PAWN_ATTACKS[0, sq + 8]
+        # Extract bits for backward and lever checks (PAWN_ATTACKS[attacker_color, target_sq])
+        lever = black_pawns & PAWN_ATTACKS[1, sq]
+        lever_push = black_pawns & PAWN_ATTACKS[1, sq + 8]
         blocked = black_pawns & BB_SQUARES[sq + 8]
         
         phalanx = white_pawns & PHALANX_MASK[sq]
@@ -289,7 +297,7 @@ def evaluate_pawn_structure(piece_bbs, castling_rights, ew, use_ew):
             v_mg = CONNECTED_BONUS[rank] * (2 + (1 if phalanx else 0) - (1 if opposed else 0)) + CONNECTED_SUPPORT_WEIGHT * count_bits(support)
             v_eg = CONNECTED_BONUS_EG[rank] * (2 + (1 if phalanx else 0) - (1 if opposed else 0)) + CONNECTED_SUPPORT_WEIGHT_EG * count_bits(support)
             mg_score += v_mg
-            eg_score += np.int32((v_eg * (rank - 2)) / 4)
+            eg_score += _trunc_div(v_eg * (rank - 2), 4)
         elif not (white_pawns & ADJACENT_FILES_MASKS[file_idx]):
             # Isolated
             mg_score += ISOLATED_PAWN_PENALTY[0]
@@ -324,9 +332,9 @@ def evaluate_pawn_structure(piece_bbs, castling_rights, ew, use_ew):
         file_idx = sq & 7
         mask_sq = BB_SQUARES[sq]
 
-        # Extract bits for backward and lever checks
-        lever = white_pawns & PAWN_ATTACKS[1, sq]
-        lever_push = white_pawns & PAWN_ATTACKS[1, sq - 8]
+        # Extract bits for backward and lever checks (PAWN_ATTACKS[attacker_color, target_sq])
+        lever = white_pawns & PAWN_ATTACKS[0, sq]
+        lever_push = white_pawns & PAWN_ATTACKS[0, sq - 8]
         blocked = white_pawns & BB_SQUARES[sq - 8]
         
         phalanx = black_pawns & PHALANX_MASK[sq]
@@ -368,7 +376,7 @@ def evaluate_pawn_structure(piece_bbs, castling_rights, ew, use_ew):
             v_mg = CONNECTED_BONUS[relative_rank] * (2 + (1 if phalanx else 0) - (1 if opposed else 0)) + CONNECTED_SUPPORT_WEIGHT * count_bits(support)
             v_eg = CONNECTED_BONUS_EG[relative_rank] * (2 + (1 if phalanx else 0) - (1 if opposed else 0)) + CONNECTED_SUPPORT_WEIGHT_EG * count_bits(support)
             mg_score -= v_mg
-            eg_score -= np.int32((v_eg * (relative_rank - 2)) / 4)
+            eg_score -= _trunc_div(v_eg * (relative_rank - 2), 4)
         elif not (black_pawns & ADJACENT_FILES_MASKS[file_idx]):
             # Isolated
             mg_score -= ISOLATED_PAWN_PENALTY[0]
@@ -396,24 +404,28 @@ def evaluate_pawn_structure(piece_bbs, castling_rights, ew, use_ew):
 
     # --- 3. Evaluate Pawn Shield & Storm (Virtualized Castling aligned) ---
     # White Shield Evaluation
-    white_mg_shield, white_eg_shield = evaluate_shelter_aligned(piece_bbs, white_king_sq, 0, ew, use_ew)
+    white_mg_shield, white_eg_shield = evaluate_shelter_aligned(
+        piece_bbs, _p_i64(white_king_sq), _p_i64(0), ew, _p_bool(use_ew)
+    )
     if (castling_rights & 1) != 0:
-        mg, eg = evaluate_shelter_aligned(piece_bbs, 6, 0, ew, use_ew) # G1
+        mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(6), _p_i64(0), ew, _p_bool(use_ew))  # G1
         if mg > white_mg_shield:
             white_mg_shield, white_eg_shield = mg, eg
     if (castling_rights & 2) != 0:
-        mg, eg = evaluate_shelter_aligned(piece_bbs, 2, 0, ew, use_ew) # C1
+        mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(2), _p_i64(0), ew, _p_bool(use_ew))  # C1
         if mg > white_mg_shield:
             white_mg_shield, white_eg_shield = mg, eg
 
     # Black Shield Evaluation
-    black_mg_shield, black_eg_shield = evaluate_shelter_aligned(piece_bbs, black_king_sq, 1, ew, use_ew)
+    black_mg_shield, black_eg_shield = evaluate_shelter_aligned(
+        piece_bbs, _p_i64(black_king_sq), _p_i64(1), ew, _p_bool(use_ew)
+    )
     if (castling_rights & 4) != 0:
-        mg, eg = evaluate_shelter_aligned(piece_bbs, 62, 1, ew, use_ew) # G8
+        mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(62), _p_i64(1), ew, _p_bool(use_ew))  # G8
         if mg > black_mg_shield:
             black_mg_shield, black_eg_shield = mg, eg
     if (castling_rights & 8) != 0:
-        mg, eg = evaluate_shelter_aligned(piece_bbs, 58, 1, ew, use_ew) # C8
+        mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(58), _p_i64(1), ew, _p_bool(use_ew))  # C8
         if mg > black_mg_shield:
             black_mg_shield, black_eg_shield = mg, eg
 
@@ -427,49 +439,115 @@ def evaluate_pawn_structure(piece_bbs, castling_rights, ew, use_ew):
 def evaluate_pawn_structure_cached(piece_bbs, pawn_key, castling_rights, search_context):
     """
     Cached version of evaluate_pawn_structure using Pawn Hash Table.
+    Reuses pawn structure on pawn_key hits and recomputes king shelter only
+    for sides whose king square or castling rights changed.
     """
     idx = int(pawn_key & np.uint64(0x3FFFF))
     white_king_sq = get_lsb_index(piece_bbs[5])
     black_king_sq = get_lsb_index(piece_bbs[11])
-    
-    # Verify pawn key, king positions, and castling rights to validate caches
-    if (search_context.pawn_table_keys[idx] == pawn_key and 
-        search_context.pawn_table_w_king_sq[idx] == white_king_sq and 
-        search_context.pawn_table_b_king_sq[idx] == black_king_sq and
-        search_context.pawn_table_castling_rights[idx] == castling_rights):
-        
+    pt = search_context.pawn_table
+    entry = pt[idx]
+
+    if (
+        entry['keys'] == pawn_key
+        and entry['w_king_sq'] >= 0
+        and entry['b_king_sq'] >= 0
+    ):
+        old_wk = int(entry['w_king_sq'])
+        old_bk = int(entry['b_king_sq'])
+        old_cr = int(entry['castling_rights'])
+        cr_int = int(castling_rights)
+
+        if old_wk == white_king_sq and old_bk == black_king_sq and old_cr == cr_int:
+            return (
+                entry['mg'],
+                entry['eg'],
+                np.int32(entry['w_shield_mg']),
+                np.int32(entry['w_shield_eg']),
+                np.int32(entry['b_shield_mg']),
+                np.int32(entry['b_shield_eg']),
+                entry['w_passed'],
+                entry['b_passed'],
+                entry['w_attacks_span'],
+                entry['b_attacks_span'],
+            )
+
+        ew = search_context.eval_weights
+        if old_wk == white_king_sq and (old_cr & 3) == (cr_int & 3):
+            w_mg_sh = np.int32(entry['w_shield_mg'])
+            w_eg_sh = np.int32(entry['w_shield_eg'])
+        else:
+            w_mg_raw, w_eg_raw = evaluate_shelter_aligned(
+                piece_bbs, _p_i64(white_king_sq), _p_i64(0), ew, _p_bool(True)
+            )
+            if (cr_int & 1) != 0:
+                mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(6), _p_i64(0), ew, _p_bool(True))
+                if mg > w_mg_raw:
+                    w_mg_raw, w_eg_raw = mg, eg
+            if (cr_int & 2) != 0:
+                mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(2), _p_i64(0), ew, _p_bool(True))
+                if mg > w_mg_raw:
+                    w_mg_raw, w_eg_raw = mg, eg
+            w_mg_sh = np.int32(w_mg_raw)
+            w_eg_sh = np.int32(w_eg_raw)
+            pt[idx]['w_king_sq'] = np.int8(white_king_sq)
+            pt[idx]['w_shield_mg'] = np.int16(w_mg_sh)
+            pt[idx]['w_shield_eg'] = np.int16(w_eg_sh)
+
+        if old_bk == black_king_sq and (old_cr & 12) == (cr_int & 12):
+            b_mg_sh = np.int32(entry['b_shield_mg'])
+            b_eg_sh = np.int32(entry['b_shield_eg'])
+        else:
+            b_mg_raw, b_eg_raw = evaluate_shelter_aligned(
+                piece_bbs, _p_i64(black_king_sq), _p_i64(1), ew, _p_bool(True)
+            )
+            if (cr_int & 4) != 0:
+                mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(62), _p_i64(1), ew, _p_bool(True))
+                if mg > b_mg_raw:
+                    b_mg_raw, b_eg_raw = mg, eg
+            if (cr_int & 8) != 0:
+                mg, eg = evaluate_shelter_aligned(piece_bbs, _p_i64(58), _p_i64(1), ew, _p_bool(True))
+                if mg > b_mg_raw:
+                    b_mg_raw, b_eg_raw = mg, eg
+            b_mg_sh = np.int32(b_mg_raw)
+            b_eg_sh = np.int32(b_eg_raw)
+            pt[idx]['b_king_sq'] = np.int8(black_king_sq)
+            pt[idx]['b_shield_mg'] = np.int16(b_mg_sh)
+            pt[idx]['b_shield_eg'] = np.int16(b_eg_sh)
+
+        pt[idx]['castling_rights'] = castling_rights
         return (
-            search_context.pawn_table_mg[idx],
-            search_context.pawn_table_eg[idx],
-            search_context.pawn_table_w_shield_mg[idx],
-            search_context.pawn_table_w_shield_eg[idx],
-            search_context.pawn_table_b_shield_mg[idx],
-            search_context.pawn_table_b_shield_eg[idx],
-            search_context.pawn_table_w_passed[idx],
-            search_context.pawn_table_b_passed[idx],
-            search_context.pawn_table_w_attacks_span[idx],
-            search_context.pawn_table_b_attacks_span[idx]
+            entry['mg'],
+            entry['eg'],
+            w_mg_sh,
+            w_eg_sh,
+            b_mg_sh,
+            b_eg_sh,
+            entry['w_passed'],
+            entry['b_passed'],
+            entry['w_attacks_span'],
+            entry['b_attacks_span'],
         )
-        
+
     ew = search_context.eval_weights
-    res = evaluate_pawn_structure(piece_bbs, castling_rights, ew, True)
-    
+    res = evaluate_pawn_structure(piece_bbs, castling_rights, ew, _p_bool(True))
+
     # Store computed values in cache (write-always)
-    search_context.pawn_table_keys[idx] = pawn_key
-    search_context.pawn_table_w_king_sq[idx] = np.int8(white_king_sq)
-    search_context.pawn_table_b_king_sq[idx] = np.int8(black_king_sq)
-    search_context.pawn_table_castling_rights[idx] = castling_rights
-    search_context.pawn_table_mg[idx] = res[0]
-    search_context.pawn_table_eg[idx] = res[1]
-    search_context.pawn_table_w_shield_mg[idx] = res[2]
-    search_context.pawn_table_w_shield_eg[idx] = res[3]
-    search_context.pawn_table_b_shield_mg[idx] = res[4]
-    search_context.pawn_table_b_shield_eg[idx] = res[5]
-    search_context.pawn_table_w_passed[idx] = res[6]
-    search_context.pawn_table_b_passed[idx] = res[7]
-    search_context.pawn_table_w_attacks_span[idx] = res[8]
-    search_context.pawn_table_b_attacks_span[idx] = res[9]
-    
+    pt[idx]['keys'] = pawn_key
+    pt[idx]['w_king_sq'] = np.int8(white_king_sq)
+    pt[idx]['b_king_sq'] = np.int8(black_king_sq)
+    pt[idx]['castling_rights'] = castling_rights
+    pt[idx]['mg'] = res[0]
+    pt[idx]['eg'] = res[1]
+    pt[idx]['w_shield_mg'] = np.int16(res[2])
+    pt[idx]['w_shield_eg'] = np.int16(res[3])
+    pt[idx]['b_shield_mg'] = np.int16(res[4])
+    pt[idx]['b_shield_eg'] = np.int16(res[5])
+    pt[idx]['w_passed'] = res[6]
+    pt[idx]['b_passed'] = res[7]
+    pt[idx]['w_attacks_span'] = res[8]
+    pt[idx]['b_attacks_span'] = res[9]
+
     return res
 
 
@@ -506,29 +584,31 @@ def evaluate_piece_coordination(piece_bbs, piece_counts):
         eg_score -= BISHOP_PAIR_BONUS[1] + (openness * BISHOP_PAIR_PAWN_SCALE[1]) // np.int32(16)
 
     # --- 2. Rooks on Open and Semi-Open Files (SF11: per-rook, not per-file) ---
-    for f in range(8):
-        file_mask = FILE_MASKS[f]
-        
-        white_pawns_on_file = (white_pawns & file_mask) != 0
-        black_pawns_on_file = (black_pawns & file_mask) != 0
+    wr_temp = white_rooks
+    while wr_temp:
+        sq = get_lsb_index(wr_temp)
+        file_mask = FILE_MASKS[sq & 7]
+        if (white_pawns & file_mask) == np.uint64(0):
+            if (black_pawns & file_mask) == np.uint64(0):
+                mg_score += ROOK_ON_OPEN_FILE_BONUS[0]
+                eg_score += ROOK_ON_OPEN_FILE_BONUS[1]
+            else:
+                mg_score += ROOK_ON_SEMI_OPEN_FILE_BONUS[0]
+                eg_score += ROOK_ON_SEMI_OPEN_FILE_BONUS[1]
+        wr_temp &= wr_temp - np.uint64(1)
 
-        w_rooks_on_file = count_bits(white_rooks & file_mask)
-        if w_rooks_on_file > 0 and not white_pawns_on_file:
-            if not black_pawns_on_file:
-                mg_score += ROOK_ON_OPEN_FILE_BONUS[0] * w_rooks_on_file
-                eg_score += ROOK_ON_OPEN_FILE_BONUS[1] * w_rooks_on_file
+    br_temp = black_rooks
+    while br_temp:
+        sq = get_lsb_index(br_temp)
+        file_mask = FILE_MASKS[sq & 7]
+        if (black_pawns & file_mask) == np.uint64(0):
+            if (white_pawns & file_mask) == np.uint64(0):
+                mg_score -= ROOK_ON_OPEN_FILE_BONUS[0]
+                eg_score -= ROOK_ON_OPEN_FILE_BONUS[1]
             else:
-                mg_score += ROOK_ON_SEMI_OPEN_FILE_BONUS[0] * w_rooks_on_file
-                eg_score += ROOK_ON_SEMI_OPEN_FILE_BONUS[1] * w_rooks_on_file
-        
-        b_rooks_on_file = count_bits(black_rooks & file_mask)
-        if b_rooks_on_file > 0 and not black_pawns_on_file:
-            if not white_pawns_on_file:
-                mg_score -= ROOK_ON_OPEN_FILE_BONUS[0] * b_rooks_on_file
-                eg_score -= ROOK_ON_OPEN_FILE_BONUS[1] * b_rooks_on_file
-            else:
-                mg_score -= ROOK_ON_SEMI_OPEN_FILE_BONUS[0] * b_rooks_on_file
-                eg_score -= ROOK_ON_SEMI_OPEN_FILE_BONUS[1] * b_rooks_on_file
+                mg_score -= ROOK_ON_SEMI_OPEN_FILE_BONUS[0]
+                eg_score -= ROOK_ON_SEMI_OPEN_FILE_BONUS[1]
+        br_temp &= br_temp - np.uint64(1)
 
     # Rook-on-7th standalone bonus removed (not in SF11 evaluate.cpp;
     # covered by PST / mobility / threats).

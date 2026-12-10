@@ -40,8 +40,8 @@ PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 0, 1, 2, 3, 4, 5
 #   SF types.h → N 367/401, B 387/430, R 599/648, Q 1192/1259.
 # Passed / path / prox use the same *100/213 so pass/N matches SF relative strength.
 # Index: PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING
-MG_MATERIAL_VALUES = np.array([100, 349, 363, 572, 1171, 0], dtype=np.int32)
-EG_MATERIAL_VALUES = np.array([117, 420, 439, 694, 1289, 0], dtype=np.int32)
+MG_MATERIAL_VALUES = np.array([100, 358, 366, 562, 1179, 0], dtype=np.int32)
+EG_MATERIAL_VALUES = np.array([117, 419, 435, 695, 1315, 0], dtype=np.int32)
 # =============================================================================
 # --- Game Phase Calculation (SF11 npm taper) / 遊戲階段計算 ---
 # =============================================================================
@@ -66,8 +66,6 @@ ENDGAME_LIMIT = np.int32(
      + int(PHASE_ENDGAME_RATIO_DEN) // 2)
     // int(PHASE_ENDGAME_RATIO_DEN)
 )
-# Legacy piece-count weights (kept for reference / any external tools)
-PHASE_WEIGHTS = np.array([0, 1, 1, 2, 4, 0], dtype=np.int32)
 
 # =============================================================================
 # --- Piece-Square Tables (PSTs) / 棋子位置分數表 ---
@@ -79,20 +77,33 @@ PHASE_WEIGHTS = np.array([0, 1, 1, 2, 4, 0], dtype=np.int32)
 
 PST_MG = np.array([
     [0, 0, 0, 0, 0, 0, 0, 0, -9, -10, -7, -6, -7, -8, 10, 4, -14, -23, -18, -11, -11, -5, -12, -6, -6, -16, -5, 6, 9, 0, 11, -11, 7, -1, -10, 16, 19, 10, 1, 11, 9, 11, 17, 27, 32, 16, 9, 16, 51, 49, 51, 49, 53, 45, 50, 49, 0, 0, 0, 0, 0, 0, 0, 0],
-    [-45, -32, -33, -31, -24, -31, -42, -47, -42, -22, -9, -8, -8, 0, -19, -32, -30, -6, -2, 6, 12, 8, 6, -23, -13, 5, 14, 15, 13, 18, -4, -22, -27, 5, 12, 19, 12, 18, 9, -26, -25, 2, 12, 20, 13, 4, -1, -18, -47, -25, -3, 0, -2, -3, -20, -43, -38, -44, -41, -25, -32, -29, -46, -48],
-    [-12, 6, -9, -10, -8, -21, -9, -18, -7, -9, 8, -9, -1, 4, 6, -11, -4, 14, -7, 7, 4, -4, 11, -1, -8, -2, 5, 11, 11, 8, -3, -5, -11, 3, 0, 8, 10, 8, 2, -6, -6, 10, 8, 13, 9, 1, -3, -6, -5, -1, 5, -3, 2, -2, -6, -8, -26, -8, -12, -6, -14, 0, -6, -20],
-    [-9, -2, 1, 6, 5, 4, -4, -7, -5, 1, -5, 1, -1, 0, -1, -9, -9, -2, -2, -1, 3, -2, 1, -10, -7, 0, 5, 1, -1, 5, -3, -13, -8, 7, 3, 6, 2, 3, 3, -11, -2, 5, -1, -4, 5, -3, 1, -5, 7, 14, 10, 12, 17, 9, 11, 12, 6, -2, 1, 0, -2, -4, 3, -1],
-    [-13, -8, -6, -4, -7, -13, -8, -22, -8, -1, 2, -2, -2, 5, 1, -6, -8, 4, 1, -6, -2, 10, 12, -1, 7, 0, 4, -5, -1, 6, 11, -3, -4, 2, 10, -3, 4, 2, 2, 4, -6, -2, 7, 5, 7, 5, -4, -6, -6, -4, 6, 2, -3, 3, 3, -9, -17, -10, -6, -7, -4, -14, -11, -20],
-    [19, 39, 18, 5, 3, 12, 34, 21, 26, 22, -4, 3, -13, -14, 20, 19, -7, -19, -19, -28, -19, -22, -23, -11, -16, -32, -29, -45, -41, -32, -20, -19, -33, -39, -42, -46, -48, -35, -35, -35, -28, -32, -38, -53, -46, -36, -44, -25, -27, -41, -39, -50, -53, -36, -45, -24, -24, -48, -39, -53, -49, -34, -33, -38],
+    [-46, -32, -33, -30, -20, -25, -35, -52, -43, -22, -13, -6, -8, -3, -18, -24, -28, -7, -3, 6, 10, 5, 3, -15, -18, 4, 13, 18, 15, 16, 1, -12, -26, 1, 12, 14, 13, 20, 7, -21, -28, -5, 11, 17, 13, 3, -5, -18, -46, -27, -4, 0, 0, -3, -20, -44, -40, -44, -41, -26, -32, -30, -45, -49],
+    [-11, 6, -10, -10, -7, -17, -9, -18, -4, -6, 9, -4, -2, 4, 6, -8, -4, 14, -11, 4, 4, -6, 12, 1, -7, 0, 5, 10, 11, 6, -1, -5, -12, 4, -2, 9, 8, 8, 2, -7, -5, 8, 7, 14, 8, 0, -4, -6, -6, -5, 5, -4, 1, -1, -6, -8, -26, -8, -12, -6, -14, 0, -7, -20],
+    [-9, -6, -1, 6, 5, 4, 1, -8, -10, -3, -5, 1, -1, 2, 1, -9, -16, -5, -4, -1, 1, -2, 1, -11, -12, -2, -1, 1, -2, 1, -3, -14, -6, 7, 8, 13, 6, 6, 5, -9, -3, 10, 2, 1, 7, 0, 2, -5, 6, 8, 10, 13, 17, 9, 11, 13, 6, -1, 0, -1, -1, -4, 5, 0],
+    [-2, -6, -3, 1, -1, -13, -8, -20, -5, -1, 6, -1, 0, 5, 4, -8, -5, 7, 3, -6, -7, 5, 12, -2, 4, 2, -2, -10, -8, 6, 10, 1, -5, -1, 4, -8, -1, 2, 4, 8, -5, -3, 6, 4, 8, 6, -4, -4, -6, -17, 5, 1, -4, 4, 3, -8, -15, -8, -6, -7, -3, -14, -11, -20],
+    [18, 39, 25, 5, -4, 7, 34, 27, 28, 22, -2, 5, -14, -15, 19, 20, -7, -18, -19, -31, -20, -19, -22, -8, -16, -31, -27, -45, -41, -35, -25, -20, -31, -41, -42, -47, -47, -33, -35, -38, -30, -33, -34, -51, -48, -37, -45, -25, -24, -43, -36, -49, -53, -38, -44, -23, -25, -48, -42, -50, -52, -32, -37, -37],
 ], dtype=np.int32)
 PST_EG = np.array([
     [0, 0, 0, 0, 0, 0, 0, 0, 11, 12, 15, 12, 25, 20, 10, -1, 9, 9, 10, 15, 11, 12, 6, 1, 10, 9, 6, 3, 4, 2, 4, 5, 26, 16, 14, 17, 8, 12, 17, 13, 48, 42, 43, 54, 50, 39, 43, 46, 75, 73, 85, 76, 80, 87, 74, 74, 0, 0, 0, 0, 0, 0, 0, 0],
-    [-49, -37, -33, -26, -26, -34, -35, -50, -38, -21, -12, -5, -3, -1, -21, -36, -31, -6, -1, 11, 12, -3, -5, -28, -18, -2, 16, 18, 20, 16, 7, -21, -27, -2, 15, 22, 25, 19, 4, -21, -30, 1, 9, 14, 13, 8, 4, -39, -37, -16, -7, 14, 6, -6, -22, -38, -49, -43, -33, -31, -26, -29, -37, -56],
-    [-35, -29, -20, -15, -17, -17, -35, -27, -20, -25, -9, -6, -5, -6, -24, -21, -17, 0, -3, 2, 2, -4, -3, -20, -17, -1, 5, 10, 10, 3, 2, -17, -17, 4, 13, 15, 8, 18, -2, -9, -18, 0, 3, 3, 3, 3, -8, 0, -29, -8, -17, 6, 4, -7, -17, -31, -44, -20, -31, -11, -12, -27, -25, -41],
-    [-10, -16, -11, -14, -15, -7, -16, -21, -16, -12, -6, -6, -8, -5, -9, -18, -1, 0, -3, -2, -3, -7, 3, 2, -1, 6, 12, 2, -1, 8, 0, -5, 0, 7, 4, 12, 8, 1, 2, -3, 11, 0, 7, 12, 11, 2, -8, 9, 3, 2, 16, 3, 2, 22, 7, 8, 11, 6, 19, 16, 11, 20, 6, 20],
-    [-65, -55, -47, -32, -34, -45, -54, -70, -56, -34, -23, -12, -14, -29, -30, -61, -42, -17, -12, -7, -4, -12, -21, -41, -32, -7, -1, 12, 18, 4, -6, -26, -27, 2, 13, 25, 24, 14, -2, -19, -44, -15, -8, 0, 4, -7, -21, -37, -49, -31, -19, -6, 0, -19, -26, -54, -75, -54, -43, -35, -38, -42, -44, -77],
-    [-52, -30, -26, -25, -36, -31, -29, -61, -28, -25, -11, -8, -10, -15, -16, -31, -36, -13, 11, 9, 7, 1, -7, -28, -27, -6, 29, 30, 22, 22, -4, -26, -23, 0, 34, 41, 42, 37, 2, -25, -25, -11, 29, 30, 28, 25, -9, -25, -27, -7, -3, -1, -4, -7, -12, -32, -59, -39, -38, -24, -10, -25, -34, -47],
+    [-49, -39, -33, -23, -24, -30, -34, -50, -39, -22, -16, -5, -6, -7, -18, -33, -31, -10, -5, 10, 8, -2, -7, -28, -20, -2, 14, 19, 22, 16, 8, -17, -24, -4, 12, 24, 24, 19, 3, -16, -30, -2, 11, 14, 16, 9, 3, -38, -37, -16, -7, 15, 8, -5, -22, -39, -49, -43, -32, -30, -25, -29, -37, -57],
+    [-33, -29, -17, -15, -15, -16, -34, -27, -19, -26, -10, -5, -8, -8, -28, -23, -17, 0, -6, 1, 2, -7, -5, -20, -17, -1, 6, 9, 9, 4, 3, -16, -15, 4, 10, 15, 9, 18, -2, -9, -17, 0, 1, 4, 4, 3, -8, 0, -29, -9, -15, 6, 4, -6, -16, -30, -42, -20, -28, -11, -11, -28, -25, -42],
+    [-11, -12, -10, -14, -16, -10, -12, -17, -19, -15, -9, -13, -14, -10, -12, -19, -9, -4, -7, -8, -9, -11, -2, -5, -1, 5, 7, 1, -1, 4, 1, -5, 5, 9, 10, 15, 12, 7, 3, 3, 8, 6, 9, 12, 11, 6, -3, 9, 3, 4, 12, 10, 7, 18, 9, 8, 12, 12, 19, 16, 15, 22, 12, 23],
+    [-61, -54, -47, -31, -35, -45, -56, -70, -54, -35, -32, -16, -22, -35, -31, -60, -43, -16, -12, -8, -8, -12, -23, -41, -32, -6, -4, 10, 14, 3, -6, -23, -28, 3, 8, 20, 20, 15, 1, -14, -42, -16, -8, -1, 6, -8, -20, -31, -45, -33, -18, -7, 2, -18, -25, -51, -70, -51, -39, -33, -34, -40, -42, -75],
+    [-52, -31, -23, -23, -38, -31, -33, -63, -25, -26, -11, -10, -10, -10, -19, -33, -39, -12, 7, 9, 7, 3, -8, -30, -29, -8, 31, 31, 23, 22, -2, -24, -20, 1, 33, 41, 38, 38, 6, -27, -26, -7, 30, 28, 29, 27, -8, -25, -29, -6, -3, -2, -6, -7, -11, -31, -57, -40, -39, -24, -9, -24, -34, -48],
 ], dtype=np.int32)
+
+# Packed incremental PST table (6,144 B << 1 MB Numba cache limit):
+# White (0..5): +(eg << 32 | mg), Black (6..11): -(eg << 32 | mg) at sq^56.
+# Pure PST only (material values stay in eval_weights / material hash table).
+PST_PACKED = np.zeros((12, 64), dtype=np.uint64)
+for _pt in range(6):
+    for _sq in range(64):
+        _w_mg = int(PST_MG[_pt, _sq])
+        _w_eg = int(PST_EG[_pt, _sq])
+        PST_PACKED[_pt, _sq] = np.uint64(((_w_eg << 32) + _w_mg) & 0xFFFFFFFFFFFFFFFF)
+        _b_mg = -int(PST_MG[_pt, _sq ^ 56])
+        _b_eg = -int(PST_EG[_pt, _sq ^ 56])
+        PST_PACKED[_pt + 6, _sq] = np.uint64(((_b_eg << 32) + _b_mg) & 0xFFFFFFFFFFFFFFFF)
 # =============================================================================
 # --- Other Evaluation Constants / 其他評估常量 ---
 # =============================================================================
@@ -104,21 +115,19 @@ PST_EG = np.array([
 # Middlegame (MG) weights - scaled by Pawn ratio MG = 100/128 ≈ 0.78 / 中局主動權/複雜度係數
 INITIATIVE_PASSED_WEIGHT_MG = 7
 INITIATIVE_PAWN_WEIGHT_MG = 11
-INITIATIVE_OUTFLANKING_WEIGHT_MG = 6
-INITIATIVE_INFILTRATION_WEIGHT_MG = 9
-INITIATIVE_BOTH_FLANKS_WEIGHT_MG = 15
-INITIATIVE_PAWN_ENDGAME_WEIGHT_MG = 41
-INITIATIVE_ALMOST_UNWIN_WEIGHT_MG = 31
-INITIATIVE_OFFSET_MG = -77
+INITIATIVE_OUTFLANKING_WEIGHT_MG = 5
+INITIATIVE_INFILTRATION_WEIGHT_MG = 10
+INITIATIVE_BOTH_FLANKS_WEIGHT_MG = 14
+INITIATIVE_ALMOST_UNWIN_WEIGHT_MG = 30
+INITIATIVE_OFFSET_MG = -76
 INITIATIVE_MG_OFFSET = np.int32(39)              # +50 * 0.78 ≈ 39 / 主動權分數修正偏置
 
 # Endgame (EG) weights - scaled by Pawn ratio EG = 120/213 ≈ 0.563 / 殘局主動權/複雜度係數
-INITIATIVE_PASSED_WEIGHT_EG = np.int32(6)      # 9  * 0.563 ≈ 5 / 通路兵權重
-INITIATIVE_PAWN_WEIGHT_EG = 5
-INITIATIVE_OUTFLANKING_WEIGHT_EG = 2
+INITIATIVE_PASSED_WEIGHT_EG = np.int32(7)      # 9  * 0.563 ≈ 5 / 通路兵權重
+INITIATIVE_PAWN_WEIGHT_EG = 4
+INITIATIVE_OUTFLANKING_WEIGHT_EG = 3
 INITIATIVE_INFILTRATION_WEIGHT_EG = 8
-INITIATIVE_BOTH_FLANKS_WEIGHT_EG = 16
-INITIATIVE_PAWN_ENDGAME_WEIGHT_EG = 28
+INITIATIVE_BOTH_FLANKS_WEIGHT_EG = 17
 INITIATIVE_ALMOST_UNWIN_WEIGHT_EG = 25
 INITIATIVE_OFFSET_EG = -48
 TEMPO_BONUS = 19
@@ -127,7 +136,7 @@ PINNED_UNCOMPUTED_SENTINEL = np.uint64(18446744073709551615)  # Sentinel when ev
 
 # --- King-Pawn Endgame Specifics / 王兵殘局特定常數 ---
 UNSTOPPABLE_PAWN_BONUS = 800
-KING_PAWN_PROXIMITY_FACTOR = 5
+KING_PAWN_PROXIMITY_FACTOR = 3
 SPACE_THRESHOLD = 6000
 SPACE_BONUS_DIVISOR = 15
 SPACE_SCALE_DIVISOR = 6
@@ -142,77 +151,77 @@ SPACE_SCALE_DIVISOR = 6
 # --- Knight Mobility (SF11 MobilityBonus × Pawn ratio MG×0.585 EG×0.42) --- max 8 squares
 KNIGHT_MOBILITY_BONUS = np.array([
     [-17, -26],
-    [-14, -19],
-    [0, -7],
-    [2, 7],
-    [3, 9],
-    [6, 12],
-    [12, 13],
-    [13, 14],
-    [13, 14],
+    [-12, -19],
+    [0, -9],
+    [2, 3],
+    [3, 7],
+    [5, 12],
+    [10, 16],
+    [16, 16],
+    [18, 16],
 ], dtype=np.int32)
 BISHOP_MOBILITY_BONUS = np.array([
     [-10, -18],
-    [3, -12],
-    [16, 1],
-    [22, 8],
-    [26, 22],
-    [31, 30],
-    [32, 36],
-    [33, 42],
-    [36, 42],
-    [36, 42],
-    [48, 42],
-    [49, 42],
-    [53, 42],
-    [61, 42],
+    [5, -13],
+    [16, -1],
+    [22, 9],
+    [26, 19],
+    [30, 29],
+    [30, 36],
+    [30, 41],
+    [33, 41],
+    [35, 43],
+    [47, 44],
+    [49, 45],
+    [56, 47],
+    [62, 48],
 ], dtype=np.int32)
 ROOK_MOBILITY_BONUS = np.array([
     [-27, -32],
-    [-4, -2],
-    [7, 20],
-    [9, 31],
-    [15, 38],
-    [15, 47],
-    [15, 53],
-    [20, 58],
-    [25, 65],
-    [29, 72],
-    [29, 80],
-    [29, 81],
-    [29, 81],
-    [29, 81],
-    [34, 81],
+    [-1, -1],
+    [15, 20],
+    [15, 33],
+    [15, 43],
+    [15, 55],
+    [16, 61],
+    [21, 65],
+    [25, 70],
+    [26, 75],
+    [26, 80],
+    [31, 83],
+    [31, 84],
+    [32, 84],
+    [37, 84],
 ], dtype=np.int32)
 QUEEN_MOBILITY_BONUS = np.array([
     [-26, -10],
-    [-14, -3],
-    [6, 6],
-    [12, 7],
-    [20, 17],
-    [24, 23],
-    [25, 32],
-    [28, 34],
-    [33, 36],
-    [36, 42],
-    [41, 47],
-    [41, 47],
-    [45, 54],
-    [45, 56],
-    [45, 57],
-    [46, 62],
-    [46, 64],
-    [46, 69],
-    [46, 69],
-    [53, 69],
-    [57, 70],
-    [58, 70],
-    [62, 70],
-    [63, 73],
-    [66, 75],
-    [66, 87],
+    [-13, -4],
+    [8, 8],
+    [13, 8],
+    [19, 17],
+    [26, 21],
+    [27, 34],
+    [33, 37],
+    [39, 38],
+    [41, 48],
+    [44, 57],
+    [46, 58],
+    [47, 64],
+    [48, 66],
+    [48, 66],
+    [48, 72],
+    [49, 74],
+    [49, 74],
+    [50, 74],
+    [51, 74],
+    [56, 76],
+    [58, 78],
+    [61, 78],
+    [65, 78],
+    [66, 79],
+    [69, 89],
     [73, 92],
-    [75, 94],
+    [77, 93],
 ], dtype=np.int32)
 # =============================================================================
 # --- Piece Coordination Constants / 棋子協同常量 ---
@@ -221,10 +230,10 @@ QUEEN_MOBILITY_BONUS = np.array([
 # --- Bishop Pair / 雙象優勢 ---
 # Bonus for having both bishops. This bonus is generally stronger in open positions.
 # 擁有雙象的獎勵。這個獎勵在開放局面中通常更強。
-BISHOP_PAIR_BONUS = np.array([8, 14], dtype=np.int32)
-BISHOP_PAIR_PAWN_SCALE = np.array([18, 30], dtype=np.int32)
-ROOK_ON_SEMI_OPEN_FILE_BONUS = np.array([18, 1], dtype=np.int32)
-ROOK_ON_OPEN_FILE_BONUS = np.array([28, 20], dtype=np.int32)
+BISHOP_PAIR_BONUS = np.array([9, 14], dtype=np.int32)
+BISHOP_PAIR_PAWN_SCALE = np.array([17, 32], dtype=np.int32)
+ROOK_ON_SEMI_OPEN_FILE_BONUS = np.array([16, 2], dtype=np.int32)
+ROOK_ON_OPEN_FILE_BONUS = np.array([30, 18], dtype=np.int32)
 # =============================================================================
 # --- Pawn Structure Constants / 兵型結構常量 ---
 # =============================================================================
@@ -234,15 +243,15 @@ ROOK_ON_OPEN_FILE_BONUS = np.array([28, 20], dtype=np.int32)
 # Index = rank (0..7); ranks 1 and 8 unused for pawns.
 PASSED_PAWN_BONUS = np.array([
     [0, 0],
-    [0, 12],
-    [0, 17],
-    [1, 37],
-    [30, 56],
-    [71, 110],
-    [125, 109],
+    [0, 14],
+    [0, 20],
+    [0, 36],
+    [30, 52],
+    [66, 102],
+    [126, 95],
     [0, 0],
 ], dtype=np.int32)
-PASSED_FILE_BONUS = np.array([12, 4], dtype=np.int32)
+PASSED_FILE_BONUS = np.array([11, 6], dtype=np.int32)
 CANDIDATE_PASSER_DIVISOR = 2
 
 # Path Safety (SF11 35/20/9/+5 * 100/213) — was *3/5; now same display scale as material
@@ -256,19 +265,18 @@ KING_PROXIMITY_MAX_DIST = 7
 KING_PROX_ENEMY_MULT = 8
 KING_PROX_ENEMY_DIV = 3
 KING_PROX_FRIENDLY_MULT = 1
-KING_PROX_MIN_BONUS = -80
-KING_PROX_MAX_BONUS = 81
-ISOLATED_PAWN_PENALTY = np.array([0, -9], dtype=np.int32)
-DOUBLED_PAWN_PENALTY = np.array([-17, -32], dtype=np.int32)
+KING_PROX_MIN_BONUS = -81
+KING_PROX_MAX_BONUS = 82
+ISOLATED_PAWN_PENALTY = np.array([0, -8], dtype=np.int32)
+DOUBLED_PAWN_PENALTY = np.array([-14, -27], dtype=np.int32)
 WEAK_LEVER_PENALTY = np.array([-5, -27], dtype=np.int32)
-WEAK_UNOPPOSED_PENALTY = np.array([-11, -3], dtype=np.int32)
-CONNECTED_BONUS = np.array([0, 2, 7, 7, 7, 37, 69, 0], dtype=np.int32)
-CONNECTED_BONUS_EG = np.array([0, 0, 2, 12, 17, 22, 34, 0], dtype=np.int32)
-CONNECTED_SUPPORT_WEIGHT = 12
-CONNECTED_SUPPORT_WEIGHT_EG = 7
-CONNECTED_PASSED_PAWN_BONUS = np.array([15, 35], dtype=np.int32) # MG, EG (legacy)
-PASSED_CONNECTED_BONUS = np.array([0, 2, 6, 7, 13, 23, 56, 0], dtype=np.int32)
-PASSED_PHALANX_BONUS = np.array([0, 0, 5, 12, 25, 42, 74, 0], dtype=np.int32)
+WEAK_UNOPPOSED_PENALTY = np.array([-9, -5], dtype=np.int32)
+CONNECTED_BONUS = np.array([0, 2, 7, 7, 8, 35, 68, 0], dtype=np.int32)
+CONNECTED_BONUS_EG = np.array([0, 4, 4, 11, 16, 21, 31, 0], dtype=np.int32)
+CONNECTED_SUPPORT_WEIGHT = 15
+CONNECTED_SUPPORT_WEIGHT_EG = 4
+PASSED_CONNECTED_BONUS = np.array([0, 0, 2, 3, 7, 22, 54, 0], dtype=np.int32)
+PASSED_PHALANX_BONUS = np.array([0, 0, 5, 12, 23, 40, 75, 0], dtype=np.int32)
 # =============================================================================
 # --- Outpost Constants / 前哨常量 ---
 # =============================================================================
@@ -282,24 +290,24 @@ PASSED_PHALANX_BONUS = np.array([0, 0, 5, 12, 25, 42, 74, 0], dtype=np.int32)
 OUTPOST_BONUS_KNIGHT = np.array([
     [0, 0],
     [0, 0],
-    [14, 0],
+    [12, 1],
     [25, 19],
-    [45, 27],
-    [38, 21],
-    [22, 1],
+    [44, 28],
+    [39, 19],
+    [21, 1],
     [0, 0],
 ], dtype=np.int32)
 OUTPOST_BONUS_BISHOP = np.array([
     [0, 0],
     [0, 0],
-    [3, 8],
-    [22, 14],
-    [26, 19],
-    [27, 21],
-    [5, 4],
+    [4, 6],
+    [23, 13],
+    [25, 20],
+    [25, 21],
+    [8, 1],
     [0, 0],
 ], dtype=np.int32)
-REACHABLE_OUTPOST_BONUS = np.array([13, 7], dtype=np.int32)
+REACHABLE_OUTPOST_BONUS = np.array([13, 6], dtype=np.int32)
 # =============================================================================
 # --- King Safety Constants (NEW - based on Chessprogramming Wiki) / 王的安全常量 ---
 # =============================================================================
@@ -326,71 +334,57 @@ _MG_SCALE_DEN = 128  # SF pawn MG
 def _sf_danger_to_ours(sf_val: int) -> np.int32:
     return np.int32((int(sf_val) * _MG_SCALE_NUM) // _MG_SCALE_DEN)
 
-KING_ATTACK_WEIGHTS = np.array([0, 0, 57, 19, 29, 18], dtype=np.int32)
-KING_SAFETY_ATTACK_UNITS = KING_ATTACK_WEIGHTS[1:].copy()  # legacy alias P,N,B,R,Q
+KING_ATTACK_WEIGHTS = np.array([0, 0, 56, 19, 29, 20], dtype=np.int32)
 
 # Safe checks (SF raw -> our danger space)
 # G4 match-SPSA best (L2 accept iter 19, score 0.526 vs prior; frozen 2026-07-20).
 # Source: tournament_analysis/spsa_eval best_params / G4_FROZEN_INT.
-SAFE_CHECK_QUEEN = 368
-SAFE_CHECK_ROOK = 477
-SAFE_CHECK_BISHOP = 376
-SAFE_CHECK_KNIGHT = 486
-KING_DANGER_WEAK_SQ = 150
-KING_DANGER_UNSAFE_CHECK = 91
-KING_DANGER_BLOCKERS = 47
-KING_DANGER_ATTACK_ON_KING_SQ = 43
-KING_DANGER_NO_QUEEN = 531
+SAFE_CHECK_QUEEN = 356
+SAFE_CHECK_ROOK = 451
+SAFE_CHECK_BISHOP = 358
+SAFE_CHECK_KNIGHT = 463
+KING_DANGER_WEAK_SQ = 136
+KING_DANGER_UNSAFE_CHECK = 80
+KING_DANGER_BLOCKERS = 43
+KING_DANGER_ATTACK_ON_KING_SQ = 51
+KING_DANGER_NO_QUEEN = 539
 # Rookless attackers need substantially more no-queen suppression than rook
 # attackers.  This single split removes the opposite Texel gradients of rook
 # endings and minor-only endings without material-combination special cases.
-KING_DANGER_NO_QUEEN_ROOKLESS = 855
-KING_DANGER_KNIGHT_DEF = 82
+KING_DANGER_NO_QUEEN_ROOKLESS = 867
+KING_DANGER_KNIGHT_DEF = 79
 KING_DANGER_OFFSET = 0
-KING_DANGER_THRESHOLD = 69
-KING_DANGER_QUAD_DIV = np.int32(4096)
-KING_DANGER_EG_DIV = np.int32(16)
+KING_DANGER_THRESHOLD = 66
 # Match-SPSA A-block best (L2 iter 74, score 0.534; source spsa_eval_a123/best_params.json).
 # Was _MG_SCALE_DEN (=128). Passed/material/passed_rank blocks had no L2 accept.
-KING_DANGER_OUT_MG_NUM = np.int32(131)
+KING_DANGER_OUT_MG_NUM = np.int32(120)
 KING_DANGER_OUT_MG_DEN = np.int32(4096 * _MG_SCALE_NUM)   # 409600
-KING_DANGER_OUT_EG_NUM = np.int32(_MG_SCALE_DEN * 120)    # 128*120
+KING_DANGER_OUT_EG_NUM = np.int32(17076)    # 128*120
 KING_DANGER_OUT_EG_DEN = np.int32(_MG_SCALE_NUM * 16 * 213)  # 100*16*213
-
-# Deprecated aliases
-KING_DANGER_PINNED = np.int32(0)
-KING_DANGER_DIVISOR = np.int32(2)
-KING_DANGER_QUAD_DIVISOR = KING_DANGER_QUAD_DIV
-KING_DANGER_MG_NUM = KING_DANGER_OUT_MG_NUM
-KING_DANGER_MG_DEN = KING_DANGER_OUT_MG_DEN
-KING_DANGER_EG_NUM = KING_DANGER_OUT_EG_NUM
-KING_DANGER_EG_DEN = KING_DANGER_OUT_EG_DEN
 
 # King tropism removed (was dead code: computed but never added to final score;
 # kingDanger already captures approach-to-king via ring attacks / safe checks).
 # --- Phase 4: Advanced & Dynamic / 進階與動態 ---
-SCALING_WEIGHTS = np.array([0, 4, 4, 6, 10], dtype=np.int32)  # legacy
-MAX_SCALING_MATERIAL = (2 * 4 + 2 * 4 + 2 * 6 + 1 * 10)
 # Match-SPSA A: fixed-point integer scale (100 == 1.0; aligned with evaluation.py & eval_weights.py)
-EG_SAFETY_SCALE = 100
+EG_SAFETY_SCALE = 110
 
 # --- SF11-aligned King Shelter & Storm Tables ---
 # ShelterStrength: friendly pawn shield defense values (MG)
 SHELTER_STRENGTH = np.array([
-    [13, 57, 62, 47, 33, 19, 31, 0],
-    [-28, 31, 22, -32, -22, -3, -48, 0],
-    [4, 59, 22, 6, 20, -2, -46, 0],
-    [-25, -4, -7, -18, -31, -50, -144, 0],
+    [16, 55, 58, 44, 30, 20, 32, 0],
+    [-24, 32, 20, -30, -21, -7, -47, 0],
+    [2, 53, 20, 9, 21, -1, -47, 0],
+    [-29, -2, -10, -19, -27, -50, -145, 0],
 ], dtype=np.int32)
 UNBLOCKED_STORM = np.array([
-    [-69, 228, 108, -65, -42, -30, -30, 0],
-    [-31, 14, -84, -33, -28, -4, -11, 0],
-    [10, -38, -115, -14, 3, 17, 20, 0],
-    [1, 6, -69, 4, 3, 19, 16, 0],
+    [-66, 234, 83, -59, -42, -30, -30, 0],
+    [-34, 15, -80, -32, -24, -3, -10, 0],
+    [8, -38, -107, -13, 6, 17, 15, 0],
+    [-1, 3, -71, 7, 4, 18, 15, 0],
 ], dtype=np.int32)
-BLOCKED_STORM = -52
-BLOCKED_STORM_EG = -38
-SHELTER_BASE_MG = 18
+BLOCKED_STORM = -42
+BLOCKED_STORM_EG = -31
+SHELTER_BASE_MG = 20
 SHELTER_BASE_EG = 9
 KING_PAWN_DIST_PENALTY_EG = -5
 KING_FLANK_ATTACK_NUM = np.int32(3)
@@ -401,7 +395,7 @@ KING_FLANK_DEFENSE_MULT = np.int32(4)
 
 # --- Pawnless Flank & Flank Attacks (SF11-inspired) ---
 # Match-SPSA A best: was [-14,-51] / [-2,0]
-PAWNLESS_FLANK = np.array([-10, -55], dtype=np.int32)
+PAWNLESS_FLANK = np.array([-12, -56], dtype=np.int32)
 FLANK_ATTACKS = np.array([-2, 0], dtype=np.int32)
 # =============================================================================
 # --- Threat Evaluation Constants / 威脅評估常量 ---
@@ -439,9 +433,6 @@ THREAT_BY_KING = np.array([18, 33], dtype=np.int32)
 THREAT_HANGING = np.array([4, 17], dtype=np.int32)
 THREAT_RESTRICTED_PIECE = np.array([0, 0], dtype=np.int32)
 THREAT_PAWN_PUSH = np.array([11, 14], dtype=np.int32)
-THREAT_MINOR_ON_MAJOR = np.array([25, 15], dtype=np.int32)  # kept for reference
-# Rook Attacking Queen (replaced by THREAT_BY_ROOK)
-THREAT_ROOK_ON_QUEEN = np.array([20, 10], dtype=np.int32)   # kept for reference
 
 # =============================================================================
 # --- Per-Piece Bonus/Penalty Constants (SF11-inspired, scaled by Pawn ratio) ---
@@ -450,25 +441,16 @@ THREAT_ROOK_ON_QUEEN = np.array([20, 10], dtype=np.int32)   # kept for reference
 # KingProtector: Penalty for minor piece being far from own king.
 # 王保護者：輕子距離己方王越遠，懲罰越重（每格切比雪夫距離）。
 # SF11 S(7, 8). P3a full scale (5,4) not kept after neutral/slightly-negative match → (4,3).
-KING_PROTECTOR = np.array([0, 1], dtype=np.int32)
-MINOR_BEHIND_PAWN = np.array([6, 18], dtype=np.int32)
+KING_PROTECTOR = np.array([1, 1], dtype=np.int32)
+MINOR_BEHIND_PAWN = np.array([6, 19], dtype=np.int32)
 BISHOP_PAWNS_PENALTY = np.array([0, 3], dtype=np.int32)
 BISHOP_PAWNS_CENTER_BLOCKED_FACTOR = 1
 TRAPPED_ROOK = np.array([13, 1], dtype=np.int32)
-LONG_DIAGONAL_BISHOP = np.array([24, 7], dtype=np.int32)
-ROOK_ON_QUEEN_FILE = np.array([3, 3], dtype=np.int32)
-WEAK_QUEEN = np.array([25, 1], dtype=np.int32)
+LONG_DIAGONAL_BISHOP = np.array([22, 8], dtype=np.int32)
+ROOK_ON_QUEEN_FILE = np.array([4, 3], dtype=np.int32)
+WEAK_QUEEN = np.array([21, 2], dtype=np.int32)
 SCALE_FACTOR_NORMAL = 64              # Normal scaling (64/64 = 1.0) / 正常殘局縮放因子（無縮減）
 SCALE_FACTOR_DRAW = 0                 # Scaling for forced draw positions (0/64 = 0.0) / 強制和棋局面縮放因子
-SCALE_FACTOR_OCB_ONE_PAWN = 16        # Opposite-colored bishops endgame with 1 pawn / 異色象殘局且僅有 1 兵時的縮放因子
-SCALE_FACTOR_OCB_TWO_PAWNS = 32       # Opposite-colored bishops endgame with 2 pawns / 異色象殘局且有 2 兵時的縮放因子
-SCALE_FACTOR_OCB_MULTIPLE_PAWNS = 48  # Opposite-colored bishops endgame with multiple pawns / 異色象殘局且有多兵時的縮放因子
-SCALE_FACTOR_KXK = 64                 # King vs King or other basic endgames / 基本國王殘局縮放因子
-SCALE_FACTOR_KBNK = 64                # King + Bishop + Knight vs King / 王象馬對單王殘局縮放因子
-SCALE_FACTOR_KBPSK_FORTRESS = 8       # King + Bishop + Pawn vs King (fortress) / 王象兵對單王堡壘局面縮放因子
-SCALE_FACTOR_KRPKR_FORTRESS = 8       # King + Rook + Pawn vs King + Rook (fortress) / 王車兵對王車堡壘局面縮放因子
-SCALE_FACTOR_KQKR_FORTRESS = 64       # King + Queen vs King + Rook / 王后對王車殘局縮放因子
-SCALE_FACTOR_KQKRPs_FORTRESS = 8      # King + Queen vs King + Rook + Pawns (fortress) / 王后對王車兵堡壘局面縮放因子
 
 # =============================================================================
 # --- Material Imbalance Polynomial Matrix (SF11 material.cpp) ---
@@ -484,24 +466,24 @@ SCALE_FACTOR_KQKRPs_FORTRESS = 8      # King + Queen vs King + Rook + Pawns (for
 # 最終不平衡 = (white_bonus - black_bonus) / 16
 
 IMBALANCE_QUADRATIC_OURS = np.array([
-    [1382, 0, 0, 0, 0, 0],
-    [30, 17, 0, 0, 0, 0],
-    [34, 222, -59, 0, 0, 0],
-    [0, 83, 4, 0, 0, 0],
-    [-23, -3, 46, 114, -169, 0],
-    [-199, 21, 125, 140, -125, -5],
+    [1221, 0, 0, 0, 0, 0],
+    [26, 12, 0, 0, 0, 0],
+    [34, 160, -53, 0, 0, 0],
+    [0, 66, 4, 0, 0, 0],
+    [-23, -6, 47, 109, -160, 0],
+    [-208, 22, 132, 149, -121, -4],
 ], dtype=np.int32)
 IMBALANCE_QUADRATIC_THEIRS = np.array([
     [0, 0, 0, 0, 0, 0],
-    [37, 0, 0, 0, 0, 0],
-    [10, 80, 0, 0, 0, 0],
-    [60, 76, 47, 0, 0, 0],
-    [49, 53, 27, -23, 0, 0],
-    [98, 128, -41, 151, 309, 0],
+    [41, 0, 0, 0, 0, 0],
+    [10, 109, 0, 0, 0, 0],
+    [60, 89, 44, 0, 0, 0],
+    [49, 69, 27, -23, 0, 0],
+    [100, 187, -40, 163, 430, 0],
 ], dtype=np.int32)
-IMBALANCE_DIVISOR = 21
-IMBALANCE_SCALE_MG = 52
-IMBALANCE_SCALE_EG = 62
+IMBALANCE_DIVISOR = 20
+IMBALANCE_SCALE_MG = 53
+IMBALANCE_SCALE_EG = 80
 # =============================================================================
 # --- Search Constants / 搜尋常量 ---
 # =============================================================================
@@ -719,6 +701,11 @@ DIAG_SIZE = DIAG_HP_CONT1_CAP_RESCUE + 1
 SCORE_TT_MOVE = 100000
 GOOD_QUIET_THRESHOLD = -1200
 
+# Capture ordering scale & good-capture SEE relief (Wave 3-5 S-2: SF19 movepick.cpp:225,307)
+CAPTURE_ORDER_VICTIM_MULT = 14      # 7 * SF19 scaled to HCE MG_MATERIAL_VALUES (~1/2.15)
+CAPTURE_ORDER_AGGRESSOR_MULT = 0    # Pure victim scale + capture_history (aggressor tie-break left to SEE)
+CAPTURE_GOOD_SEE_DIV = 50           # STAGE_GOOD_CAPTURES threshold: -score // 50
+
 # QSearch check-evasion ordering.  Captures keep a separate score bucket so
 # large accumulated quiet-history values cannot jump ahead of every capture.
 QS_EVASION_CAPTURE_BUCKET = 20000
@@ -741,6 +728,7 @@ PAWN_HISTORY_MASK = 8191
 FIFTY_MOVE_RULE_LIMIT = 100
 FIFTY_MOVE_SCALE_THRESHOLD = 80
 FIFTY_MOVE_MAX_SCALE = 256
+EVAL_RULE50_DAMPING_DIV = 199  # Wave 3-11 (E-2): SF19 evaluate.cpp:63 linear shuffle damping
 
 # Quiet ordering weights (MovePicker) - Decoupled from history pruning
 ORDERING_WEIGHT_MAIN = 3
@@ -765,6 +753,8 @@ HISTORY_WEIGHT_CONT_5 = 1
 HISTORY_PRUNE_CONT1_FLOOR = -4096
 
 LOW_PLY_HISTORY_SIZE = 5
+LOW_PLY_HISTORY_MOVE_SLOTS = 4096   # Wave C-4: (from_sq | to_sq<<6) lower 12 bits -> 40 KiB/thread (was 640 KiB)
+LOW_PLY_HISTORY_MASK = 4095
 LOW_PLY_HISTORY_MAX = 7183
 
 # --- Quiet malus scales & geometric decay ---
@@ -779,18 +769,18 @@ HISTORY_PAWN_MALUS_NUM = 525
 HISTORY_PAWN_SCALE_DEN = 1024
 HISTORY_PAWN_MALUS_THRESHOLD = -7
 
-# Low-ply history write scale (SF)
+# Low-ply history write scale & per-search history aging (Wave 3-8 S-9b: lph=0 + pawn // 2)
 HISTORY_LPH_SCALE_NUM = 663
 HISTORY_LPH_SCALE_DEN = 1024
+HISTORY_AGE_MAIN_NUM = 729
+HISTORY_AGE_MAIN_DEN = 1024
+LOW_PLY_HISTORY_AGE_RESET = 0
 
 # Quiet check ordering
 # E1 (2026-07-16): experiment CHECK_SEE_GATE=True (SEE >= -75 before CHECK_BONUS)
 CHECK_BONUS = 20000
 CHECK_SEE_THRESHOLD = -84  # Rescaled x1.134 for MG_MATERIAL_VALUES SEE (was -75)
 ENABLE_CHECK_SEE_GATE = True
-
-# Capture history victim dimension: piece type 0..5 (SF CapturePieceToHistory)
-CAPTURE_HISTORY_VICTIM_TYPES = 6
 
 # History prune threshold. More negative = harder to prune.
 # E3: -4000→-4500 kept; E12/H5: -4500→-5000 kept (2026-07-17).
@@ -802,6 +792,9 @@ PRUNING_CONTINUATION_THRESHOLD = -1400
 
 CORRECTION_HISTORY_SIZE = 16384
 CORRECTION_HISTORY_MASK = 16383
+CORRECTION_COLOR_SIZE = 32768
+CORRECTION_COLOR_MASK = 16383
+CORRECTION_COLOR_SHIFT = 14
 CORRECTION_HISTORY_LIMIT = 1024
 CORRECTION_HISTORY_DIVISOR = 131072
 CORRECTION_HISTORY_PAWN_WEIGHT = 11433
@@ -817,11 +810,20 @@ PAWN_KEY_INDEX = 5
 MINOR_KEY_INDEX = 6
 NON_PAWN_KEY_WHITE_INDEX = 7
 NON_PAWN_KEY_BLACK_INDEX = 8
+PSQT_SCORE_INDEX = 9
+MATERIAL_TABLE_SIZE = 8192
+MATERIAL_TABLE_MASK = np.uint64(8191)
 
-# --- Aspiration Windows / 期望窗口 ---
-ASPIRATION_WINDOW_MIN = 15         # HCE 適配最低初始窗口
-ASPIRATION_WINDOW_BASE = 20        # Match baseline / SF11-style HCE starting window
-ASPIRATION_WINDOW_SCALE_DIV = 120  # 分數縮放除數，數值越小，分數高時窗口擴張越快
+# --- Aspiration Windows / 期望窗口 (Wave 3-2 S-10: SF19 effort-weighted averageScore) ---
+ASPIRATION_WINDOW_MIN = 10         # HCE 適配最低初始窗口 (S-10; was 15)
+ASPIRATION_WINDOW_BASE = 14        # S-10 averageScore 搭配緊縮起始視窗 (was 20)
+ASPIRATION_WINDOW_SCALE_DIV = 120  # 線性分數縮放除數，保留高分戰術盤面剪枝效率
+ASPIRATION_WINDOW_GROW_NUM = 47    # SF19 search.cpp:438: delta += 47 * delta // 128 (was 44)
+ASPIRATION_EMA_SCALE = 32          # SF19 search.cpp:1447 effort-weighted EMA scale
+ASPIRATION_EMA_CHI_NUM = 3         # SF19 Chi = 3/2 = 1.5
+ASPIRATION_EMA_CHI_DEN = 2
+ASPIRATION_EMA_MIN_WEIGHT = 12     # 37.5% min weight for latest iteration score
+ASPIRATION_EMA_MAX_WEIGHT = 24     # 75.0% max weight for latest iteration score
 
 # --- Pruning Techniques / 剪枝技術 ---
 # Master switches for new pruning techniques / 新剪枝技術的總開關
@@ -955,7 +957,6 @@ RFP_SCORE_BETA_WEIGHT = 412  # E76 peak baseline: (412 * beta + 612 * eval) / 10
 
 NMP_MIN_SIDE_NON_PAWNS = 1   # SF19: pos.non_pawn_material(us) != 0 (was 2 before Phase 8b)
 NMP_VERIFICATION_DEPTH = 16  # SF19: verify only when depth >= 16 (was 8 before Phase 8b)
-LOW_MATERIAL_PRUNING_PIECE_COUNT = 7
 PROBCUT_STYLE_MODE = 0       # 0=flat, 1=SF-style, 2=off
 
 # Late Move Reductions (LMR)
@@ -1021,6 +1022,7 @@ PROBCUT_TT_SHORTCUT_MARGIN = 290
 # Delta Pruning (QS) — keep milder than aggressive node-exp values
 # QS delta (P0 try 300 regressed fixed-depth suite nodes → keep 350)
 DELTA_PRUNING_MARGIN = 365
+QS_MOVE_COUNT_LIMIT = 2      # SF19 search.cpp:1793 (prune non-check non-recapture after 2 legal QS moves)
 
 # --- Static Exchange Evaluation (SEE) Threshold / SEE 閾值 ---
 # QS SEE (P0 try -60: puzzle OK but no clear node win on suite → keep -80)
@@ -1062,11 +1064,16 @@ HISTORY_NODE_WIDTH_DIV = 256     # non-PV: bonus += bonus * (q+c) // div
 CAPTURE_MALUS_SCALE_NUM = 1126
 CAPTURE_MALUS_SCALE_DEN = 1024
 FAIL_LOW_MIN_LEGAL_MOVES = 4     # gate fail-low feedback (1a); reduce noise
+# Wave 3-6 (S-7a): SF19 search.cpp:886-888 TT fail-high prior early quiet continuation malus
+TT_CUT_PRIOR_QUIET_MALUS = 1100  # SF19 -2210 scaled to unweighted 5-slot HCE cont ceiling
+TT_CUT_PRIOR_QUIET_MAX_MC = 5    # apply when parent move_count < 5 (early quiet candidate)
 
 # --- Quiet move ordering (score_quiets additive bonuses; killer 2 uses midpoint of killer 1 & counter) ---
 QUIET_ORDER_KILLER_1 = 400000
 QUIET_ORDER_COUNTER = 300000
 LPH_ORDER_SCALE = 8              # score += scale * lph // (1+ply)
+QUIET_THREAT_BY_LESSER_MULT = 45 # SF19 movepick.cpp:244 (20*SF_pv -> ~45*MG_MATERIAL_VALUES)
+PRIOR_CAPTURE_FAIL_LOW_BONUS = 560  # SF19 search.cpp:1608 (892 * 10240/16384 -> capHist scale)
 
 # --- NMP formula coeffs (Phase 8: SF19 aligned, continuous HCE scale) ---
 NMP_MIN_DEPTH = 1            # SF19 has no NMP depth floor (was 3 before Phase 8b)
@@ -1109,7 +1116,7 @@ LMR_ADVANCED_PAWN_BLACK_RANK = 2 # black to_rank <= this
 LMR_TTMOVE_CUTNODE_EXTRA = 150   # tt-move LMR: +extra on cut nodes
 LMR_R_FLOOR = -10                # clamp r before ply conversion
 LMR_D_MAX_EXTRA = 2              # d <= search_depth + this
-LMR_CAPTURE_VICTIM_SCALE = 809   # SF18: 809 * PieceValue / 128 + captHist
+LMR_CAPTURE_VICTIM_SCALE = 796   # SF18: 809 * PieceValue / 128 + captHist
 LMR_CAPTURE_VICTIM_DIV = 128
 LMR_STAT_SCORE_DIV = 3900        # r -= stat * hist_scale // DIV
 # SF19 Dynamic Depth Protection: scale up divisor at deeper plies to mitigate over-reduction
@@ -1119,22 +1126,24 @@ LMR_RESEARCH_DEEPER_MARGIN = 26  # E99 tuned: 26 vs 32 (+5.56 Elo, 50.8% @1000 g
 LMR_RESEARCH_SHALLOWER_MARGIN = 15
 
 # --- QS fail-high / stand-pat smoothing (a*score + b*beta) // div ---
-QS_STANDPAT_SMOOTH_A = 467
-QS_STANDPAT_SMOOTH_B = 557
-QS_FAILHIGH_SMOOTH_A = 481
-QS_FAILHIGH_SMOOTH_B = 543
 QS_SMOOTH_DIV = 1024
+QS_STANDPAT_SMOOTH_A = 625
+QS_STANDPAT_SMOOTH_B = QS_SMOOTH_DIV - QS_STANDPAT_SMOOTH_A
+
+QS_FAILHIGH_SMOOTH_A = 481
+QS_FAILHIGH_SMOOTH_B = QS_SMOOTH_DIV - QS_FAILHIGH_SMOOTH_A
+
 
 # --- Correction history write scales ---
 CORRECTION_CNTCV_WEIGHT = 10000  # HCE: weight * (val_2 + val_4); SF18 ~8363
 CORRECTION_BONUS_HAS_MOVE_DIV = 10
-CORRECTION_BONUS_NO_MOVE_DIV = 8
+CORRECTION_BONUS_NO_MOVE_DIV = 7
 CORRECTION_MINOR_SCALE_NUM = 170  # Locked: 170 peak (E122 +9.38 Elo; E123 180 rejected late decay)
 CORRECTION_MINOR_SCALE_DEN = 128
-CORRECTION_NP_SCALE_NUM = 181
+CORRECTION_NP_SCALE_NUM = 195
 CORRECTION_NP_SCALE_DEN = 128
-CORRECTION_CONT_2PLY_NUM = 136
-CORRECTION_CONT_4PLY_NUM = 68
+CORRECTION_CONT_2PLY_NUM = 156
+CORRECTION_CONT_4PLY_NUM = 78
 CORRECTION_CONT_SCALE_DEN = 128
 
 # =============================================================================
@@ -1153,22 +1162,6 @@ RANK_MASKS = np.array([np.uint64(0xFF) << np.uint64(i * 8) for i in range(8)], d
 DARK_SQUARES = np.uint64(0xAA55AA55AA55AA55)
 LIGHT_SQUARES = np.uint64(0x55AA55AA55AA55AA)
 
-# De Bruijn sequence for fast bit scanning / 用於快速位掃描的 De Bruijn 序列
-DE_BRUIJN_SEQUENCE = np.uint64(0x03f79d71b4cb0a89)
-
-# Lookup table for mapping the De Bruijn hash to a square index (0-63)
-# 將 De Bruijn 哈希映射到方格索引（0-63）的查找表
-DE_BRUIJN_INDEX = np.array([
-     0,  1, 48,  2, 57, 49, 28,  3,
-    61, 58, 50, 42, 38, 29, 17,  4,
-    62, 55, 59, 36, 53, 51, 43, 22,
-    45, 39, 33, 30, 24, 18, 12,  5,
-    63, 47, 56, 27, 60, 41, 37, 16,
-    54, 35, 52, 21, 44, 32, 23, 11,
-    46, 26, 40, 15, 34, 20, 31, 10,
-    25, 14, 19,  9, 13,  8,  7,  6
-], dtype=np.int32)
-
 
 # =============================================================================
 # --- Transposition Table Constants / 置換表常量 ---
@@ -1180,7 +1173,7 @@ TT_SIZE_MB = 128
 # Penalty for a backward pawn.
 # 後兵的懲罰。
 # Negative values, applied with += (consistent with ISOLATED_PAWN_PENALTY and DOUBLED_PAWN_PENALTY)
-BACKWARD_PAWN_PENALTY = np.array([0, -1], dtype=np.int32)
+BACKWARD_PAWN_PENALTY = np.array([0, 0], dtype=np.int32)
 NOT_A_FILE = ~np.uint64(0x0101010101010101)
 NOT_H_FILE = ~np.uint64(0x8080808080808080)
 QUEEN_SIDE_BB = np.uint64(0x0F0F0F0F0F0F0F0F)

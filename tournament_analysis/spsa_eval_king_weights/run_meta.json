@@ -1,0 +1,121 @@
+{
+  "started_at": "2026-11-19T09:38:13.641110+00:00",
+  "block": "king_weights",
+  "games": 300,
+  "nodes": 80000,
+  "iters": 100,
+  "concurrency": 8,
+  "tt_mb": 8,
+  "A": 25.0,
+  "alpha": 0.602,
+  "gamma": 0.101,
+  "seed": 42,
+  "opening_seed": 20261119,
+  "adjudicate": true,
+  "params": [
+    "KING_ATTACK_WEIGHT_N",
+    "KING_ATTACK_WEIGHT_B",
+    "KING_ATTACK_WEIGHT_R",
+    "KING_ATTACK_WEIGHT_Q",
+    "KING_DANGER_NO_QUEEN",
+    "KING_DANGER_NO_QUEEN_ROOKLESS",
+    "KING_DANGER_OUT_MG_NUM",
+    "KING_DANGER_OUT_EG_NUM",
+    "KING_DANGER_THRESHOLD",
+    "EG_SAFETY_SCALE",
+    "KING_FLANK_ATTACK_NUM"
+  ],
+  "initial_theta": {
+    "KING_ATTACK_WEIGHT_N": 55.41862680361707,
+    "KING_ATTACK_WEIGHT_B": 18.67013936910238,
+    "KING_ATTACK_WEIGHT_R": 29.20661333809751,
+    "KING_ATTACK_WEIGHT_Q": 19.131174595882946,
+    "KING_DANGER_NO_QUEEN": 531.713164630274,
+    "KING_DANGER_NO_QUEEN_ROOKLESS": 870.1615690496452,
+    "KING_DANGER_OUT_MG_NUM": 120.78200498687566,
+    "KING_DANGER_OUT_EG_NUM": 17048.987242970725,
+    "KING_DANGER_THRESHOLD": 67.64434862402676,
+    "EG_SAFETY_SCALE": 110.3348941273036,
+    "KING_FLANK_ATTACK_NUM": 3.181369868317543
+  },
+  "bounds": {
+    "KING_ATTACK_WEIGHT_N": [
+      5.0,
+      150.0
+    ],
+    "KING_ATTACK_WEIGHT_B": [
+      0.0,
+      120.0
+    ],
+    "KING_ATTACK_WEIGHT_R": [
+      0.0,
+      120.0
+    ],
+    "KING_ATTACK_WEIGHT_Q": [
+      0.0,
+      120.0
+    ],
+    "KING_DANGER_NO_QUEEN": [
+      100.0,
+      1200.0
+    ],
+    "KING_DANGER_NO_QUEEN_ROOKLESS": [
+      150.0,
+      1600.0
+    ],
+    "KING_DANGER_OUT_MG_NUM": [
+      40.0,
+      400.0
+    ],
+    "KING_DANGER_OUT_EG_NUM": [
+      4000.0,
+      45000.0
+    ],
+    "KING_DANGER_THRESHOLD": [
+      0.0,
+      220.0
+    ],
+    "EG_SAFETY_SCALE": [
+      20.0,
+      220.0
+    ],
+    "KING_FLANK_ATTACK_NUM": [
+      1.0,
+      12.0
+    ]
+  },
+  "r_end": {
+    "KING_ATTACK_WEIGHT_N": 1.5,
+    "KING_ATTACK_WEIGHT_B": 1.5,
+    "KING_ATTACK_WEIGHT_R": 1.5,
+    "KING_ATTACK_WEIGHT_Q": 1.5,
+    "KING_DANGER_NO_QUEEN": 1.5,
+    "KING_DANGER_NO_QUEEN_ROOKLESS": 1.5,
+    "KING_DANGER_OUT_MG_NUM": 1.5,
+    "KING_DANGER_OUT_EG_NUM": 1.5,
+    "KING_DANGER_THRESHOLD": 1.5,
+    "EG_SAFETY_SCALE": 1.5,
+    "KING_FLANK_ATTACK_NUM": 2.0
+  },
+  "c": {
+    "KING_ATTACK_WEIGHT_N": 5.0,
+    "KING_ATTACK_WEIGHT_B": 5.0,
+    "KING_ATTACK_WEIGHT_R": 5.0,
+    "KING_ATTACK_WEIGHT_Q": 5.0,
+    "KING_DANGER_NO_QUEEN": 30.0,
+    "KING_DANGER_NO_QUEEN_ROOKLESS": 35.0,
+    "KING_DANGER_OUT_MG_NUM": 8.0,
+    "KING_DANGER_OUT_EG_NUM": 800.0,
+    "KING_DANGER_THRESHOLD": 8.0,
+    "EG_SAFETY_SCALE": 8.0,
+    "KING_FLANK_ATTACK_NUM": 1.0
+  },
+  "theta_mode": "float_accumulate_quantize_on_apply",
+  "l2_every": 25,
+  "l2_games": 500,
+  "l2_nodes": 200000,
+  "l2_candidate": "tail",
+  "l2_min_score": 0.51,
+  "l2_sprt": null,
+  "pid": 14192
+}

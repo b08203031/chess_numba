@@ -5,32 +5,27 @@ import numpy as np
 
 from chess_engine.classical_old.constants import *
 from chess_engine.classical_old.endgame import (
-    get_endgame_scale_factor,
     get_endgame_scale_factor_with_counts,
     evaluate_special_endgame_with_material,
 )
 
 from chess_engine.classical_old.bitboard_utils import (
-    get_lsb_index, get_msb_index, count_bits, WHITE_KING_ZONES, BLACK_KING_ZONES,
+    get_lsb_index, count_bits, WHITE_KING_ZONES, BLACK_KING_ZONES,
     FILE_MASKS, SQUARES_BETWEEN, ROOK_RAYS, BISHOP_RAYS, LINE_BB,
 )
-from chess_engine.classical_old.engine_types import (
-    piece_bbs_signature, occupancy_bbs_signature, game_state_signature, piece_counts_signature
-)
 from chess_engine.classical_old.move_generator import (
-    get_bishop_attacks, get_rook_attacks, get_queen_attacks, KNIGHT_ATTACKS, PAWN_ATTACKS, KING_ATTACKS,
+    get_bishop_attacks, get_rook_attacks, get_queen_attacks, KNIGHT_ATTACKS, KING_ATTACKS,
     get_pinned_pieces
 )
 from chess_engine.classical_old.pawns import (
     NOT_A_FILE, NOT_H_FILE, CENTER_FILES, CHEBYSHEV_DISTANCE, MANHATTAN_DISTANCE,
     WHITE_PASSED_PAWN_MASKS, BLACK_PASSED_PAWN_MASKS,
     WHITE_FORWARD_FILE_MASKS, BLACK_FORWARD_FILE_MASKS,
-    WHITE_FORWARD_RANKS, BLACK_FORWARD_RANKS,
-    ADJACENT_FILES_MASKS, PHALANX_MASK, WHITE_SUPPORT_MASK, BLACK_SUPPORT_MASK,
+    PHALANX_MASK, WHITE_SUPPORT_MASK, BLACK_SUPPORT_MASK,
     evaluate_pawn_structure, evaluate_pawn_structure_cached,
-    evaluate_piece_coordination, evaluate_shelter_aligned
+    evaluate_piece_coordination
 )
-from chess_engine.classical_old.material import compute_imbalance, _trunc_div
+from chess_engine.classical_old.material import compute_imbalance, probe_material_table, _trunc_div
 
 # Runtime HCE weight indices (must match tune_eval_match.eval_weights)
 _EW_TEMPO = 0
@@ -56,11 +51,6 @@ _EW_FLANK_ATT_MG = 18
 _EW_OUT_MG_NUM = 19
 _EW_OUT_EG_NUM = 20
 _EW_EG_SAFE_SCALE = 21  # 100 == 1.0
-# A3 shelter indices (also used in pawns.py)
-_EW_SHELTER_BASE_MG = 22
-_EW_SHELTER_BASE_EG = 23
-_EW_BLOCKED_STORM = 24
-_EW_BLOCKED_STORM_EG = 25
 # Passed (26..35)
 _EW_PASS_SAFE_NONE = 26
 _EW_PASS_SAFE_EDGE = 27
@@ -81,9 +71,6 @@ _EW_MAT_R_MG = 40
 _EW_MAT_R_EG = 41
 _EW_MAT_Q_MG = 42
 _EW_MAT_Q_EG = 43
-# Imbalance scales (44..45)
-_EW_IMB_SCALE_MG = 44
-_EW_IMB_SCALE_EG = 45
 # Passed rank 3..6 MG/EG
 _EW_PASS_R3_MG = 46
 _EW_PASS_R3_EG = 47
@@ -93,10 +80,39 @@ _EW_PASS_R5_MG = 50
 _EW_PASS_R5_EG = 51
 _EW_PASS_R6_MG = 52
 _EW_PASS_R6_EG = 53
+# Extended King Safety, Space, Imbalance Divisor (54..63)
+_EW_KAW_N = 54
+_EW_KAW_B = 55
+_EW_KAW_R = 56
+_EW_KAW_Q = 57
+_EW_KD_NOQ_ROOKLESS = 58
+_EW_FLANK_ATT_EG = 59
+_EW_SPACE_THR = 60
+_EW_SPACE_BONUS_DIV = 61
+_EW_SPACE_SCALE_DIV = 62
+# Threats (64..97)
+_EW_THREAT_SAFE_PAWN_MG = 64
+_EW_THREAT_SAFE_PAWN_EG = 65
+_EW_THREAT_KOQ_MG = 66
+_EW_THREAT_KOQ_EG = 67
+_EW_THREAT_SOQ_MG = 68
+_EW_THREAT_SOQ_EG = 69
+_EW_THREAT_BY_MINOR_BASE = 70
+_EW_THREAT_BY_ROOK_BASE = 80
+_EW_THREAT_BY_KING_MG = 90
+_EW_THREAT_BY_KING_EG = 91
+_EW_THREAT_HANGING_MG = 92
+_EW_THREAT_HANGING_EG = 93
+_EW_THREAT_RESTRICTED_MG = 94
+_EW_THREAT_RESTRICTED_EG = 95
+_EW_THREAT_PAWN_PUSH_MG = 96
+_EW_THREAT_PAWN_PUSH_EG = 97
+# Endgame
+_EW_UNSTOPPABLE_PAWN = 98
 
 
 # Dummy weights when search_context is None (use_ew=False ignores values)
-_DUMMY_EW = np.zeros(64, dtype=np.int32)
+_DUMMY_EW = np.zeros(128, dtype=np.int32)
 
 
 @numba.njit(cache=True, inline="always")
@@ -351,8 +367,16 @@ def _evaluate_king_attackers(king_sq, color, piece_bbs, occupancy_bbs, enemy_att
     friendly_queen = piece_bbs[friendly_start_idx + 4]
     occ_xray = all_pieces_occupancy ^ friendly_queen
 
-    rook_check_rays = get_rook_attacks(king_sq, occ_xray)
-    bishop_check_rays = get_bishop_attacks(king_sq, occ_xray)
+    rook_check_rays = (
+        get_rook_attacks(king_sq, occ_xray)
+        if ((ROOK_RAYS[king_sq] & (en_r_attacks_all | en_q_attacks_all)) != np.uint64(0))
+        else np.uint64(0)
+    )
+    bishop_check_rays = (
+        get_bishop_attacks(king_sq, occ_xray)
+        if ((BISHOP_RAYS[king_sq] & (en_b_attacks_all | en_q_attacks_all)) != np.uint64(0))
+        else np.uint64(0)
+    )
 
     # weak: Attacked by enemy, not defended twice by us, and either undefended or defended by King/Queen
     weak = enemy_attacks_bb & ~friendly_attacks2 & (~friendly_attacks_bb | KING_ATTACKS[king_sq] | friendly_queen_attacks)
@@ -421,7 +445,7 @@ def _evaluate_king_attackers(king_sq, color, piece_bbs, occupancy_bbs, enemy_att
         + kd_block * pinned_count
         + flank_term
         + mg_mobility_diff
-        - (shelter_fb_num * mg_shield) // KING_SHELTER_FEEDBACK_DEN
+        - _trunc_div(shelter_fb_num * mg_shield, KING_SHELTER_FEEDBACK_DEN)
         - flank_def_term
         + kd_off
     )
@@ -438,7 +462,7 @@ def _evaluate_king_attackers(king_sq, color, piece_bbs, occupancy_bbs, enemy_att
         if piece_bbs[enemy_start_idx + 3]:
             kingDanger -= kd_noq
         else:
-            kingDanger -= KING_DANGER_NO_QUEEN_ROOKLESS
+            kingDanger -= _ew_get(ew, use_ew, _EW_KD_NOQ_ROOKLESS, KING_DANGER_NO_QUEEN_ROOKLESS)
 
     return kingDanger
 
@@ -491,6 +515,7 @@ def evaluate_king_safety(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
     pawnless_mg = _ew_get(ew, use_ew, _EW_PAWNLESS_MG, PAWNLESS_FLANK[0])
     pawnless_eg = _ew_get(ew, use_ew, _EW_PAWNLESS_EG, PAWNLESS_FLANK[1])
     flank_att_mg = _ew_get(ew, use_ew, _EW_FLANK_ATT_MG, FLANK_ATTACKS[0])
+    flank_att_eg = _ew_get(ew, use_ew, _EW_FLANK_ATT_EG, FLANK_ATTACKS[1])
     # EG_SAFETY_SCALE: fixed-point 100 == 1.0 (constants.EG_SAFETY_SCALE is 100)
     eg_safe_scale = _ew_get(ew, use_ew, _EW_EG_SAFE_SCALE, np.int32(EG_SAFETY_SCALE))
 
@@ -537,7 +562,7 @@ def evaluate_king_safety(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
         w_extra_mg += pawnless_mg
         w_extra_eg += pawnless_eg
     w_extra_mg += flank_att_mg * w_flank_attack
-    w_extra_eg += FLANK_ATTACKS[1] * w_flank_attack
+    w_extra_eg += flank_att_eg * w_flank_attack
 
     b_extra_mg = np.int32(0)
     b_extra_eg = np.int32(0)
@@ -545,7 +570,7 @@ def evaluate_king_safety(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
         b_extra_mg += pawnless_mg
         b_extra_eg += pawnless_eg
     b_extra_mg += flank_att_mg * b_flank_attack
-    b_extra_eg += FLANK_ATTACKS[1] * b_flank_attack
+    b_extra_eg += flank_att_eg * b_flank_attack
 
     white_mg_score = white_mg_shield + w_extra_mg - w_penalty_mg
     white_eg_score = white_eg_shield + w_extra_eg - w_penalty_eg
@@ -594,7 +619,15 @@ def evaluate_king_safety(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
-def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, black_king_sq, white_pawn_attacks_span, black_pawn_attacks_span, castling_rights):
+def _evaluate_attacks_mobility_threats_ew(
+    piece_bbs, occupancy_bbs, white_king_sq, black_king_sq,
+    white_pawn_attacks_span, black_pawn_attacks_span, castling_rights, ew, use_ew
+):
+    kaw_n = _ew_get(ew, use_ew, _EW_KAW_N, KING_ATTACK_WEIGHTS[2])
+    kaw_b = _ew_get(ew, use_ew, _EW_KAW_B, KING_ATTACK_WEIGHTS[3])
+    kaw_r = _ew_get(ew, use_ew, _EW_KAW_R, KING_ATTACK_WEIGHTS[4])
+    kaw_q = _ew_get(ew, use_ew, _EW_KAW_Q, KING_ATTACK_WEIGHTS[5])
+
     (wp_bb, wn_bb, wb_bb, wr_bb, wq_bb, wk_bb,
      bp_bb, bn_bb, bb_bb, br_bb, bq_bb, bk_bb) = piece_bbs
 
@@ -603,8 +636,12 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
     all_occupancy = occupancy_bbs[2]
 
     # --- Pawn Attacks ---
-    white_pawn_attacks = ((wp_bb & NOT_A_FILE) << np.uint64(7)) | ((wp_bb & NOT_H_FILE) << np.uint64(9))
-    black_pawn_attacks = ((bp_bb & NOT_H_FILE) >> np.uint64(7)) | ((bp_bb & NOT_A_FILE) >> np.uint64(9))
+    w_pa_left = (wp_bb & NOT_A_FILE) << np.uint64(7)
+    w_pa_right = (wp_bb & NOT_H_FILE) << np.uint64(9)
+    white_pawn_attacks = w_pa_left | w_pa_right
+    b_pa_left = (bp_bb & NOT_H_FILE) >> np.uint64(7)
+    b_pa_right = (bp_bb & NOT_A_FILE) >> np.uint64(9)
+    black_pawn_attacks = b_pa_left | b_pa_right
 
     # --- Outpost ranks (SF11: relative ranks 4-6 only) ---
     # White: ranks 4-6 (indices 3-5); Black: absolute ranks 3-5 (indices 2-4)
@@ -633,8 +670,8 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
     black_blocked_low = bp_bb & (all_occ_shl8 | LOW_RANKS_BLACK)
 
     # --- Pin Calculation (must precede mobility area) ---
-    pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, np.uint64(0))  # WHITE
-    pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, np.uint64(1))  # BLACK
+    pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, 0)  # WHITE
+    pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, 1)  # BLACK
 
     white_mobility_area = ~(black_pawn_attacks | white_blocked_low | wq_bb | wk_bb | pinned_white)
     black_mobility_area = ~(white_pawn_attacks | black_blocked_low | bq_bb | bk_bb | pinned_black)
@@ -652,7 +689,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
     white_queen_attacks = np.uint64(0)
 
     # Initialize attackedBy2 with double pawn attacks and king-pawn overlaps
-    white_double_pawn = ((wp_bb & NOT_A_FILE) << np.uint64(7)) & ((wp_bb & NOT_H_FILE) << np.uint64(9))
+    white_double_pawn = w_pa_left & w_pa_right
     white_attacks2 = white_double_pawn | (KING_ATTACKS[white_king_sq] & white_pawn_attacks)
 
     black_knight_attacks = np.uint64(0)
@@ -660,7 +697,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
     black_rook_attacks = np.uint64(0)
     black_queen_attacks = np.uint64(0)
     
-    black_double_pawn = ((bp_bb & NOT_H_FILE) >> np.uint64(7)) & ((bp_bb & NOT_A_FILE) >> np.uint64(9))
+    black_double_pawn = b_pa_left & b_pa_right
     black_attacks2 = black_double_pawn | (KING_ATTACKS[black_king_sq] & black_pawn_attacks)
 
     # King safety: SF11 kingRing strips squares doubly defended by our pawns
@@ -714,7 +751,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
         # King safety: White Knight attacking Black King ring
         if att & black_king_zone:
             b_attacker_count += 1
-            b_attacker_weight += KING_ATTACK_WEIGHTS[2]  # KNIGHT
+            b_attacker_weight += kaw_n  # KNIGHT
             b_king_attacks_count += count_bits(att & black_king_adjacent)
 
         # Outpost Logic (White Knight) — SF11: OutpostRanks & pawn-supported & ~enemy span
@@ -768,7 +805,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
             # King safety calculation (White Bishop attacking Black King)
             if att & black_king_zone:
                 b_attacker_count += 1
-                b_attacker_weight += KING_ATTACK_WEIGHTS[3]  # BISHOP
+                b_attacker_weight += kaw_b  # BISHOP
                 b_king_attacks_count += count_bits(att & black_king_adjacent)
 
             # Outpost Logic (White Bishop) — SF11: same mask as knight, no separate hole bonus
@@ -821,7 +858,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
         # King safety calculation (White Rook attacking Black King)
         if att & black_king_zone:
             b_attacker_count += 1
-            b_attacker_weight += KING_ATTACK_WEIGHTS[4]  # ROOK
+            b_attacker_weight += kaw_r  # ROOK
             b_king_attacks_count += count_bits(att & black_king_adjacent)
 
         temp_bb &= temp_bb - np.uint64(1)
@@ -846,7 +883,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
         # King safety calculation (White Queen attacking Black King)
         if att & black_king_zone:
             b_attacker_count += 1
-            b_attacker_weight += KING_ATTACK_WEIGHTS[5]  # QUEEN
+            b_attacker_weight += kaw_q  # QUEEN
             b_king_attacks_count += count_bits(att & black_king_adjacent)
 
         # WeakQueen: penalty if queen is in a relative pin / discovered attack line (SF11 Position::slider_blockers)
@@ -897,7 +934,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
         # King safety calculation (Black Knight attacking White King)
         if att & white_king_zone:
             w_attacker_count += 1
-            w_attacker_weight += KING_ATTACK_WEIGHTS[2]  # KNIGHT
+            w_attacker_weight += kaw_n  # KNIGHT
             w_king_attacks_count += count_bits(att & white_king_adjacent)
 
         # Outpost Logic (Black Knight)
@@ -952,7 +989,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
             # King safety calculation (Black Bishop attacking White King)
             if att & white_king_zone:
                 w_attacker_count += 1
-                w_attacker_weight += KING_ATTACK_WEIGHTS[3]  # BISHOP
+                w_attacker_weight += kaw_b  # BISHOP
                 w_king_attacks_count += count_bits(att & white_king_adjacent)
 
             # Outpost Logic (Black Bishop) — SF11: no separate hole bonus
@@ -1005,7 +1042,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
         # King safety calculation (Black Rook attacking White King)
         if att & white_king_zone:
             w_attacker_count += 1
-            w_attacker_weight += KING_ATTACK_WEIGHTS[4]  # ROOK
+            w_attacker_weight += kaw_r  # ROOK
             w_king_attacks_count += count_bits(att & white_king_adjacent)
 
         temp_bb &= temp_bb - np.uint64(1)
@@ -1030,7 +1067,7 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
         # King safety calculation (Black Queen attacking White King)
         if att & white_king_zone:
             w_attacker_count += 1
-            w_attacker_weight += KING_ATTACK_WEIGHTS[5]  # QUEEN
+            w_attacker_weight += kaw_q  # QUEEN
             w_king_attacks_count += count_bits(att & white_king_adjacent)
 
         # WeakQueen: penalty if queen is in a relative pin / discovered attack line (SF11 Position::slider_blockers)
@@ -1078,8 +1115,8 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
     white_safe_pawn_sq = white_safe_pawn_attacks & black_non_pawns
     if white_safe_pawn_sq:
         count = count_bits(white_safe_pawn_sq)
-        mg_threats += THREAT_SAFE_PAWN[0] * count
-        eg_threats += THREAT_SAFE_PAWN[1] * count
+        mg_threats += _ew_get(ew, use_ew, _EW_THREAT_SAFE_PAWN_MG, THREAT_SAFE_PAWN[0]) * count
+        eg_threats += _ew_get(ew, use_ew, _EW_THREAT_SAFE_PAWN_EG, THREAT_SAFE_PAWN[1]) * count
 
     black_safe = ~white_attacks | black_attacks
     black_safe_pawns = bp_bb & black_safe
@@ -1087,8 +1124,8 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
     black_safe_pawn_sq = black_safe_pawn_attacks & white_non_pawns
     if black_safe_pawn_sq:
         count = count_bits(black_safe_pawn_sq)
-        mg_threats -= THREAT_SAFE_PAWN[0] * count
-        eg_threats -= THREAT_SAFE_PAWN[1] * count
+        mg_threats -= _ew_get(ew, use_ew, _EW_THREAT_SAFE_PAWN_MG, THREAT_SAFE_PAWN[0]) * count
+        eg_threats -= _ew_get(ew, use_ew, _EW_THREAT_SAFE_PAWN_EG, THREAT_SAFE_PAWN[1]) * count
 
     # --- 2. ThreatByMinor: SF11 uses (defended | weak) for minors ---
     # defended = strongly-protected non-pawn enemies; weak = not strongly protected & under attack
@@ -1100,8 +1137,8 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
             intersection = w_minor_threatens & piece_bbs[6 + pt]
             if intersection:
                 count = count_bits(intersection)
-                mg_threats += THREAT_BY_MINOR[pt, 0] * count
-                eg_threats += THREAT_BY_MINOR[pt, 1] * count
+                mg_threats += _ew_get(ew, use_ew, _EW_THREAT_BY_MINOR_BASE + pt * 2, THREAT_BY_MINOR[pt, 0]) * count
+                eg_threats += _ew_get(ew, use_ew, _EW_THREAT_BY_MINOR_BASE + pt * 2 + 1, THREAT_BY_MINOR[pt, 1]) * count
 
     b_minor_threatens = (black_knight_attacks | black_bishop_attacks) & (white_defended | white_weak)
     if b_minor_threatens:
@@ -1109,8 +1146,8 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
             intersection = b_minor_threatens & piece_bbs[pt]
             if intersection:
                 count = count_bits(intersection)
-                mg_threats -= THREAT_BY_MINOR[pt, 0] * count
-                eg_threats -= THREAT_BY_MINOR[pt, 1] * count
+                mg_threats -= _ew_get(ew, use_ew, _EW_THREAT_BY_MINOR_BASE + pt * 2, THREAT_BY_MINOR[pt, 0]) * count
+                eg_threats -= _ew_get(ew, use_ew, _EW_THREAT_BY_MINOR_BASE + pt * 2 + 1, THREAT_BY_MINOR[pt, 1]) * count
 
     # --- 3. ThreatByRook: rook attacks weak enemy pieces, per type ---
     w_rook_threatens = white_rook_attacks & black_weak
@@ -1119,8 +1156,8 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
             intersection = w_rook_threatens & piece_bbs[6 + pt]
             if intersection:
                 count = count_bits(intersection)
-                mg_threats += THREAT_BY_ROOK[pt, 0] * count
-                eg_threats += THREAT_BY_ROOK[pt, 1] * count
+                mg_threats += _ew_get(ew, use_ew, _EW_THREAT_BY_ROOK_BASE + pt * 2, THREAT_BY_ROOK[pt, 0]) * count
+                eg_threats += _ew_get(ew, use_ew, _EW_THREAT_BY_ROOK_BASE + pt * 2 + 1, THREAT_BY_ROOK[pt, 1]) * count
 
     b_rook_threatens = black_rook_attacks & white_weak
     if b_rook_threatens:
@@ -1128,43 +1165,46 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
             intersection = b_rook_threatens & piece_bbs[pt]
             if intersection:
                 count = count_bits(intersection)
-                mg_threats -= THREAT_BY_ROOK[pt, 0] * count
-                eg_threats -= THREAT_BY_ROOK[pt, 1] * count
+                mg_threats -= _ew_get(ew, use_ew, _EW_THREAT_BY_ROOK_BASE + pt * 2, THREAT_BY_ROOK[pt, 0]) * count
+                eg_threats -= _ew_get(ew, use_ew, _EW_THREAT_BY_ROOK_BASE + pt * 2 + 1, THREAT_BY_ROOK[pt, 1]) * count
 
     # --- 4. ThreatByKing: king attacks weak enemy pieces (SF11 boolean check: triggers at most once) ---
     if (KING_ATTACKS[white_king_sq] & black_weak) != np.uint64(0):
-        mg_threats += THREAT_BY_KING[0]
-        eg_threats += THREAT_BY_KING[1]
+        mg_threats += _ew_get(ew, use_ew, _EW_THREAT_BY_KING_MG, THREAT_BY_KING[0])
+        eg_threats += _ew_get(ew, use_ew, _EW_THREAT_BY_KING_EG, THREAT_BY_KING[1])
 
     if (KING_ATTACKS[black_king_sq] & white_weak) != np.uint64(0):
-        mg_threats -= THREAT_BY_KING[0]
-        eg_threats -= THREAT_BY_KING[1]
+        mg_threats -= _ew_get(ew, use_ew, _EW_THREAT_BY_KING_MG, THREAT_BY_KING[0])
+        eg_threats -= _ew_get(ew, use_ew, _EW_THREAT_BY_KING_EG, THREAT_BY_KING[1])
 
     # --- 5. Hanging: weak pieces with no defenders at all OR doubly attacked ---
     black_hanging = black_weak & (~black_attacks | (black_non_pawns & white_attacks2))
     if black_hanging:
         count = count_bits(black_hanging)
-        mg_threats += THREAT_HANGING[0] * count
-        eg_threats += THREAT_HANGING[1] * count
+        mg_threats += _ew_get(ew, use_ew, _EW_THREAT_HANGING_MG, THREAT_HANGING[0]) * count
+        eg_threats += _ew_get(ew, use_ew, _EW_THREAT_HANGING_EG, THREAT_HANGING[1]) * count
 
     white_hanging = white_weak & (~white_attacks | (white_non_pawns & black_attacks2))
     if white_hanging:
         count = count_bits(white_hanging)
-        mg_threats -= THREAT_HANGING[0] * count
-        eg_threats -= THREAT_HANGING[1] * count
+        mg_threats -= _ew_get(ew, use_ew, _EW_THREAT_HANGING_MG, THREAT_HANGING[0]) * count
+        eg_threats -= _ew_get(ew, use_ew, _EW_THREAT_HANGING_EG, THREAT_HANGING[1]) * count
 
     # Restricted piece threat (RestrictedPiece * popcount(b))
-    w_restricted = black_attacks & ~black_strongly_protected & white_attacks
-    if w_restricted:
-        count = count_bits(w_restricted)
-        mg_threats += THREAT_RESTRICTED_PIECE[0] * count
-        eg_threats += THREAT_RESTRICTED_PIECE[1] * count
+    restr_mg = _ew_get(ew, use_ew, _EW_THREAT_RESTRICTED_MG, THREAT_RESTRICTED_PIECE[0])
+    restr_eg = _ew_get(ew, use_ew, _EW_THREAT_RESTRICTED_EG, THREAT_RESTRICTED_PIECE[1])
+    if restr_mg != 0 or restr_eg != 0:
+        w_restricted = black_attacks & ~black_strongly_protected & white_attacks
+        if w_restricted:
+            count = count_bits(w_restricted)
+            mg_threats += restr_mg * count
+            eg_threats += restr_eg * count
 
-    b_restricted = white_attacks & ~white_strongly_protected & black_attacks
-    if b_restricted:
-        count = count_bits(b_restricted)
-        mg_threats -= THREAT_RESTRICTED_PIECE[0] * count
-        eg_threats -= THREAT_RESTRICTED_PIECE[1] * count
+        b_restricted = white_attacks & ~white_strongly_protected & black_attacks
+        if b_restricted:
+            count = count_bits(b_restricted)
+            mg_threats -= restr_mg * count
+            eg_threats -= restr_eg * count
 
     # --- 7. ThreatByPawnPush ---
     # In SF11, pawn pushes are only evaluated if the landing square is unoccupied and safe.
@@ -1176,8 +1216,8 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
     w_push_threat = w_push_attacks & black_non_pawns
     if w_push_threat:
         count = count_bits(w_push_threat)
-        mg_threats += THREAT_PAWN_PUSH[0] * count
-        eg_threats += THREAT_PAWN_PUSH[1] * count
+        mg_threats += _ew_get(ew, use_ew, _EW_THREAT_PAWN_PUSH_MG, THREAT_PAWN_PUSH[0]) * count
+        eg_threats += _ew_get(ew, use_ew, _EW_THREAT_PAWN_PUSH_EG, THREAT_PAWN_PUSH[1]) * count
 
     b_push1 = (bp_bb >> np.uint64(8)) & ~all_occupancy & ~np.uint64(0xFF)
     b_push2 = ((b_push1 & np.uint64(0xFF0000000000)) >> np.uint64(8)) & ~all_occupancy  # double push from rank 7
@@ -1186,12 +1226,12 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
     b_push_threat = b_push_attacks & white_non_pawns
     if b_push_threat:
         count = count_bits(b_push_threat)
-        mg_threats -= THREAT_PAWN_PUSH[0] * count
-        eg_threats -= THREAT_PAWN_PUSH[1] * count
+        mg_threats -= _ew_get(ew, use_ew, _EW_THREAT_PAWN_PUSH_MG, THREAT_PAWN_PUSH[0]) * count
+        eg_threats -= _ew_get(ew, use_ew, _EW_THREAT_PAWN_PUSH_EG, THREAT_PAWN_PUSH[1]) * count
 
     # --- KnightOnQueen & SliderOnQueen threats ---
     # White threats against Black Queen
-    if count_bits(bq_bb) == 1:
+    if bq_bb != np.uint64(0) and (bq_bb & (bq_bb - np.uint64(1))) == np.uint64(0):
         bq_sq = get_lsb_index(bq_bb)
         w_safe_for_queen_threat = white_mobility_area & ~black_strongly_protected
 
@@ -1200,20 +1240,23 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
         w_koq = white_knight_attacks & bq_knight_attacks & w_safe_for_queen_threat
         if w_koq != np.uint64(0):
             count = count_bits(w_koq)
-            mg_threats += THREAT_KNIGHT_ON_QUEEN[0] * count
-            eg_threats += THREAT_KNIGHT_ON_QUEEN[1] * count
+            mg_threats += _ew_get(ew, use_ew, _EW_THREAT_KOQ_MG, THREAT_KNIGHT_ON_QUEEN[0]) * count
+            eg_threats += _ew_get(ew, use_ew, _EW_THREAT_KOQ_EG, THREAT_KNIGHT_ON_QUEEN[1]) * count
 
         # SliderOnQueen: white bishop/rook attacks squares that also attack black queen
-        bq_rook_attacks = get_rook_attacks(bq_sq, all_occupancy)
-        bq_bishop_attacks = get_bishop_attacks(bq_sq, all_occupancy)
-        w_soq = ((white_bishop_attacks & bq_bishop_attacks) | (white_rook_attacks & bq_rook_attacks)) & w_safe_for_queen_threat & white_attacks2
+        w_soq_cand = w_safe_for_queen_threat & white_attacks2
+        w_soq = np.uint64(0)
+        if (white_bishop_attacks & BISHOP_RAYS[bq_sq] & w_soq_cand) != np.uint64(0):
+            w_soq |= white_bishop_attacks & get_bishop_attacks(bq_sq, all_occupancy) & w_soq_cand
+        if (white_rook_attacks & ROOK_RAYS[bq_sq] & w_soq_cand) != np.uint64(0):
+            w_soq |= white_rook_attacks & get_rook_attacks(bq_sq, all_occupancy) & w_soq_cand
         if w_soq != np.uint64(0):
             count = count_bits(w_soq)
-            mg_threats += THREAT_SLIDER_ON_QUEEN[0] * count
-            eg_threats += THREAT_SLIDER_ON_QUEEN[1] * count
+            mg_threats += _ew_get(ew, use_ew, _EW_THREAT_SOQ_MG, THREAT_SLIDER_ON_QUEEN[0]) * count
+            eg_threats += _ew_get(ew, use_ew, _EW_THREAT_SOQ_EG, THREAT_SLIDER_ON_QUEEN[1]) * count
 
     # Black threats against White Queen
-    if count_bits(wq_bb) == 1:
+    if wq_bb != np.uint64(0) and (wq_bb & (wq_bb - np.uint64(1))) == np.uint64(0):
         wq_sq = get_lsb_index(wq_bb)
         b_safe_for_queen_threat = black_mobility_area & ~white_strongly_protected
 
@@ -1222,17 +1265,20 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
         b_koq = black_knight_attacks & wq_knight_attacks & b_safe_for_queen_threat
         if b_koq != np.uint64(0):
             count = count_bits(b_koq)
-            mg_threats -= THREAT_KNIGHT_ON_QUEEN[0] * count
-            eg_threats -= THREAT_KNIGHT_ON_QUEEN[1] * count
+            mg_threats -= _ew_get(ew, use_ew, _EW_THREAT_KOQ_MG, THREAT_KNIGHT_ON_QUEEN[0]) * count
+            eg_threats -= _ew_get(ew, use_ew, _EW_THREAT_KOQ_EG, THREAT_KNIGHT_ON_QUEEN[1]) * count
 
         # SliderOnQueen: black bishop/rook attacks squares that also attack white queen
-        wq_rook_attacks = get_rook_attacks(wq_sq, all_occupancy)
-        wq_bishop_attacks = get_bishop_attacks(wq_sq, all_occupancy)
-        b_soq = ((black_bishop_attacks & wq_bishop_attacks) | (black_rook_attacks & wq_rook_attacks)) & b_safe_for_queen_threat & black_attacks2
+        b_soq_cand = b_safe_for_queen_threat & black_attacks2
+        b_soq = np.uint64(0)
+        if (black_bishop_attacks & BISHOP_RAYS[wq_sq] & b_soq_cand) != np.uint64(0):
+            b_soq |= black_bishop_attacks & get_bishop_attacks(wq_sq, all_occupancy) & b_soq_cand
+        if (black_rook_attacks & ROOK_RAYS[wq_sq] & b_soq_cand) != np.uint64(0):
+            b_soq |= black_rook_attacks & get_rook_attacks(wq_sq, all_occupancy) & b_soq_cand
         if b_soq != np.uint64(0):
             count = count_bits(b_soq)
-            mg_threats -= THREAT_SLIDER_ON_QUEEN[0] * count
-            eg_threats -= THREAT_SLIDER_ON_QUEEN[1] * count
+            mg_threats -= _ew_get(ew, use_ew, _EW_THREAT_SOQ_MG, THREAT_SLIDER_ON_QUEEN[0]) * count
+            eg_threats -= _ew_get(ew, use_ew, _EW_THREAT_SOQ_EG, THREAT_SLIDER_ON_QUEEN[1]) * count
 
     return (white_attacks, black_attacks, white_pawn_attacks, black_pawn_attacks,
             white_attacks2, black_attacks2, pinned_white, pinned_black,
@@ -1242,6 +1288,15 @@ def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, b
             w_attacker_weight, w_attacker_count, w_king_attacks_count,
             b_attacker_weight, b_attacker_count, b_king_attacks_count,
             white_king_zone, black_king_zone, mg_mobility_pure)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def evaluate_attacks_mobility_threats(piece_bbs, occupancy_bbs, white_king_sq, black_king_sq, white_pawn_attacks_span, black_pawn_attacks_span, castling_rights):
+    return _evaluate_attacks_mobility_threats_ew(
+        piece_bbs, occupancy_bbs, white_king_sq, black_king_sq,
+        white_pawn_attacks_span, black_pawn_attacks_span, castling_rights,
+        _DUMMY_EW, False,
+    )
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
@@ -1286,7 +1341,7 @@ def _evaluate_king_pawn_endgame(piece_bbs, occupancy_bbs, game_state, castling_r
             if side_to_move == 1:
                 adjusted_pawn_steps += 1
             if king_dist > adjusted_pawn_steps:
-                score += UNSTOPPABLE_PAWN_BONUS
+                score += _ew_get(ew, use_ew, _EW_UNSTOPPABLE_PAWN, UNSTOPPABLE_PAWN_BONUS)
 
         temp_wp &= temp_wp - np.uint64(1)
 
@@ -1310,7 +1365,7 @@ def _evaluate_king_pawn_endgame(piece_bbs, occupancy_bbs, game_state, castling_r
             if side_to_move == 0:
                 adjusted_pawn_steps += 1
             if king_dist > adjusted_pawn_steps:
-                score -= UNSTOPPABLE_PAWN_BONUS
+                score -= _ew_get(ew, use_ew, _EW_UNSTOPPABLE_PAWN, UNSTOPPABLE_PAWN_BONUS)
 
         temp_bp &= temp_bp - np.uint64(1)
 
@@ -1406,11 +1461,15 @@ def _process_piece_score_and_count(piece_type, bb, is_white, ew, use_ew):
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
-def evaluate_space(piece_bbs, white_attacks, black_attacks, white_pawn_attacks, black_pawn_attacks, piece_counts, npm):
+def _evaluate_space_ew(
+    piece_bbs, white_attacks, black_attacks,
+    white_pawn_attacks, black_pawn_attacks, piece_counts, npm, ew, use_ew
+):
     """
     評估雙方的空間控制優勢（僅影響中局）。
     """
-    if npm < SPACE_THRESHOLD:
+    space_thr = _ew_get(ew, use_ew, _EW_SPACE_THR, SPACE_THRESHOLD)
+    if npm < space_thr:
         return np.int32(0)
 
     white_pawns = piece_bbs[0]
@@ -1439,7 +1498,9 @@ def evaluate_space(piece_bbs, white_attacks, black_attacks, white_pawn_attacks, 
     w_weight = piece_counts[0] + piece_counts[1] + piece_counts[2] + piece_counts[3] + piece_counts[4]
     b_weight = piece_counts[6] + piece_counts[7] + piece_counts[8] + piece_counts[9] + piece_counts[10]
 
-    space_div = SPACE_BONUS_DIVISOR * SPACE_SCALE_DIVISOR
+    space_bonus_div = _ew_get(ew, use_ew, _EW_SPACE_BONUS_DIV, SPACE_BONUS_DIVISOR)
+    space_scale_div = _ew_get(ew, use_ew, _EW_SPACE_SCALE_DIV, SPACE_SCALE_DIVISOR)
+    space_div = max(np.int32(1), space_bonus_div * space_scale_div)
     white_space_scaled = (w_bonus * w_weight * w_weight) // space_div
     black_space_scaled = (b_bonus * b_weight * b_weight) // space_div
 
@@ -1509,6 +1570,16 @@ def _compute_initiative(mg, eg, piece_bbs, passed_count, white_king_sq, black_ki
     return u, v
 
 
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _apply_rule50_damping(value, game_state):
+    # Wave 3-11 (E-2): SF19 evaluate.cpp:63 `v -= v * rule50 / 199` (C truncation, colour-symmetric).
+    rule50 = np.int64(game_state[3])
+    v = np.int64(value)
+    if rule50 <= 0:
+        return np.int32(v)
+    return np.int32(v - _trunc_div(v * rule50, np.int64(EVAL_RULE50_DAMPING_DIV)))
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, search_context=None):
     """
@@ -1536,23 +1607,25 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
 
     # --- Specialized endgames (SF11): KBNK (enhanced), KPK, KRKP, KQKP, KXK,
     #     KNNK, KRKB, KRKN, KQKR, KNNKP ---
-    # Score from the specialized evaluator is White's perspective. Pass the
-    # active material scale explicitly so generated Texel candidates evaluate
-    # KXK/KRKP/KQKP/KQKR/KNNKP with their candidate values too.
-    mat_0_mg = MG_MATERIAL_VALUES[0]
-    mat_1_mg, mat_1_eg = _material_mg_eg(1, ew, use_ew)
-    mat_2_mg, mat_2_eg = _material_mg_eg(2, ew, use_ew)
-    mat_3_mg, mat_3_eg = _material_mg_eg(3, ew, use_ew)
-    mat_4_mg, mat_4_eg = _material_mg_eg(4, ew, use_ew)
-    mat_0_eg = EG_MATERIAL_VALUES[0]
-    hit_special, special_score = evaluate_special_endgame_with_material(
-        piece_bbs, occupancy_bbs, game_state, np.int32(0),
-        mat_0_mg, mat_1_mg, mat_2_mg, mat_3_mg, mat_4_mg,
-        mat_0_eg, mat_1_eg, mat_2_eg, mat_3_eg, mat_4_eg,
-    )
-    if hit_special:
-        val = np.int32(special_score) if side_to_move == 0 else np.int32(-special_score)
-        return val, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
+    # All 10 specialized endgames require at least one side to have <= 1 non-king piece.
+    w_non_king_eval = piece_bbs[0] | piece_bbs[1] | piece_bbs[2] | piece_bbs[3] | piece_bbs[4]
+    b_non_king_eval = piece_bbs[6] | piece_bbs[7] | piece_bbs[8] | piece_bbs[9] | piece_bbs[10]
+    if ((w_non_king_eval & (w_non_king_eval - np.uint64(1))) == np.uint64(0)
+            or (b_non_king_eval & (b_non_king_eval - np.uint64(1))) == np.uint64(0)):
+        mat_0_mg = MG_MATERIAL_VALUES[0]
+        mat_1_mg, mat_1_eg = _material_mg_eg(1, ew, use_ew)
+        mat_2_mg, mat_2_eg = _material_mg_eg(2, ew, use_ew)
+        mat_3_mg, mat_3_eg = _material_mg_eg(3, ew, use_ew)
+        mat_4_mg, mat_4_eg = _material_mg_eg(4, ew, use_ew)
+        mat_0_eg = EG_MATERIAL_VALUES[0]
+        hit_special, special_score = evaluate_special_endgame_with_material(
+            piece_bbs, occupancy_bbs, game_state, np.int32(0),
+            mat_0_mg, mat_1_mg, mat_2_mg, mat_3_mg, mat_4_mg,
+            mat_0_eg, mat_1_eg, mat_2_eg, mat_3_eg, mat_4_eg,
+        )
+        if hit_special:
+            val = np.int32(special_score) if side_to_move == 0 else np.int32(-special_score)
+            return val, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
 
     # --- Multi-pawn pure king-and-pawn endgame (not covered by single-pawn KPK) ---
     all_pieces_except_pawns_and_kings = (
@@ -1575,64 +1648,103 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
             score = _trunc_div(score * sf, SCALE_FACTOR_NORMAL)
         tempo = _ew_get(ew, use_ew, _EW_TEMPO, TEMPO_BONUS)
         final_score = np.int32(score + tempo) if side_to_move == 0 else np.int32(-score + tempo)
+        final_score = _apply_rule50_damping(final_score, game_state)
         return final_score, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
 
     # Precompute King Squares for evaluation components
     white_king_sq = get_lsb_index(piece_bbs[5])
     black_king_sq = get_lsb_index(piece_bbs[11])
 
-    # --- 1. & 2. Phase, Material, and PST (Unrolled & Fused; Kings evaluated directly) ---
-    mg_0, eg_0, cnt_0 = _process_piece_score_and_count(0, piece_bbs[0], True, ew, use_ew)
-    mg_1, eg_1, cnt_1 = _process_piece_score_and_count(1, piece_bbs[1], True, ew, use_ew)
-    mg_2, eg_2, cnt_2 = _process_piece_score_and_count(2, piece_bbs[2], True, ew, use_ew)
-    mg_3, eg_3, cnt_3 = _process_piece_score_and_count(3, piece_bbs[3], True, ew, use_ew)
-    mg_4, eg_4, cnt_4 = _process_piece_score_and_count(4, piece_bbs[4], True, ew, use_ew)
-    mg_5 = PST_MG[5, white_king_sq] + MG_MATERIAL_VALUES[5]
-    eg_5 = PST_EG[5, white_king_sq] + EG_MATERIAL_VALUES[5]
-    cnt_5 = 1
+    # --- 1. & 2. Phase, Material, Imbalance, and PST ---
+    if search_context is not None and len(game_state) > PSQT_SCORE_INDEX:
+        cnt_0 = np.int32(count_bits(piece_bbs[0]))
+        cnt_1 = np.int32(count_bits(piece_bbs[1]))
+        cnt_2 = np.int32(count_bits(piece_bbs[2]))
+        cnt_3 = np.int32(count_bits(piece_bbs[3]))
+        cnt_4 = np.int32(count_bits(piece_bbs[4]))
+        cnt_5 = np.int32(1)
+        cnt_6 = np.int32(count_bits(piece_bbs[6]))
+        cnt_7 = np.int32(count_bits(piece_bbs[7]))
+        cnt_8 = np.int32(count_bits(piece_bbs[8]))
+        cnt_9 = np.int32(count_bits(piece_bbs[9]))
+        cnt_10 = np.int32(count_bits(piece_bbs[10]))
+        cnt_11 = np.int32(1)
+        piece_counts = (cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_5, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, cnt_11)
 
-    mg_6, eg_6, cnt_6 = _process_piece_score_and_count(0, piece_bbs[6], False, ew, use_ew)
-    mg_7, eg_7, cnt_7 = _process_piece_score_and_count(1, piece_bbs[7], False, ew, use_ew)
-    mg_8, eg_8, cnt_8 = _process_piece_score_and_count(2, piece_bbs[8], False, ew, use_ew)
-    mg_9, eg_9, cnt_9 = _process_piece_score_and_count(3, piece_bbs[9], False, ew, use_ew)
-    mg_10, eg_10, cnt_10 = _process_piece_score_and_count(4, piece_bbs[10], False, ew, use_ew)
-    mg_11 = -(PST_MG[5, black_king_sq ^ 56] + MG_MATERIAL_VALUES[5])
-    eg_11 = -(PST_EG[5, black_king_sq ^ 56] + EG_MATERIAL_VALUES[5])
-    cnt_11 = 1
+        psqt_packed = game_state[PSQT_SCORE_INDEX]
+        psqt_mg = np.int32(np.uint32(psqt_packed))
+        psqt_eg = np.int32(np.uint32((psqt_packed + np.uint64(0x80000000)) >> np.uint64(32)))
 
-    mg_score = np.int32(mg_0 + mg_1 + mg_2 + mg_3 + mg_4 + mg_5 + mg_6 + mg_7 + mg_8 + mg_9 + mg_10 + mg_11)
-    eg_score = np.int32(eg_0 + eg_1 + eg_2 + eg_3 + eg_4 + eg_5 + eg_6 + eg_7 + eg_8 + eg_9 + eg_10 + eg_11)
-
-    piece_counts = (cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_5, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, cnt_11)
-
-    # Game phase from non-pawn material (runtime N/B/R/Q MG values when use_ew)
-    mat_n_mg, _ = _material_mg_eg(1, ew, use_ew)
-    mat_b_mg, _ = _material_mg_eg(2, ew, use_ew)
-    mat_r_mg, _ = _material_mg_eg(3, ew, use_ew)
-    mat_q_mg, _ = _material_mg_eg(4, ew, use_ew)
-    w_npm = (cnt_1 * mat_n_mg + cnt_2 * mat_b_mg + cnt_3 * mat_r_mg + cnt_4 * mat_q_mg)
-    b_npm = (cnt_7 * mat_n_mg + cnt_8 * mat_b_mg + cnt_9 * mat_r_mg + cnt_10 * mat_q_mg)
-    npm = w_npm + b_npm
-    midgame_limit, endgame_limit = _phase_limits_from_material(
-        mat_n_mg, mat_b_mg, mat_r_mg, mat_q_mg
-    )
-    npm_clamped = npm
-    if npm_clamped < endgame_limit:
-        npm_clamped = endgame_limit
-    elif npm_clamped > midgame_limit:
-        npm_clamped = midgame_limit
-    phase_denominator = midgame_limit - endgame_limit
-    if phase_denominator <= 0:
-        phase = PHASE_MIDGAME
+        mat_mg, mat_eg, npm, phase = probe_material_table(
+            cnt_0, cnt_1, cnt_2, cnt_3, cnt_4,
+            cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, search_context,
+        )
+        mg_score = np.int32(psqt_mg + mat_mg)
+        eg_score = np.int32(psqt_eg + mat_eg)
     else:
-        phase = ((npm_clamped - endgame_limit) * PHASE_MIDGAME) // phase_denominator
+        mat_1_mg, _ = _material_mg_eg(1, ew, use_ew)
+        mat_2_mg, _ = _material_mg_eg(2, ew, use_ew)
+        mat_3_mg, _ = _material_mg_eg(3, ew, use_ew)
+        mat_4_mg, _ = _material_mg_eg(4, ew, use_ew)
 
-    # --- Material Imbalance ---
-    mg_imb, eg_imb = compute_imbalance(
-        cnt_0, cnt_1, cnt_2, cnt_3, cnt_4,
-        cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, use_ew)
-    mg_score += mg_imb
-    eg_score += eg_imb
+        mg_0, eg_0, cnt_0_raw = _process_piece_score_and_count(0, piece_bbs[0], True, ew, use_ew)
+        mg_1, eg_1, cnt_1_raw = _process_piece_score_and_count(1, piece_bbs[1], True, ew, use_ew)
+        mg_2, eg_2, cnt_2_raw = _process_piece_score_and_count(2, piece_bbs[2], True, ew, use_ew)
+        mg_3, eg_3, cnt_3_raw = _process_piece_score_and_count(3, piece_bbs[3], True, ew, use_ew)
+        mg_4, eg_4, cnt_4_raw = _process_piece_score_and_count(4, piece_bbs[4], True, ew, use_ew)
+        mg_5 = PST_MG[5, white_king_sq] + MG_MATERIAL_VALUES[5]
+        eg_5 = PST_EG[5, white_king_sq] + EG_MATERIAL_VALUES[5]
+
+        mg_6, eg_6, cnt_6_raw = _process_piece_score_and_count(0, piece_bbs[6], False, ew, use_ew)
+        mg_7, eg_7, cnt_7_raw = _process_piece_score_and_count(1, piece_bbs[7], False, ew, use_ew)
+        mg_8, eg_8, cnt_8_raw = _process_piece_score_and_count(2, piece_bbs[8], False, ew, use_ew)
+        mg_9, eg_9, cnt_9_raw = _process_piece_score_and_count(3, piece_bbs[9], False, ew, use_ew)
+        mg_10, eg_10, cnt_10_raw = _process_piece_score_and_count(4, piece_bbs[10], False, ew, use_ew)
+        mg_11 = -(PST_MG[5, black_king_sq ^ 56] + MG_MATERIAL_VALUES[5])
+        eg_11 = -(PST_EG[5, black_king_sq ^ 56] + EG_MATERIAL_VALUES[5])
+
+        cnt_0 = np.int32(cnt_0_raw)
+        cnt_1 = np.int32(cnt_1_raw)
+        cnt_2 = np.int32(cnt_2_raw)
+        cnt_3 = np.int32(cnt_3_raw)
+        cnt_4 = np.int32(cnt_4_raw)
+        cnt_5 = np.int32(1)
+        cnt_6 = np.int32(cnt_6_raw)
+        cnt_7 = np.int32(cnt_7_raw)
+        cnt_8 = np.int32(cnt_8_raw)
+        cnt_9 = np.int32(cnt_9_raw)
+        cnt_10 = np.int32(cnt_10_raw)
+        cnt_11 = np.int32(1)
+
+        mg_score = np.int32(mg_0 + mg_1 + mg_2 + mg_3 + mg_4 + mg_5 + mg_6 + mg_7 + mg_8 + mg_9 + mg_10 + mg_11)
+        eg_score = np.int32(eg_0 + eg_1 + eg_2 + eg_3 + eg_4 + eg_5 + eg_6 + eg_7 + eg_8 + eg_9 + eg_10 + eg_11)
+
+        piece_counts = (cnt_0, cnt_1, cnt_2, cnt_3, cnt_4, cnt_5, cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, cnt_11)
+
+        # Game phase from non-pawn material (runtime N/B/R/Q MG values when use_ew)
+        w_npm = (cnt_1 * mat_1_mg + cnt_2 * mat_2_mg + cnt_3 * mat_3_mg + cnt_4 * mat_4_mg)
+        b_npm = (cnt_7 * mat_1_mg + cnt_8 * mat_2_mg + cnt_9 * mat_3_mg + cnt_10 * mat_4_mg)
+        npm = np.int32(w_npm + b_npm)
+        midgame_limit, endgame_limit = _phase_limits_from_material(
+            mat_1_mg, mat_2_mg, mat_3_mg, mat_4_mg
+        )
+        npm_clamped = npm
+        if npm_clamped < endgame_limit:
+            npm_clamped = endgame_limit
+        elif npm_clamped > midgame_limit:
+            npm_clamped = midgame_limit
+        phase_denominator = midgame_limit - endgame_limit
+        if phase_denominator <= 0:
+            phase = np.int32(PHASE_MIDGAME)
+        else:
+            phase = np.int32(((npm_clamped - endgame_limit) * PHASE_MIDGAME) // phase_denominator)
+
+        # --- Material Imbalance ---
+        mg_imb, eg_imb = compute_imbalance(
+            cnt_0, cnt_1, cnt_2, cnt_3, cnt_4,
+            cnt_6, cnt_7, cnt_8, cnt_9, cnt_10, ew, use_ew)
+        mg_score = np.int32(mg_score + mg_imb)
+        eg_score = np.int32(eg_score + eg_imb)
 
     # --- Lazy Evaluation Checkpoint ---
     if lazy:
@@ -1647,6 +1759,11 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
         else:
             final_score = _trunc_div(mg_score * phase + eg_score * (MAX_PHASE - phase), MAX_PHASE)
         val = np.int32(final_score) if side_to_move == 0 else np.int32(-final_score)
+        val = _apply_rule50_damping(val, game_state)
+        if val >= VALUE_KNOWN_WIN:
+            val = np.int32(VALUE_KNOWN_WIN - 1)
+        elif val <= -VALUE_KNOWN_WIN:
+            val = np.int32(-VALUE_KNOWN_WIN + 1)
         return val, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
 
     # --- 4. Pawn Structure (Cached or Uncached) ---
@@ -1663,7 +1780,7 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
          white_mg_shield, white_eg_shield, black_mg_shield, black_eg_shield,
          w_passed, b_passed,
          white_pawn_attacks_span, black_pawn_attacks_span) = evaluate_pawn_structure(
-             piece_bbs, castling_rights, _DUMMY_EW, False)
+             piece_bbs, castling_rights, ew, use_ew)
     mg_score += mg_pawn_structure
     eg_score += eg_pawn_structure
 
@@ -1681,6 +1798,11 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
         else:
             final_score = _trunc_div(mg_score * phase + eg_score * (MAX_PHASE - phase), MAX_PHASE)
         val = np.int32(final_score) if side_to_move == 0 else np.int32(-final_score)
+        val = _apply_rule50_damping(val, game_state)
+        if val >= VALUE_KNOWN_WIN:
+            val = np.int32(VALUE_KNOWN_WIN - 1)
+        elif val <= -VALUE_KNOWN_WIN:
+            val = np.int32(-VALUE_KNOWN_WIN + 1)
         return val, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
 
     # --- Compute Attacks, Mobility, Threats (Optimized Single Pass) ---
@@ -1692,8 +1814,9 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
      black_knight_attacks, black_bishop_attacks, black_rook_attacks, black_queen_attacks,
      w_attacker_weight, w_attacker_count, w_king_attacks_count,
      b_attacker_weight, b_attacker_count, b_king_attacks_count,
-     white_king_zone, black_king_zone, mg_mobility_pure) = evaluate_attacks_mobility_threats(
-         piece_bbs, occupancy_bbs, white_king_sq, black_king_sq, white_pawn_attacks_span, black_pawn_attacks_span, castling_rights)
+     white_king_zone, black_king_zone, mg_mobility_pure) = _evaluate_attacks_mobility_threats_ew(
+         piece_bbs, occupancy_bbs, white_king_sq, black_king_sq,
+         white_pawn_attacks_span, black_pawn_attacks_span, castling_rights, ew, use_ew)
 
     # --- 4.5 Passed Pawns (Dynamic Evaluation) ---
     mg_passed, eg_passed, passed_count = evaluate_passed_pawns(
@@ -1737,9 +1860,9 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
     eg_score += eg_threats
 
     # --- 8.5 Space Evaluation ---
-    mg_space = evaluate_space(
+    mg_space = _evaluate_space_ew(
         piece_bbs, white_attacks, black_attacks,
-        white_pawn_attacks, black_pawn_attacks, piece_counts, npm,
+        white_pawn_attacks, black_pawn_attacks, piece_counts, npm, ew, use_ew,
     )
     mg_score += mg_space
 
@@ -1764,10 +1887,13 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy: bool, sea
     tempo = _ew_get(ew, use_ew, _EW_TEMPO, TEMPO_BONUS)
 
     # --- 11. Return side-relative score ---
-    if side_to_move == 0:  # White's turn
-        return np.int32(final_score + tempo), pinned_white, pinned_black
-    else:  # Black's turn
-        return np.int32(-final_score + tempo), pinned_white, pinned_black
+    res_score = final_score + tempo if side_to_move == 0 else -final_score + tempo
+    res_score = _apply_rule50_damping(res_score, game_state)
+    if res_score >= VALUE_KNOWN_WIN:
+        res_score = VALUE_KNOWN_WIN - 1
+    elif res_score <= -VALUE_KNOWN_WIN:
+        res_score = -VALUE_KNOWN_WIN + 1
+    return np.int32(res_score), pinned_white, pinned_black
 
 
 def evaluate_position(piece_bbs, occupancy_bbs, game_state, lazy: bool = False):
