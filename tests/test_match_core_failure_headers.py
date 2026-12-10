@@ -1,6 +1,9 @@
 import unittest
 
-from tools.match_core import SearchLimit, _export_pgn, _set_node_comment, play_game
+from types import SimpleNamespace
+from unittest import mock
+import numpy as np
+from tools.match_core import InProcessEngine, SearchLimit, _export_pgn, _set_node_comment, play_game
 import chess
 import chess.pgn
 
@@ -52,6 +55,27 @@ class TestMatchCoreFailureHeaders(unittest.TestCase):
         _set_node_comment(child, 'd=12, eval=+0.15, n=1000, t=5ms')
         pgn_text = _export_pgn(game)
         self.assertIn('{ d=12, eval=+0.15, n=1000, t=5ms }', pgn_text)
+
+    def test_inprocess_engine_reports_total_nodes_including_qnodes(self):
+        fake_ctx = SimpleNamespace(eval_weights=np.zeros(1, dtype=np.int32))
+        fake_factory = SimpleNamespace(
+            name='Fake',
+            threads=1,
+            max_ply=64,
+            no_move=0,
+            constants=SimpleNamespace(),
+            parse_fen=lambda _fen: ([], [], [0, 0, 0, 0, 12345]),
+            move_to_uci=lambda _mv: 'e2e4',
+            search=lambda *a, **kw: (123, 25, 30000, 20000, 100, 14),
+            _apply_runtime_search_overrides=lambda _ctx: None,
+            _set_namespace_eval_weights=lambda _ctx: None,
+        )
+        eng = InProcessEngine(fake_factory, fake_ctx)
+        with mock.patch('tools.match_core._reset_context'):
+            eng.new_game(None)
+        move, info = eng.get_move(SearchLimit(nodes=50000))
+        self.assertEqual(move.uci(), 'e2e4')
+        self.assertIn('n=50000,', info)
 
 
 if __name__ == '__main__':

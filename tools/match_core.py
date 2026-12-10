@@ -771,7 +771,7 @@ class InProcessEngine:
         elapsed_ms = max(1, int((time.perf_counter() - started) * 1000.0))
         if not isinstance(result, (tuple, list)) or len(result) < 6:
             raise EngineError(f"{self.name} returned an invalid search result")
-        encoded, score, nodes, _qnodes, _tt_hits, depth = result[:6]
+        encoded, score, nodes, qnodes, _tt_hits, depth = result[:6]
         encoded = int(encoded)
         if encoded == 0 or encoded == self.factory.no_move:
             raise EngineError(f"{self.name} returned no best move")
@@ -783,7 +783,7 @@ class InProcessEngine:
             move = chess.Move.from_uci(uci)
         except ValueError as exc:
             raise EngineError(f"{self.name} produced invalid internal move {uci!r}") from exc
-        nodes_i = int(nodes)
+        nodes_i = int(nodes) + int(qnodes)
         nps = int(nodes_i * 1000 / elapsed_ms)
         info = (
             f"d={int(depth)}, eval={int(score) / 100:+.2f}, n={nodes_i}, "
