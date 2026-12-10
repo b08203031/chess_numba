@@ -1637,7 +1637,7 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
             razor_score, child_q_nodes = _call_qs_sym(pb_ptr, ob_ptr, gs_ptr, np.int32(alpha), np.int32(beta), np.int32(ply), search_context, _i32(0), _b_false())
             return _preloop_ret(ns, razor_score, NO_MOVE, nodes_searched, quiescence_nodes + child_q_nodes, tt_hits)
         if depth <= RFP_MAX_DEPTH and not tt_pv and (tt_move == NO_MOVE or tt_capture) and not is_win(tt_refined_eval) and not is_loss(beta):
-            rfp_margin = (RFP_BASE_MULT + (RFP_NO_TT_PENALTY if not tt_hit else 0)) * max(1, depth - (1 if improving else 0))
+            rfp_margin = (RFP_BASE_MULT + (RFP_NO_TT_PENALTY if not tt_hit else 0)) * max(0, depth - (1 if improving else 0))
             if tt_refined_eval - rfp_margin >= beta:
                 w_beta = np.int64(RFP_SCORE_BETA_WEIGHT)
                 rfp_val = np.int32(trunc_div(w_beta * np.int64(beta) + (np.int64(1024) - w_beta) * np.int64(tt_refined_eval), np.int64(1024)))

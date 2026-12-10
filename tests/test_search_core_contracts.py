@@ -538,7 +538,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         self.assertIn('RFP_MAX_DEPTH = 16', constants)
         self.assertIn('RFP_BASE_MULT = 150', constants)
         self.assertIn('RFP_NO_TT_PENALTY = -20', constants)
-        self.assertIn('RFP_SCORE_BETA_WEIGHT = 661', constants)
+        self.assertIn('RFP_SCORE_BETA_WEIGHT = 412', constants)
 
         preloop_start = search.index('def _search_preloop_prune_raw(')
         preloop_end = search.index('def _search_lmr_research_raw(', preloop_start)

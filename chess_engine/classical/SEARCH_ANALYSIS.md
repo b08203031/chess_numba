@@ -145,7 +145,7 @@ P3 的診斷分成三條 opt-in funnel：
 *   **邏輯（Wave 4-10 / Track 2B #5 對齊 SF19）**：
     *   適用於 `!is_pv && !tt_pv && depth <= RFP_MAX_DEPTH (16) && (tt_move == NO_MOVE || tt_capture) && !is_win(tt_refined_eval) && !is_loss(beta)`。
     *   邊界：`rfp_margin = (RFP_BASE_MULT + (RFP_NO_TT_PENALTY if not tt_hit else 0)) * max(0, depth - (1 if improving else 0))`（`RFP_BASE_MULT = 150`、`RFP_NO_TT_PENALTY = -20`，`d = 1` 且 `improving` 時允許 `margin = 0`）。
-    *   回傳混和分：`trunc_div(661 * beta + 363 * tt_refined_eval, 1024)`（`RFP_SCORE_BETA_WEIGHT = 661`）。
+    *   回傳混和分：`trunc_div(w_beta * beta + (1024 - w_beta) * tt_refined_eval, 1024)`（Wave 4-10 採用 `RFP_SCORE_BETA_WEIGHT = 661` 並已同步基準；Wave 4-11 正對測 `412` vs `661`）。
 
 ### 4.3 剃刀剪枝 (Razoring)
 *   **理念**：如果在極淺的深度下靜態估值顯著低於 Alpha，我們假設該分支無法挽回，提前進入靜態搜尋以節省時間。

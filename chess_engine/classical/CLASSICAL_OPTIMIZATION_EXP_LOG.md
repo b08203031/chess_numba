@@ -1504,7 +1504,32 @@
   * **完整 EPD 解題**：
     * `@ D12`：Tactical `164/240 (16.77M) → 160/240 (11.03M, -34.24%)`；Fortress **`8/154 (9.73M) → 9/154 (7.01M, -27.96%)`**。
     * `@ 300k n`：Tactical **`177/240 (mean_d 16.26) → 178/240 (mean_d 17.45, +1.19 ply)`**；Fortress `13/154 (mean_d 17.70) → 11/154 (mean_d 19.01, +1.30 ply)`。
-* **處置（🧪 待 Colab 實戰驗收）**：因 `d=1 improving` 與對流邊界使 D13 節點劇降 `30.96%`、等節點深度暴增 `+1.23 ply`（固定深度 D12 戰術微降 4 題但 300k n 反超回 `178/240`），須由 **Colab 長時／高局數 SPRT** 驗證實戰淨 Elo 後再決定是否接納並同步 `classical_old/`。
+* **Colab 實戰驗收（[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)，`2T vs 2T, 500ms, TT 64 MB`，vs Wave 4-9 `classical_old/`）**：
+  * **總戰績（`236` 局 / `118` 對）**：**`48W - 162D - 26L`**（`129.0 / 236 = 54.7%`，淨勝 **`+22` 局**）。
+  * **相對 Elo**：**`+32.5 ± 24.7`（`95% CI [+7.8, +57.2]`）**、`SPRT[0, 5] LLR = +1.02`。
+  * **處置**：✅ **已正式接納並由使用者同步至 [`classical_old/`](../classical_old/)**（`RFP_MAX_DEPTH=16`, `RFP_BASE_MULT=150`, `RFP_NO_TT_PENALTY=-20`, `RFP_SCORE_BETA_WEIGHT=661`, `d=1 improving`）成為新衛冕基準。
+
+---
+
+## Wave 4-11：`RFP_SCORE_BETA_WEIGHT` 單軸比較（`412` vs `661`，2026-12-10，待 Colab 對戰驗收）
+
+> **對照基準**：已同步之 Wave 4-10 [`classical_old/`](../classical_old/)（`RFP_SCORE_BETA_WEIGHT = 661`）。本輪僅調整單一常數 `RFP_SCORE_BETA_WEIGHT: 661 → 412`（沿用先前記錄之歷史較佳混合權重），檢驗是否較 `661` 進一步改善戰術解題與實戰 Elo。
+
+### 1. 修改內容
+* **[`constants.py`](constants.py) 與 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)**：`RFP_SCORE_BETA_WEIGHT` 由 `661` 改為 `412`（其餘 `RFP_MAX_DEPTH=16`、`RFP_BASE_MULT=150`、`RFP_NO_TT_PENALTY=-20` 與 `search.py` 皆與 `classical_old/` 完全一致）。
+* **[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)**：更新 `test_track2b5_convective_rfp_alignment` 斷言為 `RFP_SCORE_BETA_WEIGHT = 412`。
+
+### 2. 驗證與預診斷數據（vs Wave 4-10 `661`）
+* **JIT 預編譯**：`parallel_warmup --workers 8` **`37.94s | cache_files=312 (15.10 MiB) | warnings=0`**。
+* **單元測試**：`pytest tests/test_search.py tests/test_search_core_contracts.py tests/test_tournament_threads.py tests/test_match_core_failure_headers.py tests/test_texel_parameterization.py -q` → **`67 passed in 18.45s`**。
+* **長序列與 EPD 預診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`）**：
+  * **`48×24 @ D13`（保留 TT）**：Old (`661`) `46,270,853 nodes (6.5s)` → `prod` **`Total = -1.98% (5.8s)`**、`gm = 0.9856`、`gm_ply = 0.9779`、`W/L = 563/517`（`Early = -4.14%`, `Mid = +0.30%`, `Late = -1.88%`）。
+  * **`16×24 @ 300k n` 暖序列（`n = 384` plies）**：Old (`661`) `mean_d = 18.26 (NPS 924,383)` → `New (412)` `mean_d = 18.19 (NPS 939,667, +1.7%)`（`paired Δd = -0.068 ± 0.139`）。
+  * **完整 EPD 解題**：
+    * `@ D12`：Tactical **`160/240 (11.03M) → 164/240 (11.19M, +1.50%)`**（**`+4` 題**，補回先前 `661` 所失戰術題！）；Fortress `9/154 (7.01M) → 8/154 (6.33M, -9.64%)`。
+    * `@ 300k n`：Tactical **`178/240 (mean_d 17.45) → 180/240 (mean_d 17.36)`**（**`+2` 題**）；Fortress `11/154 (mean_d 19.01) → 11/154 (mean_d 18.77)`。
+* **處置（🧪 待 Colab 實戰驗收）**：`412` 在預診斷全面補回 Tactical 題數（`D12 +4`、`300k n +2`）且 D13 節點精簡 `-1.98%`，已提交並推送供 Colab 對戰決斷 `412 vs 661`。
+
 
 
 
