@@ -1,6 +1,13 @@
 import unittest
 
-from tools.match_core import SearchLimit, play_game
+from tools.match_core import SearchLimit, _export_pgn, _set_node_comment, play_game
+import chess
+import chess.pgn
+
+
+class _V2CommentNode:
+    def __init__(self):
+        self.comments = []
 
 
 class _FailingEngine:
@@ -33,6 +40,18 @@ class TestMatchCoreFailureHeaders(unittest.TestCase):
         self.assertEqual(result.pgn.headers['Result'], '0-1')
         self.assertEqual(result.pgn.headers['FailurePly'], '1.')
         self.assertEqual(result.pgn.headers['Failure'], 'Failing: RuntimeError: boom with detail')
+
+    def test_set_node_comment_supports_python_chess_v1_and_v2(self):
+        v2_node = _V2CommentNode()
+        _set_node_comment(v2_node, 'd=12, eval=+0.15, n=1000, t=5ms')
+        self.assertEqual(v2_node.comments, ['d=12, eval=+0.15, n=1000, t=5ms'])
+        self.assertFalse(hasattr(v2_node, 'comment'))
+
+        game = chess.pgn.Game()
+        child = game.add_variation(chess.Move.from_uci('e2e4'))
+        _set_node_comment(child, 'd=12, eval=+0.15, n=1000, t=5ms')
+        pgn_text = _export_pgn(game)
+        self.assertIn('{ d=12, eval=+0.15, n=1000, t=5ms }', pgn_text)
 
 
 if __name__ == '__main__':

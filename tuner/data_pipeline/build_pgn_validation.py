@@ -161,7 +161,7 @@ def _parse_single_pgn_file(
             ply = 0
             for node in game.mainline():
                 move = node.move
-                comment = node.comment or ""
+                comment = " ".join(node.comments) if hasattr(node, "comments") else (node.comment or "")
                 if ply >= min_ply:
                     eval_match = _EVAL_RE.search(comment)
                     eval_token = eval_match.group(1) if eval_match else None

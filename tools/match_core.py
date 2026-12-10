@@ -1112,6 +1112,22 @@ def _failure_header(engine: object, exc: BaseException) -> str:
     return f"{getattr(engine, 'name', 'engine')}: {detail}"[:240]
 
 
+def _set_node_comment(node: chess.pgn.GameNode, comment: str) -> None:
+    """Attach a PGN move comment across both python-chess 1.x and 2.x."""
+    if hasattr(node, "comments"):
+        node.comments = [comment]
+    else:
+        node.comment = comment
+
+
+def _export_pgn(game: chess.pgn.Game) -> str:
+    """Serialize a PGN game with headers, variations, and move comments enabled."""
+    exporter = chess.pgn.StringExporter(
+        headers=True, variations=True, comments=True, columns=None
+    )
+    return game.accept(exporter)
+
+
 def play_game(
     white_engine: object,
     black_engine: object,
@@ -1193,7 +1209,7 @@ def play_game(
         board.push(move)
         node = node.add_variation(move)
         if info:
-            node.comment = info
+            _set_node_comment(node, info)
         for engine, loses_as_white in ((white_engine, True), (black_engine, False)):
             try:
                 engine.push(move_uci)
@@ -1517,8 +1533,8 @@ def run_stage(
                             losses += 1
                         else:
                             draws += 1
-                    pgn_stream.write(str(pair.game_a.pgn) + "\n\n")
-                    pgn_stream.write(str(pair.game_b.pgn) + "\n\n")
+                    pgn_stream.write(_export_pgn(pair.game_a.pgn) + "\n\n")
+                    pgn_stream.write(_export_pgn(pair.game_b.pgn) + "\n\n")
                     pgn_stream.flush()
                     print(pair.game_a.log + pair.game_b.log, end="", flush=True)
 
