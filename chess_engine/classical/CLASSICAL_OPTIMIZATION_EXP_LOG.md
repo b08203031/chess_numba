@@ -34,7 +34,11 @@
 | **Wave 3-6 (`S-7`)** | 2026-11-29 | 18 組消融 + 5 點掃描後採單贏項 **`S-7a`**：TT fail-high 對早期安靜前步（`mc < 5`）追加 5 槽連續歷史懲罰 `TT_CUT_PRIOR_QUIET_MALUS = 1100`；抽出共用 `update_continuation_histories_all`（捨棄 `S-7b..e` 膨脹項） | **120 FENs 多核 D15 `32.29M → 30.49M`（`-5.59%`, `gm=0.9818`, `61W/58L/1T`）**；**24×8 D12 暖序列 `17.88M → 17.40M`（`-2.70%`, `gm=0.9722`）**；300k 平均深度 `16.80 → 16.75`（`-0.05 ply`） | **146 / 146** 測試全過（13 套件 `14.604s`）；`warm_import = 5.93s` / `warmup_search_jit = 0.19s` / 各 `1` 過載 / `0` `.numba.unresolved$`；**Colab `400k nodes` 412 局（206 對）`New 224.5 - 187.5 Old`（`83W 283D 46L`, `54.49%`, `Elo=+31.29 ± 18.58`, CI `[+12.78, +49.98]`, `SPRT[0,+10]=+2.96` H1 Accepted, `mean_d 18.00 vs 17.55 (+0.44 ply) p=3.80e-37`, NPS `-0.1% p=0.775`）；已同步 `classical_old/`** | ✅ **SPRT H1 通過 & 已同步基準** |
 | **Wave 3-7 (`S-9a`)** | 2026-11-30 | 24 + 18 組消融後採 SF19 對局歷史衰減（`search.cpp:326-330`）：`ht/bh * 729 // 1024`、`low_ply_history.fill(102)`、跨步保留 `continuation/capture/pawn` 歷史（捨棄膨脹之 `GOOD_QUIET_THRESHOLD`/深度部分排序） | **120 FENs 多核 D15 `30.49M → 29.51M`（`-3.21%`, Open `-4.95% gm=0.9609`）**；**24×8 D12 暖序列 `17.40M → 16.74M`（`-3.78%`, `gm=0.9622`）**；**300k 平均深度 `16.75 → 16.85`（`+0.10 ply`）** | **162 / 162** 測試全過（14 套件 `6.009s`）；`warm_import = 6.01s` / `warmup_search_jit = 0.17s` / `0` `.numba.unresolved$`；**Colab `300k nodes` 1,218 局（609 對）`256W 745D 217L`（`51.60%`, `Elo=+11.13 ± 11.93`, CI `[-0.79, +23.08]`, `[-5,0]=+1.84`, `[0,+10]=+1.66`, `mean_d +0.45 ply`）；使用者拍板提前接納並已同步 [`classical_old/`](../classical_old/) 作為 `S-9b` 基準** | ✅ **提前接納 & 已同步基準** |
 | **Wave 3-8 (`S-9b`)** | 2026-11-30 | 針對 `variant_ab` 消融發現 `lph.fill(102)` 導致戰術掉題（`164→152/240`, `lph=0` McNemar `p=0.0357`）與 `-1238` 未減半推高歷史剪枝，改採 `s9a_pawn_half_lph0`：`LOW_PLY_HISTORY_AGE_RESET = 0` + `pawn_history // 2`（維持 `ht/bh * 729//1024` 與 `cont/cap` 0% 衰減） | 相對 `S-9a` 基準：**48×24 D13 長暖序列 `84.48M → 79.18M`（`-6.27%`, `gm=0.9508`, Late `-7.71%`）**；**240 題戰術 EPD @ D12 `152/240 → 164/240`（`+12` 題，與舊全半衰基準 `0/0` 無退化）**；**154 題要塞 EPD `8/154 → 9/154`** | **167 / 167** 測試全過（15 套件 `25.690s`）；`warm_import = 6.66s` / `warmup_search_jit = 0.25s` / `0` `.numba.unresolved$`；**Colab `400k nodes` 4,774 局（2,387 對）`880W 3036D 858L`（`50.2%`, `Elo=+1.6 ± 5.9`, 單局 `[-5,0]=+2.23`, `[-5,+5]=+1.74`, `[-3,+3]=+1.04`）；使用者拍板接納並已同步 [`classical_old/`](../classical_old/) 作為 `S-12` 基準** | ✅ **接納 & 已同步基準** |
-| **Wave 3-9 (`S-12`)** | 2026-12-01 | 12 組單編譯消融後僅採雙贏／安全子軸 **`S-12a + S-12c`**：Post-NMP `improving \|= static >= beta` 及 `_value_from_tt` 高 50 步將死分降級至 `±VALUE_KNOWN_WIN`（含 QS `not is_win/is_loss` 守衛）；淘汰掉題／膨脹之 `S-12b`（`opp_worsening` / `abs(corr)`） | 相對 `S-9b` 基準：**48×24 D13 長暖序列 `-0.76%`（`gm=0.9922`, Late `-8.86%`）**；**240 題戰術 EPD @ D12 `164/240 → 168/240`（`+4` 題，節點 `-1.65%`）**；**600 盤面 D6 遺忘解法 `101 → 95`（解出 `152 → 156/388`）** | **170 / 170** 測試全過（15 套件 `23.037s`）；`warm_import = 5.54s` / `warmup_search_jit = 0.21s` / 6 函式各 `1` 過載 / `0` `.numba.unresolved$`；**待 Colab `S-12 vs S-9b` SPRT** | ⏳ **待 Colab SPRT** |
+| **Wave 3-9 (`S-12`)** | 2026-12-01 | 12 組單編譯消融後僅採雙贏／安全子軸 **`S-12a + S-12c`**：Post-NMP `improving \|= static >= beta` 及 `_value_from_tt` 高 50 步將死分降級至 `±VALUE_KNOWN_WIN`（含 QS `not is_win/is_loss` 守衛）；淘汰掉題／膨脹之 `S-12b`（`opp_worsening` / `abs(corr)`） | 相對 `S-9b` 基準：**48×24 D13 長暖序列 `-0.76%`（`gm=0.9922`, Late `-8.86%`）**；**240 題戰術 EPD @ D12 `164/240 → 168/240`（`+4` 題，節點 `-1.65%`）**；**600 盤面 D6 遺忘解法 `101 → 95`（解出 `152 → 156/388`）** | **170 / 170** 測試全過（15 套件 `23.037s`）；`warm_import = 5.54s` / `warmup_search_jit = 0.21s` / 6 函式各 `1` 過載 / `0` `.numba.unresolved$`；經後續 Route A / C-1～C-4 演進取代 | ✅ **已演進整併** |
+| **Wave 4-9 (`Track 2B #6`)** | 2026-12-09 | Quiet FP 改以 `lmrDepth < 12` 門控（`FP_MAX_LMR_DEPTH=12`）、移除 Step 14/15 `PRUNING_SHALLOW_DEPTH=12` 硬上限、LMP 觸發後 `skip_quiets`；`parallel_warmup`／`tournament` 預設 `--workers 8` | `48×24 D13` `-3.35%`（`gm=0.9684`）；`16×24 300k n` `mean_d 16.99→17.02`, `NPS +11.8%`；300k Fortress `9→13/154` | **63 passed**；`perft d5` **5/5**；**本機 `250ms` 300 局 `67W-192D-41L`（`54.3%`, `+30.19 ± 23.52 Elo`, `+0.35 ply`, `NPS +7.6%`）**；已同步 `classical_old/`（`29c6a76`） | ✅ **已接納並同步基準** |
+| **Wave 4-10 (`Track 2B #5`)** | 2026-12-10 | 對流 RFP 對齊：`RFP_MAX_DEPTH=16`, `RFP_BASE_MULT=150`, `RFP_NO_TT_PENALTY=-20`, `RFP_SCORE_BETA_WEIGHT=661`, `d=1` `max(0, depth - imp)` | `48×24 D13` **`-30.96%`**（`gm=0.7193`）；`300k n` **`+1.232 ± 0.141 ply`**；D12 Fortress `8→9/154`、Tactical `164→160/240` | **64 passed**；**Colab `2T 500ms` 490 局 `103W-342D-45L`（`55.92%`, `+41.32 ± 16.09 Elo`, `nElo +79.76`, `SPRT[0,10]=+5.51 / [0,5]=+2.95 H1 ✅`）** | ✅ **SPRT H1 通過** |
+| **Wave 4-11 (`412 vs 661`)** | 2026-12-10 | 單軸對測 `RFP_SCORE_BETA_WEIGHT = 412`（`classical/`）vs `661`（`classical_old/`），決斷後統一兩者為 `412` | 相對 `661`：`48×24 D13` `-1.98%`、`NPS +1.7%`；D12 Tactical `160→164/240 (+4)`、300k Tactical `178→180/240 (+2)` | **Colab `2T 500ms` 954 局 `136W-685D-133L`（`50.16%`, `+1.1 ± 11.7 Elo`, `SPRT[0,5]=-0.21` 持平）**；採 `412` 統一新舊引擎（補回戰術解題） | ✅ **已統一基準 (`412`)** |
+| **Wave 4-12 (`Track 2B #9`)** | 2026-12-10 | TT fail-high 安靜著法獎勵收斂至 SF19 `min(112 * depth, 695)`（`TT_FH_BONUS_SCALE = 112`, `TT_FH_BONUS_CAP = 695`） | 相對 `412` 統一基準：`48×24 D13` `+3.24%`（`gm=1.0202`, `W/L=534/534`）；`16×24 300k n` `mean_d 18.19→18.16 (-0.031 ± 0.130)` | **68 passed**（`19.36s`）；`0` warnings / `0` `.numba.unresolved$`；**300k Tactical `180→191/240 (+11)`、`+0.18 ply`、`NPS +2.1%`；Fortress `11→14/154 (+3)`、`+0.22 ply`** | ⏳ **待 Colab SPRT** |
 
 ---
 
@@ -1505,13 +1509,15 @@
     * `@ D12`：Tactical `164/240 (16.77M) → 160/240 (11.03M, -34.24%)`；Fortress **`8/154 (9.73M) → 9/154 (7.01M, -27.96%)`**。
     * `@ 300k n`：Tactical **`177/240 (mean_d 16.26) → 178/240 (mean_d 17.45, +1.19 ply)`**；Fortress `13/154 (mean_d 17.70) → 11/154 (mean_d 19.01, +1.30 ply)`。
 * **Colab 實戰驗收（[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)，`2T vs 2T, 500ms, TT 64 MB`，vs Wave 4-9 `classical_old/`）**：
-  * **總戰績（`236` 局 / `118` 對）**：**`48W - 162D - 26L`**（`129.0 / 236 = 54.7%`，淨勝 **`+22` 局**）。
-  * **相對 Elo**：**`+32.5 ± 24.7`（`95% CI [+7.8, +57.2]`）**、`SPRT[0, 5] LLR = +1.02`。
-  * **處置**：✅ **已正式接納並由使用者同步至 [`classical_old/`](../classical_old/)**（`RFP_MAX_DEPTH=16`, `RFP_BASE_MULT=150`, `RFP_NO_TT_PENALTY=-20`, `RFP_SCORE_BETA_WEIGHT=661`, `d=1 improving`）成為新衛冕基準。
+  * **終局戰績（`490` 局 / `245` 對）**：**`103W - 342D - 45L`**（`274.0 / 490 = 55.92%`，和棋率 `69.80%`；持白 `W64-D165-L16` `59.80%`、持黑 `W39-D177-L29` `52.04%`）。
+  * **Pentanomial `[0, 0.5, 1, 1.5, 2]`**：**`[0, 35, 125, 77, 8]`**（`WW:8 | WD:48 | WL:8 | DW:29 | DD:115 | DL:21 | LW:2 | LD:14`）。
+  * **相對 Elo**：**`+41.32 ± 16.09`（`95% CI [+25.31, +57.51]`）**、`nElo = +79.76 ± 30.76`。
+  * **多模型 SPRT（邊界 `[-2.94, +2.94]`）**：`[0, 10] = +5.51 H1 ✅ (@ 314g)`、`[-3, 3] = +3.77 H1 ✅ (@ 374g)`、`[-5, 0] = +3.33 H1 ✅ (@ 410g)`、`[0, 5] = +2.95 H1 ✅ (@ 490g)`。
+  * **處置**：✅ **已正式接納並進入 Wave 4-11 單軸對測 `RFP_SCORE_BETA_WEIGHT: 412 vs 661`**。
 
 ---
 
-## Wave 4-11：`RFP_SCORE_BETA_WEIGHT` 單軸比較（`412` vs `661`，2026-12-10，待 Colab 對戰驗收）
+## Wave 4-11：`RFP_SCORE_BETA_WEIGHT` 單軸比較（`412` vs `661`，2026-12-10，已決斷統一為 `412`）
 
 > **對照基準**：已同步之 Wave 4-10 [`classical_old/`](../classical_old/)（`RFP_SCORE_BETA_WEIGHT = 661`）。本輪僅調整單一常數 `RFP_SCORE_BETA_WEIGHT: 661 → 412`（沿用先前記錄之歷史較佳混合權重），檢驗是否較 `661` 進一步改善戰術解題與實戰 Elo。
 
@@ -1528,7 +1534,33 @@
   * **完整 EPD 解題**：
     * `@ D12`：Tactical **`160/240 (11.03M) → 164/240 (11.19M, +1.50%)`**（**`+4` 題**，補回先前 `661` 所失戰術題！）；Fortress `9/154 (7.01M) → 8/154 (6.33M, -9.64%)`。
     * `@ 300k n`：Tactical **`178/240 (mean_d 17.45) → 180/240 (mean_d 17.36)`**（**`+2` 題**）；Fortress `11/154 (mean_d 19.01) → 11/154 (mean_d 18.77)`。
-* **處置（🧪 待 Colab 實戰驗收）**：`412` 在預診斷全面補回 Tactical 題數（`D12 +4`、`300k n +2`）且 D13 節點精簡 `-1.98%`，已提交並推送供 Colab 對戰決斷 `412 vs 661`。
+* **Colab 實戰比較（[`tournament_colab_runner_se_multicut copy.ipynb`](../../tournament_colab_runner_se_multicut%20copy.ipynb)，`2T 500ms, TT 64 MB`）**：
+  * **`954` 局（`477` 對）**：`New (412)` **`136W - 685D - 133L`**（`478.5 / 954 = 50.16%`, **`Elo = +1.1 ± 11.7`**, `SPRT[0, 5] LLR = -0.21`），兩者實戰棋力統計持平。
+* **決斷與處置**：✅ **定案保留 `RFP_SCORE_BETA_WEIGHT = 412` 並執行 `python tools/sync_classical_old.py --sync-code` 統一新舊引擎**（`--diff-code` 零差異，同步清除 `classical_old/__pycache__/search.*.nb*` 確保基準重編不殘留 `661` 快取）；實戰無退步（`+1.1 ± 11.7 Elo`）同時取回 `412` 之 D12 `+4`／300k `+2` 戰術解題優勢與 `-1.98%` D13 節點精簡。
+
+---
+
+## Wave 4-12：Track 2B #9 TT Fail-High 安靜著法獎勵收斂（2026-12-10，待 Colab 對戰驗收）
+
+> **對照基準**：已統一為 `RFP_SCORE_BETA_WEIGHT = 412` 之 [`classical_old/`](../classical_old/)（清除陳舊 `search.*.nb*` 後實測重編）。本輪推進 `Track 2B #9` 單軸改動，依舊維持「只送 Colab 對戰驗證、不跑本機對戰」。
+
+### 1. 修改內容
+1. **TT Fail-High 安靜著法歷史獎勵收斂（[`constants.py`](constants.py)、[`search.py`](search.py)、[`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)）**：
+   * 新增 `TT_FH_BONUS_SCALE = 112`、`TT_FH_BONUS_CAP = 695`（對齊 SF19 `search.cpp:884` `std::min(112 * depth, 695)`）。
+   * `_update_tt_fail_high_history` 將 `min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP)`（`min(137 * d, 2026)`）改為 `min(TT_FH_BONUS_SCALE * depth, TT_FH_BONUS_CAP)`，避免未展開子樹的 TT 截斷以滿額 `2026` 過度強化單一安靜著法於 `mainHistory` / `butterflyHistory` / `pawnHistory` / `lowPlyHistory` / `continuationHistory`，降低歷史剪枝與 LMR 過早鎖死戰術反擊的風險。
+2. **合約測試（[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)）**：新增 `test_track2b9_tt_fail_high_bonus_convergence`。
+
+### 2. 驗證與預診斷數據（vs 統一 `412` 基準 [`classical_old/`](../classical_old/)）
+* **JIT 編譯與潔淨度**：`parallel_warmup --workers 8` **`29.71s | cache_files=312 (15.10 MiB) | warnings=0`**；暖重載 `warm_import=16.52s, warmup=0.75s, warnings=0, overloads=[1, 1, 1], unresolved=0`。
+* **單元測試**：`pytest tests/test_search.py tests/test_search_core_contracts.py tests/test_tournament_threads.py tests/test_match_core_failure_headers.py tests/test_texel_parameterization.py -q` → **`68 passed in 19.36s`**（註：`tests/test_search_param_registry.py` 因既有 M5 移除 `TUNE_SIZE` 無法單獨收集，其餘非 GUI 搜尋／合約／比賽與調參測試全數通過）。
+* **長序列與 EPD 預診斷（`python -m diagnostics.long_warm_bench --games 48 --plies 24 --depth 13 --puzzle-depth 12 --nodes-limit 300000 --depth-games 16 --workers 12`）**：
+  * **`48×24 @ D13`（保留 TT）**：Old (`412`) `45,356,723 nodes (7.2s)` → `prod` **`Total = +3.24% (6.9s)`**、`gm = 1.0202`、`gm_ply = 1.0114`、`W/L = 534/534`（`Early = +0.95%`, `Mid = +4.08%`, `Late = +4.79%`）。
+  * **`16×24 @ 300k n` 暖序列（`n = 384` plies）**：Old (`412`) `mean_d = 18.19 (NPS 922,414)` → `New` `mean_d = 18.16 (med 18, NPS 913,286, -1.0%)`（`paired Δd = -0.031 ± 0.130`）。
+  * **完整 EPD 解題**：
+    * `@ D12`：Tactical `164/240 (11,191,220 n) → 162/240 (11,047,706 n, -1.28%)`；Fortress **`8/154 (6,334,567 n) → 9/154 (6,437,409 n, +1.62%)`**。
+    * **`@ 300k n`**：Tactical **`180/240 (mean_d 17.36, NPS 760,324) → 191/240 (mean_d 17.54, Δd=+0.18, NPS 776,161 +2.1%)`**（**`+11` 題**）；Fortress **`11/154 (mean_d 18.77, NPS 787,649) → 14/154 (mean_d 18.99, Δd=+0.22, NPS 775,199 -1.6%)`**（**`+3` 題**）。
+* **下一步**：提交並推送至 `origin/main`，由 Colab 進行 `New (Wave 4-12 Track 2B #9) vs Old (Wave 4-10/11 412)` 實戰 SPRT 驗證。
+
 
 
 

@@ -33,7 +33,7 @@ from chess_engine.classical.constants import (
     PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING, PROBCUT_TT_SHORTCUT_MARGIN, PRUNING_CAPTURE_SEE_MARGIN, PRUNING_CONTINUATION_THRESHOLD, PRUNING_HISTORY_THRESHOLD, PRUNING_QUIET_SEE_MARGIN, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B,
     QS_MOVE_COUNT_LIMIT, QS_SEE_THRESHOLD, QS_SMOOTH_DIV, QS_STANDPAT_SMOOTH_A, QS_STANDPAT_SMOOTH_B, QUEEN, RAZORING_COEFF, RAZORING_MAX_DEPTH, RFP_BASE_MULT, RFP_MAX_DEPTH, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT, ROOK, SCORE_MAX, SCORE_MIN, SCORE_TT_MOVE,
     SINGULAR_DOUBLE_EXT_MIN_DEPTH, SINGULAR_DOUBLE_EXT_MULTIPLIER, SINGULAR_MARGIN_BASE, SINGULAR_MARGIN_DIV, SINGULAR_TTPV_BONUS, SINGULAR_TT_DEPTH_SLACK, STAGE_BAD_CAPTURES, STAGE_BAD_QUIETS, STAGE_DONE, STAGE_GEN_CAPTURES, STAGE_GEN_QUIETS, STAGE_GOOD_CAPTURES,
-    STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH, VALUE_KNOWN_WIN, WHITE,
+    STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_FH_BONUS_CAP, TT_FH_BONUS_SCALE, TT_PENALIZE_MIN_DEPTH, VALUE_KNOWN_WIN, WHITE,
 )
 from chess_engine.classical.debug_utils import log_info
 from chess_engine.classical.engine_types import (
@@ -905,7 +905,7 @@ def _update_tt_fail_high_history(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, tt_move, depth
         tt_off_s = 0 if our_side == WHITE else 6
         tt_aggressor = pc_tt_s if tt_off_s <= pc_tt_s < tt_off_s + 6 else -1
         if tt_aggressor != -1 and ((occupancy_bbs[our_side] & to_bb) == 0):
-            update_quiet_stats_on_tt_hit_raw(ctx_ptr, tt_move, tt_aggressor, tt_to, pawn_key_idx, min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP), ply)
+            update_quiet_stats_on_tt_hit_raw(ctx_ptr, tt_move, tt_aggressor, tt_to, pawn_key_idx, min(TT_FH_BONUS_SCALE * depth, TT_FH_BONUS_CAP), ply)
     if ply > 0:
         tt_prev_m, tt_prev_pc = ss[ply - 1]['move'], ss[ply - 1]['piece']
         if (tt_prev_m != NO_MOVE and tt_prev_pc != -1 and ss[ply - 1]['move_count'] < TT_CUT_PRIOR_QUIET_MAX_MC
