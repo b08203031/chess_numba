@@ -41,7 +41,7 @@ DEFAULT_DRAW_DEPTH_CAP = 40
 # Match the move/comment envelope only. Search fields are parsed separately so
 # adding nps/hashfull or changing field order cannot invalidate the whole move.
 MOVE_COMMENT_RE = re.compile(
-    r"(?<![\d.])(?P<move_num>\d+)\.(?P<black>\.\.)?\s+"
+    r"(?<![\d.])(?P<move_num>\d+)\.(?P<black>\.\.)?\s*"
     r"(?P<san>[^\s{}]+)\s*\{(?P<comment>[^{}]*)\}"
 )
 COMMENT_FIELD_RE = re.compile(
@@ -150,6 +150,8 @@ def parse_pgn(
 
     games_parsed = 0
     draw_games = 0
+    sample_movetext = ""
+    sample_comments: List[str] = []
 
     fen_game_counts: Counter = Counter()
     fen_raw_map: Dict[str, str] = {}
@@ -245,6 +247,13 @@ def parse_pgn(
 
             moves_m = re.search(r"\]\s*\n\s*\n(.*?)$", block, re.DOTALL)
             moves_text = moves_m.group(1).strip() if moves_m else ""
+            if not sample_movetext and moves_text:
+                sample_movetext = moves_text[:300].replace("\n", " ")
+            if len(sample_comments) < 2:
+                for cm in re.finditer(r"\{([^{}]*)\}", block):
+                    sample_comments.append(cm.group(0)[:120].replace("\n", " "))
+                    if len(sample_comments) >= 2:
+                        break
             game_fingerprints[(norm_fen, white_player, black_player, moves_text[:100])] += 1
 
             moves: List[Tuple[str, str, int, str, int, int, int, Optional[int]]] = []
@@ -349,6 +358,8 @@ def parse_pgn(
         "counts": counts,
         "source_files": [str(p) for p in existing_paths],
         "fen_check": fen_check_results,
+        "sample_movetext": sample_movetext,
+        "sample_comments": sample_comments,
     }
     return new_stats, old_stats, by_color, new_mate, old_mate, meta
 
@@ -582,6 +593,19 @@ def analyze_and_plot(
             f"Error: Not enough move data after filters. "
             f"{name1} main moves: {len(new_depths)}, {name2} main moves: {len(old_depths)}"
         )
+        cap = meta["draw_depth_cap"]
+        counts = meta.get("counts", {})
+        for eng in (name1, name2):
+            c = counts.get(eng, empty_counts())
+            print(
+                f"  * {eng}: comments={c['comments_seen']} malformed={c['malformed_comments']} "
+                f"raw={c['raw_moves']} main={c['main_moves']} "
+                f"mate={c['mate_moves']} draw_deep(d>={cap})={c['draw_deep_excluded']}"
+            )
+        if meta.get("sample_comments"):
+            print(f"  * Sample comments: {meta['sample_comments']}")
+        if meta.get("sample_movetext"):
+            print(f"  * Sample movetext: {meta['sample_movetext']}")
         return
 
     new_nps = np.array(new_stats.get("nps", []), dtype=float)
