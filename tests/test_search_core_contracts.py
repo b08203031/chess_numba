@@ -565,6 +565,64 @@ class TestSearchCoreContracts(unittest.TestCase):
         raw_end = search.index('def _search(', raw_start)
         self.assertNotIn('fp_fast_active', search[raw_start:raw_end])
 
+    def test_wave4_15_lazy_pawn_aging_and_low_latency(self):
+        import time
+        import numpy as np
+        from chess_engine.classical.constants import CORRECTION_COLOR_SIZE, CORRECTION_HISTORY_SIZE, MAX_PLY, PAWN_KEY_INDEX, PAWN_HISTORY_MASK
+        from chess_engine.classical.engine_types import PAWN_HIST_UNINIT, RP_PAWN_BG, SearchContext, create_default_search_context
+        from chess_engine.classical.fen_parser import parse_fen
+        from chess_engine.classical.search import _age_history_tables_jit, iterative_deepening_search
+        from chess_engine.classical.transposition_table import create_transposition_table
+
+        # 1. Clean dirty-bucket aging eviction back to clean sentinel
+        ctx_clean = create_default_search_context(tt_mb=1)
+        self.assertEqual(int(ctx_clean.pawn_dirty.sum()), 0)
+        self.assertEqual(int(ctx_clean.raw_ptrs[RP_PAWN_BG]), -1238)
+        ctx_clean.pawn_history[42, 1, 18] = -2  # decays to -1, then 0; meanwhile bg decays toward 0
+        ctx_clean.pawn_dirty[42] = 1
+        for _ in range(12):
+            _age_history_tables_jit(ctx_clean)
+        self.assertEqual(int(ctx_clean.raw_ptrs[RP_PAWN_BG]), 0)
+        self.assertEqual(int(ctx_clean.pawn_dirty[42]), 0)
+
+        # 2. Strict bit-exactness across 15 consecutive searches (sentinel -32768 vs eager -1238)
+        ctx_lazy = create_default_search_context(tt_mb=1)
+        ctx_eager = SearchContext(
+            create_transposition_table(1),
+            np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
+            np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32),
+            np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
+            np.full((8192, 12, 64), -1238, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+        )
+        pb, ob, gs = parse_fen("r1bq1rk1/ppp2ppp/2np1n2/8/1bPNP3/2NB4/PPQ2PPP/R1B1K2R w KQ - 0 1")
+        iterative_deepening_search(pb, ob, gs, 2, {"optimum_time": 0, "maximum_time": 0}, ctx_lazy, verbose=False)
+        iterative_deepening_search(pb, ob, gs, 2, {"optimum_time": 0, "maximum_time": 0}, ctx_eager, verbose=False)
+        ctx_lazy = create_default_search_context(tt_mb=1)
+        ctx_eager = SearchContext(
+            create_transposition_table(1),
+            np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
+            np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32),
+            np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
+            np.full((8192, 12, 64), -1238, dtype=np.int16),
+            np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
+            np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+        )
+        for step in range(15):
+            r_lazy = iterative_deepening_search(pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0}, ctx_lazy, tt_generation=step, verbose=False)
+            r_eager = iterative_deepening_search(pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0}, ctx_eager, tt_generation=step, verbose=False)
+            self.assertEqual((int(r_lazy[0]), int(r_lazy[1]), int(r_lazy[2]), int(r_lazy[3])), (int(r_eager[0]), int(r_eager[1]), int(r_eager[2]), int(r_eager[3])))
+            self.assertEqual(int(PAWN_HIST_UNINIT), -32768)
+            pk = int(gs[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK)
+            self.assertLess(int(ctx_lazy.pawn_dirty.sum()), 8192)
+            _ = pk
+
+        # 3. Short timed search & depth=1 must exit without timer stall
+        t0 = time.perf_counter()
+        iterative_deepening_search(pb, ob, gs, 1, {"optimum_time": 5, "maximum_time": 10}, ctx_lazy, verbose=False)
+        self.assertLess((time.perf_counter() - t0) * 1000.0, 20.0)
+
 
 if __name__ == '__main__':
     unittest.main()

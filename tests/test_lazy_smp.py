@@ -15,6 +15,8 @@ from chess_engine.classical.constants import (
 )
 from chess_engine.classical.core import generate_legal_moves
 from chess_engine.classical.engine_types import (
+    PAWN_HIST_UNINIT,
+    RP_PAWN_BG,
     SearchContext,
     create_smp_helper_context,
     reset_search_context,
@@ -225,7 +227,9 @@ class TestLazySMP(unittest.TestCase):
 
         reset_search_context(helper_ctx)
         self.assertEqual(int(helper_ctx.history_table[0, 0]), 0)
-        self.assertEqual(int(helper_ctx.pawn_history[0, 0, 0]), -1238)
+        self.assertEqual(int(helper_ctx.pawn_history[0, 0, 0]), int(PAWN_HIST_UNINIT))
+        self.assertEqual(int(helper_ctx.pawn_dirty[0]), 0)
+        self.assertEqual(int(helper_ctx.raw_ptrs[RP_PAWN_BG]), -1238)
         self.assertEqual(int(helper_ctx.piece_stack[0]), -1)
         self.assertEqual(np.uint64(helper_ctx.pawn_table_keys[0]), np.uint64(0xFFFFFFFFFFFFFFFF))
 

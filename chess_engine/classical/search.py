@@ -40,7 +40,7 @@ from chess_engine.classical.engine_types import (
     FN_EVAL, FN_LMR, FN_NEXT_MOVE, FN_NMP, FN_POST_HEUR, FN_PROBCUT, FN_PROBCUT_PREP, FN_PRUNE_CAP, FN_PRUNE_QUIET, FN_QS, FN_SCORE_QUIETS, FN_SEARCH, FN_SINGULAR, FN_TT_FH, FN_TT_VERIFY,
     RP_BAD_CAPS, RP_BFLY, RP_CAP_HIST, RP_CA_TRIED, RP_CCORR, RP_CM_TRIED, RP_CONT_HIST, RP_COUNTER, RP_CT_TRIED, RP_CV_TRIED,
     RP_EVAL_SCRATCH, RP_GHIST_COUNT, RP_HIST, RP_KILLER, RP_LIPV, RP_LIPV_LEN, RP_LPH, RP_MCORR, RP_MOVES, RP_NMP_MIN_PLY, RP_NODE_STATE, RP_NODES_ARR,
-    RP_NODES_SEARCHED, RP_NPCORR_B, RP_NPCORR_W, RP_PAWN_HIST, RP_PCORR, RP_PV, RP_QM_TRIED, RP_QP_TRIED, RP_SCORES,
+    RP_NODES_SEARCHED, RP_NPCORR_B, RP_NPCORR_W, RP_PAWN_HIST, RP_PAWN_DIRTY, RP_PAWN_BG, PAWN_HIST_UNINIT, RP_PCORR, RP_PV, RP_QM_TRIED, RP_QP_TRIED, RP_SCORES,
     RP_STOP, RP_TT, RP_TT_GEN, RP_TT_LEN, RP_UNDO, SearchContext, _ctx_ss, _fn_addr, _gs, _ob, _pb, _ptrs, array_data_ptr,
     as_ctx_ptr, carray_from_addr, compile_explicit, create_smp_helper_context, game_state_signature, int_to_ptr,
     make_indirect_caller, make_direct_sym_caller, njit_sig, occupancy_bbs_signature, piece_bbs_signature, search_context_type,
@@ -61,7 +61,7 @@ from chess_engine.classical.search_heuristics import (
     _apply_gravity, _cont_idx, _has_upcoming_repetition_raw, _is_repetition_raw, _pawn_hist_idx, _score_quiets_raw,
     capture_victim_index, compute_lmr_reduction_1024, get_lmr_stat_score_raw, partial_insertion_sort_moves_raw,
     score_captures_lazy_raw, score_captures_with_tt_lazy_raw, score_qs_captures_only_raw, trunc_div,
-    update_continuation_histories_all_raw, update_low_ply_history, update_pawn_history_ptr, update_quiet_stats_on_tt_hit_raw,
+    read_pawn_history_raw, update_continuation_histories_all_raw, update_low_ply_history, update_pawn_history_raw, update_quiet_stats_on_tt_hit_raw,
     _call_has_up_rep_sym, _call_is_rep_sym, _call_score_quiets_sym,
 )
 from chess_engine.classical.see import SEE_PIECE_VALUES, _see_ge_ptr, _ld_see_val
@@ -972,13 +972,12 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
             aggressor_type, best_to_sq, best_from_sq = best_moved_piece, get_to_square(best_move), get_from_square(best_move)
             hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
             bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
-            ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
             lph_tbl = carray_from_addr(ptrs[RP_LPH], (LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS), np.int16)
             h_i = (np.int64(aggressor_type) << 6) | np.int64(best_to_sq)
             b_i = (np.int64(best_from_sq) << 6) | np.int64(best_to_sq)
             hist_p[h_i] = _apply_gravity(hist_p[h_i], bonus, HISTORY_MAX_MAIN)
             bfly_p[b_i] = _apply_gravity(bfly_p[b_i], bonus, HISTORY_MAX_BUTTERFLY)
-            update_pawn_history_ptr(ph_p, pawn_key_idx, aggressor_type, best_to_sq, bonus)
+            update_pawn_history_raw(ptrs, pawn_key_idx, aggressor_type, best_to_sq, bonus)
             update_continuation_histories_all_raw(ctx_ptr, ply, best_move, aggressor_type, bonus)
             if ply < LOW_PLY_HISTORY_SIZE:
                 update_low_ply_history(lph_tbl, ply, best_move, bonus)
@@ -996,7 +995,7 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
                     qb_i = (np.int64(bad_from) << 6) | np.int64(bad_to)
                     hist_p[qh_i] = _apply_gravity(hist_p[qh_i], -actual_malus, HISTORY_MAX_MAIN)
                     bfly_p[qb_i] = _apply_gravity(bfly_p[qb_i], -actual_malus, HISTORY_MAX_BUTTERFLY)
-                    update_pawn_history_ptr(ph_p, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
+                    update_pawn_history_raw(ptrs, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
                     update_continuation_histories_all_raw(ctx_ptr, ply, bad_move, bad_aggressor, -actual_malus)
                     update_low_ply_history(lph_tbl, ply, bad_move, -actual_malus)
                     actual_malus = actual_malus * HISTORY_QUIET_MALUS_DECAY_NUM // HISTORY_QUIET_MALUS_DECAY_DEN
@@ -1007,7 +1006,7 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
             if not ss[ply - 1]['move_is_capture'] and get_special_move_flag(prev_move) != SPECIAL_MOVE_FLAG_PROMOTION:
                 sub_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP) // 4
                 if (prev_piece - 6 if prev_piece >= 6 else prev_piece) != PAWN:
-                    update_pawn_history_ptr(int_to_ptr(ptrs[RP_PAWN_HIST], np.int16), game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK, prev_piece, prev_to, sub_bonus)
+                    update_pawn_history_raw(ptrs, game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK, prev_piece, prev_to, sub_bonus)
                 hist_p, bfly_p = int_to_ptr(ptrs[RP_HIST], np.int32), int_to_ptr(ptrs[RP_BFLY], np.int32)
                 fh_i = (np.int64(prev_piece) << 6) | np.int64(prev_to)
                 fb_i = (np.int64(get_from_square(prev_move)) << 6) | np.int64(prev_to)
@@ -1145,11 +1144,10 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
     if see_piece != -1:
         ss = _ctx_ss(ptrs)
         ch_p = int_to_ptr(ptrs[RP_CONT_HIST], np.int16)
-        ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
         hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
         bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
         hist_val = hist_p[(np.int64(see_piece) << 6) | np.int64(to_sq)]
-        ph_val = np.int32(ph_p[_pawn_hist_idx(pawn_key_idx, see_piece, to_sq)])
+        ph_val = read_pawn_history_raw(ptrs, pawn_key_idx, see_piece, to_sq)
         if ply > 0:
             pm1, pp1 = ss[ply - 1]['move'], ss[ply - 1]['piece']
             if pm1 != NO_MOVE and pp1 != -1:
@@ -2214,25 +2212,68 @@ def _age_helper_private_histories_jit(search_context):
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _age_history_tables_jit(search_context):
-    """Age quiet, butterfly, low-ply, and SWAR-vectorized 4x int16 pawn histories."""
+    """Age quiet, butterfly, low-ply, and dirty-bucket 4x int16 pawn histories."""
     _age_helper_private_histories_jit(search_context)
-    addr = search_context.raw_ptrs[RP_PAWN_HIST]
-    n = search_context.pawn_history.size
-    n_u64 = n >> 2
-    ph_u64 = int_to_ptr(addr, np.uint64)
-    sign_mask = np.uint64(0x8000800080008000)
-    mag_mask = np.uint64(0x7FFF7FFF7FFF7FFF)
-    for i in range(n_u64):
-        w = ph_u64[i]
-        sgn = w & sign_mask
-        neg_odd = (sgn >> np.uint64(15)) & w
-        ph_u64[i] = (((w >> np.uint64(1)) & mag_mask) + neg_odd) ^ sgn
-    tail_start = n_u64 << 2
-    if tail_start < n:
-        ph_p = int_to_ptr(addr, np.int16)
-        for i in range(tail_start, n):
-            v = np.int32(ph_p[i])
-            ph_p[i] = np.int16((v + np.int32(v < 0)) >> np.int32(1))
+    ptrs = search_context.raw_ptrs
+    bg = np.int32(ptrs[RP_PAWN_BG])
+    if bg != 0:
+        bg = (bg + np.int32(bg < 0)) >> np.int32(1)
+        ptrs[RP_PAWN_BG] = np.int64(bg)
+    bg_i16 = np.int16(bg)
+    n_buckets = search_context.pawn_history.shape[0]
+    ph_addr = ptrs[RP_PAWN_HIST]
+    dirty_addr = ptrs[RP_PAWN_DIRTY]
+    dirty_u8 = int_to_ptr(dirty_addr, np.uint8)
+    dirty_u64 = int_to_ptr(dirty_addr, np.uint64)
+    ph_p = int_to_ptr(ph_addr, np.int16)
+    ph_u64 = int_to_ptr(ph_addr, np.uint64)
+    uninit_word = np.uint64(0x8000800080008000)
+    n_qwords = n_buckets >> 3
+    for q in range(n_qwords):
+        if dirty_u64[q] == np.uint64(0):
+            continue
+        base_pk = q << 3
+        for b in range(8):
+            pk = base_pk + b
+            if dirty_u8[pk] == np.uint8(0):
+                continue
+            slot_base = np.int64(pk) * np.int64(768)
+            any_diff = False
+            for i in range(768):
+                raw = ph_p[slot_base + i]
+                if raw == PAWN_HIST_UNINIT:
+                    continue
+                v = np.int32(raw)
+                nv = np.int16((v + np.int32(v < 0)) >> np.int32(1))
+                ph_p[slot_base + i] = nv
+                if nv != bg_i16:
+                    any_diff = True
+            if not any_diff:
+                if bg_i16 != 0:
+                    u64_base = slot_base >> 2
+                    for k in range(192):
+                        ph_u64[u64_base + k] = uninit_word
+                dirty_u8[pk] = np.uint8(0)
+    for pk in range(n_qwords << 3, n_buckets):
+        if dirty_u8[pk] == np.uint8(0):
+            continue
+        slot_base = np.int64(pk) * np.int64(768)
+        any_diff = False
+        for i in range(768):
+            raw = ph_p[slot_base + i]
+            if raw == PAWN_HIST_UNINIT:
+                continue
+            v = np.int32(raw)
+            nv = np.int16((v + np.int32(v < 0)) >> np.int32(1))
+            ph_p[slot_base + i] = nv
+            if nv != bg_i16:
+                any_diff = True
+        if not any_diff:
+            if bg_i16 != 0:
+                u64_base = slot_base >> 2
+                for k in range(192):
+                    ph_u64[u64_base + k] = uninit_word
+            dirty_u8[pk] = np.uint8(0)
 
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
@@ -2358,6 +2399,90 @@ def clear_smp_helper_cache():
     _SMP_HELPER_CONTEXT_CACHE.clear()
 
 
+class _LazySMPWorker:
+    """Persistent OS worker thread running _lazy_smp_helper_loop_jit without per-move spawn."""
+    __slots__ = ("_wake", "_done", "_thread", "_args", "result", "_exc", "p_b", "o_b", "g_s", "gh_arr")
+
+    def __init__(self, idx):
+        self._wake = threading.Event()
+        self._done = threading.Event()
+        self._done.set()
+        self._args = None
+        self.result = None
+        self._exc = None
+        self.p_b = np.empty(12, dtype=np.uint64)
+        self.o_b = np.empty(3, dtype=np.uint64)
+        self.g_s = np.empty(18, dtype=np.uint64)
+        self.gh_arr = np.empty(1024, dtype=np.uint64)
+        self._thread = threading.Thread(target=self._run, name=f"LazySMP-{idx + 1}", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            args = self._args
+            self._args = None
+            self.result = None
+            self._exc = None
+            try:
+                self.result = _lazy_smp_helper_loop_jit(*args)
+            except BaseException as exc:
+                self._exc = exc
+            finally:
+                self._done.set()
+
+    def submit(self, piece_bbs, occupancy_bbs, game_state, max_depth, helper_ctx, thread_id, gh_buf, gh_cnt, tt_gen_u8):
+        self._done.wait()
+        self._done.clear()
+        np.copyto(self.p_b, piece_bbs)
+        np.copyto(self.o_b, occupancy_bbs)
+        np.copyto(self.g_s, game_state)
+        cnt = int(gh_cnt)
+        if cnt > 0:
+            self.gh_arr[:cnt] = gh_buf[:cnt]
+        self._args = (self.p_b, self.o_b, self.g_s, max_depth, helper_ctx, thread_id, self.gh_arr, gh_cnt, tt_gen_u8)
+        self._wake.set()
+
+    def wait(self):
+        self._done.wait()
+        if self._exc is not None:
+            raise self._exc
+        return self.result
+
+
+_SMP_WORKER_POOL = []
+_SMP_WORKER_LOCK = threading.Lock()
+_SMP_WORKER_BUSY = set()
+
+
+def _acquire_smp_workers(count):
+    if count <= 0:
+        return []
+    acquired = []
+    with _SMP_WORKER_LOCK:
+        for w in _SMP_WORKER_POOL:
+            if id(w) not in _SMP_WORKER_BUSY:
+                _SMP_WORKER_BUSY.add(id(w))
+                acquired.append(w)
+                if len(acquired) == count:
+                    return acquired
+        while len(acquired) < count:
+            w = _LazySMPWorker(len(_SMP_WORKER_POOL))
+            _SMP_WORKER_POOL.append(w)
+            _SMP_WORKER_BUSY.add(id(w))
+            acquired.append(w)
+    return acquired
+
+
+def _release_smp_workers(workers):
+    if not workers:
+        return
+    with _SMP_WORKER_LOCK:
+        for w in workers:
+            _SMP_WORKER_BUSY.discard(id(w))
+
+
 def _reset_cached_helper_contexts(search_context):
     entry = _SMP_HELPER_CONTEXT_CACHE.get(id(search_context))
     if entry is None: return
@@ -2367,10 +2492,11 @@ def _reset_cached_helper_contexts(search_context):
     from chess_engine.classical.engine_types import reset_search_context
     for hc in pool:
         reset_search_context(hc, reset_shared=False)
+        hc.raw_ptrs[RP_PAWN_BG] = search_context.raw_ptrs[RP_PAWN_BG]
 
 
 def _helper_shares_main_buffers(hc, search_context):
-    buf_attrs = ("transposition_table", "stop_flag", "pawn_history", "continuation_history", "pawn_correction_history", "minor_correction_history", "non_pawn_correction_history_white", "non_pawn_correction_history_black")
+    buf_attrs = ("transposition_table", "stop_flag", "pawn_history", "pawn_dirty", "continuation_history", "pawn_correction_history", "minor_correction_history", "non_pawn_correction_history_white", "non_pawn_correction_history_black")
     return len(hc.transposition_table) == len(search_context.transposition_table) and all(getattr(hc, a).ctypes.data == getattr(search_context, a).ctypes.data for a in buf_attrs)
 
 
@@ -2408,7 +2534,7 @@ def warmup_search_jit(search_context=None):
     p_bbs, o_bbs, g_state = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
     if search_context is None:
         max_p = 128
-        search_context = SearchContext(create_transposition_table(1), np.zeros(max_p * 2, dtype=np.uint16), np.zeros((max_p, max_p), dtype=np.uint16), np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32), np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32), np.full((8192, 12, 64), -1238, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros((12, 64, 12, 64), dtype=np.int16))
+        search_context = SearchContext(create_transposition_table(1), np.zeros(max_p * 2, dtype=np.uint16), np.zeros((max_p, max_p), dtype=np.uint16), np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32), np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32), np.full((8192, 12, 64), PAWN_HIST_UNINIT, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros((12, 64, 12, 64), dtype=np.int16))
     iterative_deepening_search(p_bbs, o_bbs, g_state, 1, {"optimum_time": 0, "maximum_time": 0}, search_context, verbose=False)
     _lazy_smp_helper_loop_jit(p_bbs.copy(), o_bbs.copy(), g_state.copy(), np.int32(1), search_context, np.int32(1), search_context.game_history, np.int32(0), np.uint8(0))
     return True
@@ -2483,7 +2609,7 @@ def _print_uci_info(depth, score_str, bound_suffix, nodes, elapsed_ms, tt, tt_ge
 
 def iterative_deepening_search(piece_bbs, occupancy_bbs, game_state, max_depth, time_config, search_context, game_history_list=None, tt_generation=0, verbose=True, num_threads=1, helper_contexts=None):
     """Run iterative-deepening aspiration search with optional Lazy SMP helper threads."""
-    start_time = time.time()
+    start_time = time.perf_counter()
     _age_history_tables_jit(search_context)
     raw_ptrs, stop_flag, pv_table, last_iter_pv, ss0, gh_buf = search_context.raw_ptrs, search_context.stop_flag, search_context.pv_table, search_context.last_iteration_pv, search_context.search_stack, search_context.game_history
     if game_history_list is not None:
@@ -2507,141 +2633,162 @@ def iterative_deepening_search(piece_bbs, occupancy_bbs, game_state, max_depth, 
     cand_score = cand_uci_score = last_best_score = -INFINITY
     cand_pv, last_best_pv = [], []
     # Fixed-node stopping is checked directly in JIT through nodes_searched_array[1].
-    timer_thread, nodes_searched_array = None, search_context.nodes_searched_array
+    timer_thread, timer_stop_event, nodes_searched_array = None, None, search_context.nodes_searched_array
     nodes_searched_array[0] = nodes_searched_array[1] = np.uint64(0)
     search_context.move_stack.fill(NO_MOVE)
     search_context.piece_stack.fill(-1)
     raw_ptrs[RP_NMP_MIN_PLY] = np.int64(0)
     pb_ptr, ob_ptr, gs_ptr, ctx_ptr = np.int64(piece_bbs.ctypes.data), np.int64(occupancy_bbs.ctypes.data), np.int64(game_state.ctypes.data), np.int64(search_context.raw_ptrs_addr)
-    active_helpers, helper_threads, helper_results = [], [], []
-    if num_threads > 1 and max_depth >= 1:
+    active_helpers, helper_workers, helper_results = [], [], []
+    helpers_started = False
+    if num_threads > 1 and max_depth >= 2:
         active_helpers = _get_or_create_helper_contexts(search_context, int(num_threads) - 1, helper_contexts)
-        helper_results = [None] * len(active_helpers)
-        gh_arr, gh_cnt, tt_gen_u8 = gh_buf.copy(), np.int32(raw_ptrs[RP_GHIST_COUNT]), np.uint8(tt_generation)
         helper_node_cap = np.uint64(max(1, int(nodes_limit))) if nodes_limit > 0 else np.uint64(0)
-        for idx, hc in enumerate(active_helpers):
+        bg_i64 = raw_ptrs[RP_PAWN_BG]
+        for hc in active_helpers:
             hc.nodes_searched_array[1] = helper_node_cap
-            def _helper_worker(slot=idx, p_b=piece_bbs.copy(), o_b=occupancy_bbs.copy(), g_s=game_state.copy(), h_ctx=hc, tid=np.int32(idx + 1)):
-                helper_results[slot] = _lazy_smp_helper_loop_jit(p_b, o_b, g_s, np.int32(max_depth), h_ctx, tid, gh_arr, gh_cnt, tt_gen_u8)
-            t = threading.Thread(target=_helper_worker, daemon=True)
-            helper_threads.append(t)
-            t.start()
+            hc.raw_ptrs[RP_PAWN_BG] = bg_i64
     monitor_state = [0, False, 0]
-    if end_time_val > 0.0 or (nodes_limit > 0 and active_helpers):
-        def timer_worker():
-            end_time, check_nodes = end_time_val, nodes_limit > 0 and len(active_helpers) > 0
-            while not stop_flag[0]:
-                if end_time > 0.0 and time.time() >= end_time:
-                    stop_flag[0] = True
-                    return
-                if check_nodes and (monitor_state[1] or monitor_state[2] > 0) and monitor_state[0] + int(nodes_searched_array[0]) + sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) >= nodes_limit:
-                    stop_flag[0] = True
-                    return
-                time.sleep(0.002)
-        timer_thread = threading.Thread(target=timer_worker, daemon=True)
-        timer_thread.start()
-    for current_depth in range(1, max_depth + 1):
-        if stop_flag[0]: break
-        uci_pv_sent = False
-        alpha, beta, delta = -INFINITY, INFINITY, ASPIRATION_WINDOW_MIN
-        if current_depth > 1:
-            center_score = average_score if has_average_score else last_score
-            delta = max(ASPIRATION_WINDOW_MIN, ASPIRATION_WINDOW_BASE + abs(int(center_score)) // ASPIRATION_WINDOW_SCALE_DIV)
-            alpha, beta = max(-INFINITY, int(center_score) - delta), min(INFINITY, int(center_score) + delta)
-        raw_ptrs[RP_NODES_SEARCHED] = np.int64(0)
-        nodes_searched_array[0] = np.uint64(0)
-        if nodes_limit > 0:
-            helper_nodes_so_far = sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) if active_helpers else 0
-            remaining_nodes = int(nodes_limit) - (int(total_nodes) + helper_nodes_so_far)
-            if remaining_nodes <= 0 and (cand_valid or last_completed_depth > 0):
-                stop_flag[0] = True
-                break
-            nodes_searched_array[1] = np.uint64(max(1, remaining_nodes))
-        else:
-            nodes_searched_array[1] = np.uint64(0)
-        failed_high_cnt = score = last_step_nodes = 0
-        stopped_in_iter = False
-        while True:
-            if stop_flag[0]:
-                stopped_in_iter = True
-                break
-            ss0[0]['reduction'] = 0
-            res = _search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(max(1, current_depth - failed_high_cnt)), np.int32(alpha), np.int32(beta), ctx_ptr, np.int32(0), np.uint16(NO_MOVE), True, False)
-            score, best_move_iter = int(res[0]), res[1]
-            last_step_nodes = int(res[2]) + int(res[3])
-            total_search_nodes += res[2]
-            total_q_nodes += res[3]
-            total_tt_hits += res[4]
-            iter_stopped = bool(stop_flag[0])
-            if best_move_iter != NO_MOVE:
-                cand_valid, monitor_state[1], cand_move, cand_score, cand_depth = True, True, int(best_move_iter), score, current_depth
-                if score >= beta: cand_inexact_lower, cand_inexact_upper, cand_uci_score = True, False, int(beta)
-                elif score <= alpha: cand_inexact_lower, cand_inexact_upper, cand_uci_score = False, True, int(alpha)
-                else: cand_inexact_lower, cand_inexact_upper, cand_uci_score = False, False, score
-                extracted_pv, pv_row0 = [], pv_table[0]
-                for i in range(MAX_PLY):
-                    m = pv_row0[i]
-                    if m == NO_MOVE: break
-                    extracted_pv.append(int(m))
-                cand_pv = extracted_pv if extracted_pv else [int(best_move_iter)]
-            elif not iter_stopped:
-                cand_valid, cand_move, cand_score, cand_uci_score, cand_depth = False, int(NO_MOVE), score, score, current_depth
-                cand_inexact_lower = cand_inexact_upper = False
-                cand_pv = []
-            if iter_stopped:
-                stopped_in_iter = True
-                break
-            if score <= alpha:
-                beta, alpha, failed_high_cnt = alpha, max(-INFINITY, score - delta), 0
-                delta += max(1, ASPIRATION_WINDOW_GROW_NUM * delta // 128)
-            elif score >= beta:
-                alpha, beta, failed_high_cnt = max(beta - delta, alpha), min(INFINITY, score + delta), failed_high_cnt + 1
-                delta += max(1, ASPIRATION_WINDOW_GROW_NUM * delta // 128)
-            else: break
-        total_nodes += np.uint64(raw_ptrs[RP_NODES_SEARCHED])
-        nodes_searched_array[0] = np.uint64(0)
-        monitor_state[0] = int(total_nodes)
-        helper_nodes_now = sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) if active_helpers else 0
-        if not stopped_in_iter and cand_move == int(NO_MOVE):
-            _id_tt_key = np.uint64(get_tt_key(game_state[4], int(game_state[3])))
-            _id_tt_flag, _id_tt_best_move = probe_tt_best_move(transposition_table, _id_tt_key)
-            if _id_tt_flag != TT_FLAG_NONE and _id_tt_best_move != NO_MOVE:
-                cand_move, cand_valid, cand_pv = int(_id_tt_best_move), True, [int(_id_tt_best_move)]
-            elif pv_table[0, 0] != NO_MOVE:
-                cand_move, cand_valid, cand_pv = int(pv_table[0, 0]), True, [int(pv_table[0, 0])]
-        (cand_move, cand_score, cand_uci_score, cand_depth, cand_inexact_lower, cand_inexact_upper, cand_pv, last_best_valid, last_best_move, last_best_score, last_best_depth, last_best_pv, rolled_back) = apply_root_iteration_guards(cand_valid, cand_move, cand_score, cand_uci_score, cand_depth, cand_inexact_lower, cand_inexact_upper, cand_pv, last_best_valid, last_best_move, last_best_score, last_best_depth, last_best_pv, current_depth, stopped_in_iter)
-        if rolled_back:
+
+    def _start_timer_if_needed(check_helper_nodes):
+        nonlocal timer_thread, timer_stop_event
+        if timer_thread is not None:
+            return
+        if end_time_val > 0.0 or (check_helper_nodes and nodes_limit > 0 and active_helpers):
+            timer_stop_event = threading.Event()
+            ev = timer_stop_event
+            def timer_worker():
+                end_time, check_nodes = end_time_val, nodes_limit > 0 and len(active_helpers) > 0
+                while not stop_flag[0]:
+                    if end_time > 0.0 and time.perf_counter() >= end_time:
+                        stop_flag[0] = True
+                        return
+                    if check_nodes and (monitor_state[1] or monitor_state[2] > 0) and monitor_state[0] + int(nodes_searched_array[0]) + sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) >= nodes_limit:
+                        stop_flag[0] = True
+                        return
+                    if ev.wait(0.002):
+                        return
+            timer_thread = threading.Thread(target=timer_worker, daemon=True)
+            timer_thread.start()
+
+    if end_time_val > 0.0:
+        _start_timer_if_needed(False)
+    try:
+        for current_depth in range(1, max_depth + 1):
+            if stop_flag[0]: break
             uci_pv_sent = False
-        if stopped_in_iter:
-            if verbose: log_info(f"Search stopped at depth {current_depth} due to limit.")
-            break
-        last_completed_depth = monitor_state[2] = current_depth
-        last_score = cand_score if cand_valid else score
-        average_score, avg_effort, has_average_score = _update_aspiration_average_score(last_score, average_score, avg_effort, has_average_score, last_step_nodes)
-        best_move_from_last_depth = np.uint16(cand_move)
-        lpv_len = min(len(cand_pv), MAX_PLY)
-        for i in range(lpv_len): last_iter_pv[i] = np.uint16(cand_pv[i])
-        raw_ptrs[RP_LIPV_LEN] = np.int64(lpv_len)
-        elapsed_time_ms = (time.time() - start_time) * 1000
-        if verbose:
-            _print_uci_info(current_depth, format_score_for_uci(cand_uci_score if cand_valid else score), "", int(total_nodes) + helper_nodes_now, elapsed_time_ms, transposition_table, np.uint8(raw_ptrs[RP_TT_GEN]), cand_pv)
-            uci_pv_sent = True
-        if nodes_limit > 0 and (int(total_nodes) + helper_nodes_now) >= nodes_limit:
-            stop_flag[0] = True
-            if verbose: log_info(f"Search stopped at depth {current_depth} due to limit.")
-            break
-        if maximum_time_ms > 0:
-            if optimum_time_ms > 0 and elapsed_time_ms > optimum_time_ms:
-                if verbose: log_info(f"Optimum time reached at depth {current_depth}. Stopping.")
+            alpha, beta, delta = -INFINITY, INFINITY, ASPIRATION_WINDOW_MIN
+            if current_depth > 1:
+                center_score = average_score if has_average_score else last_score
+                delta = max(ASPIRATION_WINDOW_MIN, ASPIRATION_WINDOW_BASE + abs(int(center_score)) // ASPIRATION_WINDOW_SCALE_DIV)
+                alpha, beta = max(-INFINITY, int(center_score) - delta), min(INFINITY, int(center_score) + delta)
+            raw_ptrs[RP_NODES_SEARCHED] = np.int64(0)
+            nodes_searched_array[0] = np.uint64(0)
+            if nodes_limit > 0:
+                helper_nodes_so_far = sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) if (helpers_started and active_helpers) else 0
+                remaining_nodes = int(nodes_limit) - (int(total_nodes) + helper_nodes_so_far)
+                if remaining_nodes <= 0 and (cand_valid or last_completed_depth > 0):
+                    stop_flag[0] = True
+                    break
+                nodes_searched_array[1] = np.uint64(max(1, remaining_nodes))
+            else:
+                nodes_searched_array[1] = np.uint64(0)
+            failed_high_cnt = score = last_step_nodes = 0
+            stopped_in_iter = False
+            while True:
+                if stop_flag[0]:
+                    stopped_in_iter = True
+                    break
+                ss0[0]['reduction'] = 0
+                res = _search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(max(1, current_depth - failed_high_cnt)), np.int32(alpha), np.int32(beta), ctx_ptr, np.int32(0), np.uint16(NO_MOVE), True, False)
+                score, best_move_iter = int(res[0]), res[1]
+                last_step_nodes = int(res[2]) + int(res[3])
+                total_search_nodes += res[2]
+                total_q_nodes += res[3]
+                total_tt_hits += res[4]
+                iter_stopped = bool(stop_flag[0])
+                if best_move_iter != NO_MOVE:
+                    cand_valid, monitor_state[1], cand_move, cand_score, cand_depth = True, True, int(best_move_iter), score, current_depth
+                    if score >= beta: cand_inexact_lower, cand_inexact_upper, cand_uci_score = True, False, int(beta)
+                    elif score <= alpha: cand_inexact_lower, cand_inexact_upper, cand_uci_score = False, True, int(alpha)
+                    else: cand_inexact_lower, cand_inexact_upper, cand_uci_score = False, False, score
+                    extracted_pv, pv_row0 = [], pv_table[0]
+                    for i in range(MAX_PLY):
+                        m = pv_row0[i]
+                        if m == NO_MOVE: break
+                        extracted_pv.append(int(m))
+                    cand_pv = extracted_pv if extracted_pv else [int(best_move_iter)]
+                elif not iter_stopped:
+                    cand_valid, cand_move, cand_score, cand_uci_score, cand_depth = False, int(NO_MOVE), score, score, current_depth
+                    cand_inexact_lower = cand_inexact_upper = False
+                    cand_pv = []
+                if iter_stopped:
+                    stopped_in_iter = True
+                    break
+                if score <= alpha:
+                    beta, alpha, failed_high_cnt = alpha, max(-INFINITY, score - delta), 0
+                    delta += max(1, ASPIRATION_WINDOW_GROW_NUM * delta // 128)
+                elif score >= beta:
+                    alpha, beta, failed_high_cnt = max(beta - delta, alpha), min(INFINITY, score + delta), failed_high_cnt + 1
+                    delta += max(1, ASPIRATION_WINDOW_GROW_NUM * delta // 128)
+                else: break
+            total_nodes += np.uint64(raw_ptrs[RP_NODES_SEARCHED])
+            nodes_searched_array[0] = np.uint64(0)
+            monitor_state[0] = int(total_nodes)
+            helper_nodes_now = sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) if (helpers_started and active_helpers) else 0
+            if not stopped_in_iter and cand_move == int(NO_MOVE):
+                _id_tt_key = np.uint64(get_tt_key(game_state[4], int(game_state[3])))
+                _id_tt_flag, _id_tt_best_move = probe_tt_best_move(transposition_table, _id_tt_key)
+                if _id_tt_flag != TT_FLAG_NONE and _id_tt_best_move != NO_MOVE:
+                    cand_move, cand_valid, cand_pv = int(_id_tt_best_move), True, [int(_id_tt_best_move)]
+                elif pv_table[0, 0] != NO_MOVE:
+                    cand_move, cand_valid, cand_pv = int(pv_table[0, 0]), True, [int(pv_table[0, 0])]
+            (cand_move, cand_score, cand_uci_score, cand_depth, cand_inexact_lower, cand_inexact_upper, cand_pv, last_best_valid, last_best_move, last_best_score, last_best_depth, last_best_pv, rolled_back) = apply_root_iteration_guards(cand_valid, cand_move, cand_score, cand_uci_score, cand_depth, cand_inexact_lower, cand_inexact_upper, cand_pv, last_best_valid, last_best_move, last_best_score, last_best_depth, last_best_pv, current_depth, stopped_in_iter)
+            if rolled_back:
+                uci_pv_sent = False
+            if stopped_in_iter:
+                if verbose: log_info(f"Search stopped at depth {current_depth} due to limit.")
                 break
-            if elapsed_time_ms * 2.0 > maximum_time_ms:
-                if verbose: log_info(f"Predictive termination at depth {current_depth} to avoid timeout.")
+            last_completed_depth = monitor_state[2] = current_depth
+            last_score = cand_score if cand_valid else score
+            average_score, avg_effort, has_average_score = _update_aspiration_average_score(last_score, average_score, avg_effort, has_average_score, last_step_nodes)
+            best_move_from_last_depth = np.uint16(cand_move)
+            lpv_len = min(len(cand_pv), MAX_PLY)
+            for i in range(lpv_len): last_iter_pv[i] = np.uint16(cand_pv[i])
+            raw_ptrs[RP_LIPV_LEN] = np.int64(lpv_len)
+            elapsed_time_ms = (time.perf_counter() - start_time) * 1000
+            if verbose:
+                _print_uci_info(current_depth, format_score_for_uci(cand_uci_score if cand_valid else score), "", int(total_nodes) + helper_nodes_now, elapsed_time_ms, transposition_table, np.uint8(raw_ptrs[RP_TT_GEN]), cand_pv)
+                uci_pv_sent = True
+            if nodes_limit > 0 and (int(total_nodes) + helper_nodes_now) >= nodes_limit:
+                stop_flag[0] = True
+                if verbose: log_info(f"Search stopped at depth {current_depth} due to limit.")
                 break
-    stop_flag[0] = True
-    nodes_searched_array[1] = np.uint64(0)
-    if timer_thread is not None: timer_thread.join()
-    for t in helper_threads: t.join()
-    for hc in active_helpers: hc.nodes_searched_array[1] = np.uint64(0)
+            if maximum_time_ms > 0:
+                if optimum_time_ms > 0 and elapsed_time_ms > optimum_time_ms:
+                    if verbose: log_info(f"Optimum time reached at depth {current_depth}. Stopping.")
+                    break
+                if elapsed_time_ms * 2.0 > maximum_time_ms:
+                    if verbose: log_info(f"Predictive termination at depth {current_depth} to avoid timeout.")
+                    break
+            if not helpers_started and active_helpers and current_depth < max_depth and not stop_flag[0]:
+                helpers_started = True
+                gh_cnt, tt_gen_u8, max_d_i32 = np.int32(raw_ptrs[RP_GHIST_COUNT]), np.uint8(tt_generation), np.int32(max_depth)
+                helper_workers = _acquire_smp_workers(len(active_helpers))
+                for idx, (w, hc) in enumerate(zip(helper_workers, active_helpers)):
+                    w.submit(piece_bbs, occupancy_bbs, game_state, max_d_i32, hc, np.int32(idx + 1), gh_buf, gh_cnt, tt_gen_u8)
+                _start_timer_if_needed(True)
+    finally:
+        stop_flag[0] = True
+        if timer_stop_event is not None: timer_stop_event.set()
+        nodes_searched_array[1] = np.uint64(0)
+        if timer_thread is not None: timer_thread.join()
+        if helper_workers:
+            try:
+                helper_results = [w.wait() for w in helper_workers]
+            finally:
+                _release_smp_workers(helper_workers)
+        for hc in active_helpers: hc.nodes_searched_array[1] = np.uint64(0)
     for h_res in helper_results:
         if h_res is not None:
             total_search_nodes += h_res[2]
@@ -2660,7 +2807,7 @@ def iterative_deepening_search(piece_bbs, occupancy_bbs, game_state, max_depth, 
         final_best_move, last_score, last_completed_depth = np.uint16(best_thread.move), int(best_thread.score), int(best_thread.depth)
         if verbose and (best_thread.thread_id != 0 or not uci_pv_sent):
             bound_suffix = " lowerbound" if best_thread.inexact_lower else (" upperbound" if best_thread.inexact_upper else "")
-            _print_uci_info(max(1, int(best_thread.depth)), format_score_for_uci(int(best_thread.uci_score)), bound_suffix, int(total_search_nodes) + int(total_q_nodes), (time.time() - start_time) * 1000, transposition_table, np.uint8(raw_ptrs[RP_TT_GEN]), best_thread.pv or [int(best_thread.move)])
+            _print_uci_info(max(1, int(best_thread.depth)), format_score_for_uci(int(best_thread.uci_score)), bound_suffix, int(total_search_nodes) + int(total_q_nodes), (time.perf_counter() - start_time) * 1000, transposition_table, np.uint8(raw_ptrs[RP_TT_GEN]), best_thread.pv or [int(best_thread.move)])
     else:
         final_best_move = best_move_from_last_depth
         if not cand_valid and cand_depth > 0: last_score = int(cand_score)

@@ -21,6 +21,8 @@ from chess_engine.classical.transposition_table import (
 )
 from chess_engine.classical.opening_book import OpeningBook
 from chess_engine.classical.engine_types import (
+    PAWN_HIST_UNINIT,
+    RP_PAWN_BG,
     SearchContext,
     create_smp_helper_context,
     reset_search_context,
@@ -67,7 +69,7 @@ def uci_loop():
     butterfly_history = np.zeros((64, 64), dtype=np.int32)
     continuation_history = np.zeros((5, 12, 64, 12, 64), dtype=np.int16)
     capture_history = np.zeros((12, 64, 6), dtype=np.int32)
-    pawn_history = np.full((8192, 12, 64), -1238, dtype=np.int16)
+    pawn_history = np.full((8192, 12, 64), PAWN_HIST_UNINIT, dtype=np.int16)
     pawn_correction_history = np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16)
     minor_correction_history = np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16)
     non_pawn_correction_history_white = np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16)
@@ -149,6 +151,8 @@ def uci_loop():
                             pawn_correction_history, minor_correction_history,
                             non_pawn_correction_history_white, non_pawn_correction_history_black,
                             continuation_correction_history,
+                            pawn_dirty=global_search_context.pawn_dirty,
+                            pawn_bg=int(global_search_context.raw_ptrs[RP_PAWN_BG]),
                         )
                         helper_search_contexts = [
                             create_smp_helper_context(global_search_context)
@@ -185,7 +189,9 @@ def uci_loop():
                 butterfly_history.fill(0)
                 continuation_history.fill(0)
                 capture_history.fill(0)
-                pawn_history.fill(-1238)
+                pawn_history.fill(PAWN_HIST_UNINIT)
+                global_search_context.pawn_dirty.fill(0)
+                global_search_context.raw_ptrs[RP_PAWN_BG] = np.int64(-1238)
                 pawn_correction_history.fill(0)
                 minor_correction_history.fill(0)
                 non_pawn_correction_history_white.fill(0)

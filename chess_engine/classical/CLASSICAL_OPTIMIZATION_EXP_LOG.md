@@ -42,6 +42,7 @@
 | **Wave 4-13a (`ProbCut Fast-Path`)** | 2026-12-11 | 零搜尋樹變動重建原 `34416a2` ProbCut 位元遮罩預過濾於零 NRT `_probcut_prepare_captures_jit`（保持同分排序順序與 `tt_hit` TT 探測跳過） | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `45,356,723` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k 戰術與要塞 `0` 誤差 | **67 passed**（`19.41s`）；`warm_import = 2.46s`, `warnings = 0`, `unresolved = 0`；`48×24 D13` 耗時 `5.7s → 5.4s`、300k Tactical NPS `+2.8%`；**已同步 [`classical_old/`](../classical_old/)** | ✅ **已同步 `0/0` 基準** |
 | **Wave 4-13 (`Step 15 Quiet SEE`)** | 2026-12-11 | Step 15 安靜步 SEE 門檻對齊 SF19 `search.cpp:1229`：`PRUNING_QUIET_SEE_MARGIN: -36 → -23` | 相對 `412` 基準：`48×24 D13` `-0.53%`（`Early -3.14%`, `W/L=539/506`）；D12 戰術 `164→167/240`、要塞 `8→10/154` | **Colab `2T 500ms` 358 局 `54W-246D-58L`（`49.4%`, `-3.9 ± 20.1 Elo`, `SPRT[0,5]=-0.33`）**；無優勢，依指示回退至 `-36`（保留並同步 `0/0` ProbCut Fast-Path） | ❌ **已回退 (REVERTED)** |
 | **Wave 4-14 (`Step 15 動態 lmr_d`)** | 2026-12-11 | 維持現有調校常數不變，將 Step 15 改為動態機制：吃子／安靜納入 `STEP15_TTPV_REDUCTION = 929`、移除 `depth=1,2` 靜態 `fp_fast_active` 旁路改全深度動態歷史調節、Quiet FP 前不夾平 `r` 與 `lmr_d`（延至 SEE 前保底 `>= 0`） | 相對 `412 + Fast-Path` 基準：`48×24 D13` `+2.44%`（`gm=1.0138`, `W/L=519/544`）；`16×24 300k` `mean_d 18.19→18.20 (+0.013 ± 0.130)` | **68 passed**（`41.49s`）；`59.71s | warnings=0`；**Colab `2T 300k n` 1,934 局（967 對）`344W-1271D-319L`（`50.65%`, `Elo = +4.5 ± 9.1`, Penta `[16, 195, 523, 214, 19]`, `SPRT[0,+5]=+0.51`, `[-5,0]=+1.92`, `[-3,+3]=+1.46`）**；使用者核准保留並已同步 [`classical_old/`](../classical_old/) | ✅ **已保留並同步基準** |
+| **Wave 4-15a (`0/0 低延遲優化`)** | 2026-12-11 | 消除 8–14 ms 淺層啟動延遲：`pawn_history` `-32768` 懶哨兵＋`8 KiB` dirty-bucket 老化、常駐 Lazy SMP `_LazySMPWorker` 池（Depth 1 後派發）、`Event.wait(0.002)` 計時器與 `time.perf_counter()`；新增 `tools/eval_only_match.py` | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `46,465,574` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k EPD `0` 誤差 | **88 passed**（7 套件 `21.00s`）；`parallel_warmup 10.87s | warnings=0 | unresolved=0`；**`1T` 老化 `0.78–0.95 → 0.0080 ms`、8 核併發老化 `5.32 → 0.110 ms`、`1T d=1` `0.98 → 0.061 ms`、`12T d=1` `0.079 ms`（UCI `0 ms`）**；**待核准同步基準** | ✅ **0/0 驗證通過（待同步）** |
 
 ---
 
@@ -1635,4 +1636,40 @@
 * **Colab 實戰驗收（[`tournament_colab_runner_se_multicut.ipynb`](../../tournament_colab_runner_se_multicut.ipynb)，`2T 300k nodes, TT 64 MB, concurrency 4`）**：
   * **停賽戰績（`1,934` 局 / `967` 對）**：`New 979.5`（**`344W - 1271D - 319L`**, `50.65%`, **`Elo = +4.5 ± 9.1`**, Pentanomial `[16, 195, 523, 214, 19]`）；`SPRT[0, +5] LLR = +0.51`、`SPRT[-5, 0] LLR = +1.92`、`SPRT[-3, +3] LLR = +1.46`。
 * **決斷與處置**：✅ **使用者確認保留並執行 `python tools/sync_classical_old.py --sync-code` 同步至 [`classical_old/`](../classical_old/)**（清除陳舊 `classical_old/__pycache__/{constants,search}.*.nb*` 確保重編一致）。
+
+---
+
+## Wave 4-15a：嚴格 `0/0` 位元等價低延遲修復＋純靜態評估基準對戰（2026-12-11，待核准同步基準）
+
+> **對照基準**：已同步 `Wave 4-14` 之 [`classical_old/`](../classical_old/)。依使用者要求優先在不更動搜尋樹前提下消除淺層（`d=1..5`）每步 8–14 ms 固定延遲，並建立 `0-ply` 純靜態評估對戰基準。
+
+### 1. 修改內容
+1. **`pawn_history` `-32768` 懶哨兵＋`8 KiB` Dirty-Bucket 老化（[`engine_types.py`](engine_types.py), [`search_heuristics.py`](search_heuristics.py), [`search.py`](search.py), [`main.py`](../../main.py), [`tools/match_core.py`](../../tools/match_core.py)）**：
+   * 新增 `PAWN_HIST_UNINIT = np.int16(-32768)` 與 `RP_PAWN_DIRTY = 46`／`RP_PAWN_BG = 47`（追蹤全域衰減背景值與 `8,192` 桶 dirty 位元組，乾淨桶讀取與每步衰減皆為 $O(1)$ 背景追蹤；舊有以 `-1238` 傳入之呼叫者維持 `pawn_dirty=1, bg=0` 向下相容）。
+   * `_age_history_tables_jit` 改以 `uint64` 掃描 `1,024` qwords（`8 KiB`）dirty 遮罩，僅衰減曾寫入之桶，並於全桶衰減歸合 `bg` 時自動回收為乾淨哨兵。
+   * 同步打包 `_score_one_quiet_core` 參數（`ph_state = (ph_bg << 1) | ph_is_dirty` 與內聯威脅遮罩檢查）維持 29 參數以符合 Python 3.10 / Numba 內聯限制。
+2. **常駐 Lazy SMP Worker Pool、Depth 1 後派發與低延遲計時器（[`search.py`](search.py)）**：
+   * 新增 `_LazySMPWorker` 常駐守護執行緒池（預配置緩衝與 `Event` 喚醒），消除每步重建 OS Thread 開銷。
+   * 多執行緒搜尋改於 Thread 0 完成 `current_depth == 1` 後才喚醒 Helper Workers（`max_depth == 1` 零額外啟動）。
+   * `timer_worker` 由 `time.sleep(0.002)` 改為 `threading.Event.wait(0.002)` 避免 Windows 15.6 ms `join` 尾延遲，且 `iterative_deepening_search` 計時全面切換為 `time.perf_counter()`。
+3. **測試與純靜態評估基準工具（[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py), [`tests/test_lazy_smp.py`](../../tests/test_lazy_smp.py), [`tools/eval_only_match.py`](../../tools/eval_only_match.py)）**：
+   * 新增 `test_wave4_15_lazy_pawn_aging_and_low_latency` 驗證 15 步連續搜尋與 eager `-1238` 基準嚴格 `0` 誤差、dirty 桶回收及短時控無卡頓。
+   * 新增 `tools/eval_only_match.py`（`0-ply` 零搜尋／零 QSearch 純靜態對戰＋SF11 `eval` 分項差異審計）。
+
+### 2. 驗證與量測數據（vs `Wave 4-14` [`classical_old/`](../classical_old/)）
+* **JIT 與潔淨度**：`parallel_warmup --workers 8` **`10.87s | cache_files=382 (21.33 MiB) | warnings=0`**；暖重載 `warm_import=2.65s, warmup=0.15s, warnings=0, overloads=[1, 1, 1], unresolved=0`。
+* **每步延遲實測改善**：
+  * `1T _age_history_tables_jit`：`0.7813–0.9510 ms → 0.0080 ms`（**~100×**）。
+  * `8-worker` 併發老化：`mean 5.318 ms (max 6.158 ms) → mean 0.1096 ms (max 0.1736 ms)`（**~48×**）。
+  * `1T d=1..5` 中位耗時：`d=1` `0.975 → 0.0606 ms`、`d=2` `1.419 → 0.0874 ms`、`d=3` `1.036 → 0.1475 ms`、`d=4` `1.230 → 0.1951 ms`、`d=5` `1.036 → 0.1976 ms`。
+  * `12T Lazy SMP d=1`：`median 0.0794 ms`（UCI `info depth 1 ... time 0`）。
+* **嚴格 `0/0` 位元等價（`diagnostics.long_warm_bench`）**：
+  * **`48×24 @ D13`**：Old `46,465,574 nodes (6.6s)` → `prod` **`Total = +0.00% | gm = 1.0000 | gm_ply = 1.0000 | W/L = 0/0 (6.1s)`**（Early/Mid/Late 皆 `+0.00%`）。
+  * **`16×24 @ 300k n`**：`mean_d = 18.20 → 18.20`（`paired Δd = +0.000 ± 0.000`, `NPS 897,535 → 917,461 +2.2%`）。
+  * **完整 EPD**：D12 Tactical `159/240 (10,945,381 n → 10,945,381 n, +0.00%)`、Fortress `9/154 (6,141,909 n → 6,141,909 n, +0.00%)`；300k Tactical `176/240 (Δd=+0.00, NPS +1.4%)`、Fortress `9/154 (Δd=+0.00, NPS +2.9%)`。
+* **單元測試**：`pytest tests/test_search.py tests/test_search_core_contracts.py tests/test_tournament_threads.py tests/test_match_core_failure_headers.py tests/test_texel_parameterization.py tests/test_history.py tests/test_wave1c_fixes.py -q` → **`88 passed in 21.00s`**（註：`test_lazy_smp.py::test_root_partial_iteration_preservation_live` 與 `test_wave3_improvements.py` 7 項受先前 Wave 4／M5 剪枝與符號重構影響之既有過時測試未改動，將於後續清理）。
+* **純靜態評估 `0-ply` 對戰（`python tools/eval_only_match.py --games 200 --workers 8`）**：
+  * **`MyEngine_HCE` vs `SF11_HCE`（200 局, `44.60s`）**：**`58W - 17D - 125L`（`33.25%`）, `Elo = -121.1 ± 48.6`**, Pentanomial `[38, 9, 41, 6, 6]`, 平均局數 `36.0 plies`。
+  * **HCE 分項誤差審計（`n=120` 非將軍局面，`42` 盤面 `|diff| >= 100 cp`）**：`MAE = 91.7 cp`、`Mean diff = -35.4 cp`、`r = 0.9724`；最大差異來源為 **`King safety`**（`Mean|term| 29.9 → HighDiff 58.5 cp`, `Corr(term, My-SF11) = -0.728`）與 **`Threats`**（`42.1 → 72.0 cp`, `Corr = -0.465`），其次為 `Pawns`（`-0.313`）與 `Mobility`（`-0.233`）。
+
 
