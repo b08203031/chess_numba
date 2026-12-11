@@ -33,7 +33,7 @@ from chess_engine.classical_old.constants import (
     PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING, PROBCUT_TT_SHORTCUT_MARGIN, PRUNING_CAPTURE_SEE_MARGIN, PRUNING_CONTINUATION_THRESHOLD, PRUNING_HISTORY_THRESHOLD, PRUNING_QUIET_SEE_MARGIN, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B,
     QS_MOVE_COUNT_LIMIT, QS_SEE_THRESHOLD, QS_SMOOTH_DIV, QS_STANDPAT_SMOOTH_A, QS_STANDPAT_SMOOTH_B, QUEEN, RAZORING_COEFF, RAZORING_MAX_DEPTH, RFP_BASE_MULT, RFP_MAX_DEPTH, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT, ROOK, SCORE_MAX, SCORE_MIN, SCORE_TT_MOVE,
     SINGULAR_DOUBLE_EXT_MIN_DEPTH, SINGULAR_DOUBLE_EXT_MULTIPLIER, SINGULAR_MARGIN_BASE, SINGULAR_MARGIN_DIV, SINGULAR_TTPV_BONUS, SINGULAR_TT_DEPTH_SLACK, STAGE_BAD_CAPTURES, STAGE_BAD_QUIETS, STAGE_DONE, STAGE_GEN_CAPTURES, STAGE_GEN_QUIETS, STAGE_GOOD_CAPTURES,
-    STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH, VALUE_KNOWN_WIN, WHITE,
+    STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STEP15_TTPV_REDUCTION, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH, VALUE_KNOWN_WIN, WHITE,
 )
 from chess_engine.classical_old.debug_utils import log_info
 from chess_engine.classical_old.engine_types import (
@@ -1091,6 +1091,7 @@ def _prune_shallow_capture_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, move, from_
     w13 = ns[13]
     side_to_move_s = np.int32(np.uint8(w13 >> np.uint64(16)))
     improving = (w13 & (_NSF_IMPROVING << np.uint64(48))) != np.uint64(0)
+    tt_pv = (w13 & (_NSF_TT_PV << np.uint64(48))) != np.uint64(0)
     tt_refined_eval = _unpack_lo_i32(ns[17])
     w18 = ns[18]
     side_non_pawn_count, depth = _unpack_lo_i32(w18), _unpack_hi_i32(w18)
@@ -1108,7 +1109,7 @@ def _prune_shallow_capture_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, move, from_
         if not pre_move_gives_check:
             pre_move_gives_check = _qsearch_ordinary_move_gives_check_ptr(pb_ptr, move, side_to_move_s, their_king_bb_s, check_sq_pawn_s, check_sq_knight_s, check_sq_bishop_s, check_sq_rook_s, check_sq_queen_s, blockers_for_their_king_s, cap_piece)
         if not pre_move_gives_check:
-            lmr_r = compute_lmr_reduction_1024(depth, searched_legal_moves + 1, improving, LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM)
+            lmr_r = compute_lmr_reduction_1024(depth, searched_legal_moves + 1, improving, LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM) + (STEP15_TTPV_REDUCTION if tt_pv else 0)
             cap_lmr_d = max(0, (depth - 1) - (lmr_r // 1024))
             if cap_lmr_d < CAP_FP_MAX_LMR_DEPTH and (tt_refined_eval + CAP_FP_BASE + CAP_FP_LMR_MULT * cap_lmr_d + int(_ld_mg_mat(cap_victim)) + (cap_hist * CAP_FP_CAPTHIST_NUM // CAP_FP_CAPTHIST_DEN)) <= alpha:
                 return True
@@ -1133,6 +1134,7 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
     w13 = ns[13]
     side_to_move_s = np.int32(np.uint8(w13 >> np.uint64(16)))
     improving = (w13 & (_NSF_IMPROVING << np.uint64(48))) != np.uint64(0)
+    tt_pv = (w13 & (_NSF_TT_PV << np.uint64(48))) != np.uint64(0)
     w17 = ns[17]
     tt_refined_eval, dissonance = _unpack_lo_i32(w17), _unpack_hi_i32(w17)
     depth = _unpack_hi_i32(ns[18])
@@ -1170,17 +1172,18 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
             if history_score < PRUNING_HISTORY_THRESHOLD * depth and hist_val < 0:
                 return True
     lmr_d = depth if depth > 0 else 0
-    if ENABLE_HIST_LMR_DEPTH_PRUNING and depth >= LMR_MIN_DEPTH and see_piece >= 0:
+    if ENABLE_HIST_LMR_DEPTH_PRUNING and depth >= 1 and see_piece >= 0:
         mc = quiet_move_counter if quiet_move_counter >= 1 else 1
-        r = compute_lmr_reduction_1024(depth, mc, improving, LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM) + LMR_BASE_OFFSET
+        r = compute_lmr_reduction_1024(depth, mc, improving, LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM) + LMR_BASE_OFFSET + (STEP15_TTPV_REDUCTION if tt_pv else 0)
         dyn_div = LMR_STAT_SCORE_DIV + max(0, depth - LMR_DIVISOR_MIN_DEPTH) * LMR_DIVISOR_DEPTH_STEP
-        r = max(0, r - trunc_div((hist_val * 2 + c1_raw + c2_raw) * LMR_HISTORY_SCALE, dyn_div))
-        lmr_d = max(0, max(0, depth - 1) - trunc_div(r, 1024))
+        r_dyn = r - trunc_div((hist_val * 2 + c1_raw + c2_raw) * LMR_HISTORY_SCALE, dyn_div)
+        lmr_d = (depth - 1) - trunc_div(r_dyn, 1024)
     if lmr_d < FP_MAX_LMR_DEPTH and tt_refined_eval != -INFINITY:
         margin = FP_BASE + FP_MULTIPLIER * lmr_d + (dissonance // 2 if dissonance > FP_DISSONANCE_THRESHOLD else 0)
-        if margin > 0 and tt_refined_eval + margin < alpha: return True
+        if tt_refined_eval + margin < alpha: return True
     # --- Step 14d: Quiet SEE Pruning ---
-    threshold = PRUNING_QUIET_SEE_MARGIN * lmr_d * lmr_d
+    lmr_d_see = lmr_d if lmr_d > 0 else 0
+    threshold = PRUNING_QUIET_SEE_MARGIN * lmr_d_see * lmr_d_see
     return flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_ptr(pb_ptr, ob_ptr, int(side_to_move_s), int(from_sq), int(to_sq), int(_i32(threshold)), pinned_white, pinned_black, int(_i32(see_piece)), int(_i32(-2)), int(_i32(QUEEN)))
 
 
@@ -1962,9 +1965,6 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
     opponent_pieces_bb = occupancy_bbs[1] if side_to_move_s == 0 else occupancy_bbs[0]
     lmp_limit = max(((_ld_lmp_cnt(min(depth, MAX_PLY - 1)) // (2 - (1 if improving else 0))) * LMP_SCALE_PERCENT) // 100, LMP_MIN_LIMIT)
     skip_quiets = False
-    fp_fast_margin = FP_BASE + FP_MULTIPLIER * depth + (dissonance // 2 if dissonance > FP_DISSONANCE_THRESHOLD else 0)
-    fp_fast_active = (depth > 0) and (depth < LMR_MIN_DEPTH) and (depth < FP_MAX_LMR_DEPTH) and (tt_refined_eval != -INFINITY) and (fp_fast_margin > 0)
-    fp_fast_rhs = tt_refined_eval + fp_fast_margin
     while True:
         move, mp_st = NO_MOVE, ss[ply]['mp_stage']
         if mp_st == STAGE_TT_MOVE:
@@ -2069,9 +2069,6 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
                     quiet_counted = True
                     if quiet_move_counter >= lmp_limit:
                         skip_quiets = True
-                        pruned_moves += 1
-                        continue
-                    if fp_fast_active and fp_fast_rhs < alpha:
                         pruned_moves += 1
                         continue
                     if _call_prune_quiet_sym(pb_ptr, ob_ptr, search_context, np.int32(ply), np.int32(from_sq), np.int32(to_sq), np.int32(flag), np.int32(see_piece), np.int32(quiet_move_counter)):
