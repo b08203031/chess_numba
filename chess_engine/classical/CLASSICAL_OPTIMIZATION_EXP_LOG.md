@@ -41,6 +41,7 @@
 | **Wave 4-12 (`Track 2B #9`)** | 2026-12-10 | TT fail-high 安靜著法獎勵收斂至 SF19 `min(112 * depth, 695)`（`TT_FH_BONUS_SCALE = 112`, `TT_FH_BONUS_CAP = 695`） | 相對 `412` 統一基準：`48×24 D13` `+3.24%`（`gm=1.0202`, `W/L=534/534`）；300k Tactical `180→191/240 (+11)`、Fortress `11→14/154 (+3)` | **Colab `2T 500ms` 4,676 局 `709W-3250D-717L`（`49.9%`, `-0.6 ± 5.5 Elo`, `SPRT[0,5]=-2.11`）**；樹膨脹 `+3.24%` 抵銷戰術紅利，已回退至 `412` 基準 | ❌ **已回退 (REVERTED)** |
 | **Wave 4-13a (`ProbCut Fast-Path`)** | 2026-12-11 | 零搜尋樹變動重建原 `34416a2` ProbCut 位元遮罩預過濾於零 NRT `_probcut_prepare_captures_jit`（保持同分排序順序與 `tt_hit` TT 探測跳過） | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `45,356,723` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k 戰術與要塞 `0` 誤差 | **67 passed**（`19.41s`）；`warm_import = 2.46s`, `warnings = 0`, `unresolved = 0`；`48×24 D13` 耗時 `5.7s → 5.4s`、300k Tactical NPS `+2.8%`；**已同步 [`classical_old/`](../classical_old/)** | ✅ **已同步 `0/0` 基準** |
 | **Wave 4-13 (`Step 15 Quiet SEE`)** | 2026-12-11 | Step 15 安靜步 SEE 門檻對齊 SF19 `search.cpp:1229`：`PRUNING_QUIET_SEE_MARGIN: -36 → -23` | 相對 `412` 基準：`48×24 D13` `-0.53%`（`Early -3.14%`, `W/L=539/506`）；D12 戰術 `164→167/240`、要塞 `8→10/154` | **Colab `2T 500ms` 358 局 `54W-246D-58L`（`49.4%`, `-3.9 ± 20.1 Elo`, `SPRT[0,5]=-0.33`）**；無優勢，依指示回退至 `-36`（保留並同步 `0/0` ProbCut Fast-Path） | ❌ **已回退 (REVERTED)** |
+| **Wave 4-14 (`Step 15 動態 lmr_d`)** | 2026-12-11 | 維持現有調校常數不變，將 Step 15 改為動態機制：吃子／安靜納入 `STEP15_TTPV_REDUCTION = 929`、移除 `depth=1,2` 靜態 `fp_fast_active` 旁路改全深度動態歷史調節、Quiet FP 前不夾平 `r` 與 `lmr_d`（延至 SEE 前保底 `>= 0`） | 相對 `412 + Fast-Path` 基準：`48×24 D13` `+2.44%`（`gm=1.0138`, `W/L=519/544`）；`16×24 300k` `mean_d 18.19→18.20 (+0.013 ± 0.130)` | **68 passed**（`41.49s`）；`59.71s | warnings=0`；D12 Tactical `164→159 (-2.20% n)`、Fortress `8→9 (-3.04% n)`；300k Tactical `+0.27 ply` (`180→176`)、Fortress `+0.13 ply` (`11→9`)；**待 Colab 對戰決斷** | ⏳ **待 Colab SPRT** |
 
 ---
 
@@ -1607,6 +1608,31 @@
 * **Colab 實戰驗收（[`tournament_colab_runner_se_multicut copy.ipynb`](../../tournament_colab_runner_se_multicut%20copy.ipynb)，`2T 500ms, TT 64 MB`）**：
   * **停賽戰績（`358` 局 / `179` 對）**：`New 177.0`（**`54W - 246D - 58L`**, `49.4%`, **`Elo = -3.9 ± 20.1`**, **`SPRT[0, 5] LLR = -0.33`**）。
 * **處置**：❌ **依指示回退 `PRUNING_QUIET_SEE_MARGIN = -36`**，並保留同時執行 `python tools/sync_classical_old.py --sync-code` **將嚴格 `0/0` 位元等價的 `Wave 4-13a`（ProbCut Fast-Path）同步至 [`classical_old/`](../classical_old/)**，作為後續 Step 15 動態參數重構的新基準。
+
+---
+
+## Wave 4-14：Step 15 動態 `lmr_d` 與 `tt_pv` 偏移重構（2026-12-11，待 Colab 對戰驗收）
+
+> **對照基準**：已同步 `412` + `Wave 4-13a`（`0/0` ProbCut Fast-Path）之 [`classical_old/`](../classical_old/)。本輪不調整既有已調常數（維持 `FP_BASE=165`、`FP_MULTIPLIER=96`、`PRUNING_QUIET_SEE_MARGIN=-36` 等），專注將 Step 15 靜態截斷與固定旁路改為動態公式，交由 Colab 對戰決定是否保留。
+
+### 1. 修改內容
+1. **Step 15 動態 `tt_pv` 縮減偏移（[`constants.py`](constants.py)、[`search.py`](search.py)、[`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)）**：
+   * 新增 `STEP15_TTPV_REDUCTION = 929`（對齊 `stockfish_repo/src/search.cpp:1161` `if (ss->ttPv) r += 929;`）。
+   * `_prune_shallow_capture_jit` 與 `_prune_shallow_quiet_noncheck_jit` 直接自 `ns[13]` 解析 `_NSF_TT_PV`（免改函式簽章），於 `tt_pv == True` 時動態加計 `STEP15_TTPV_REDUCTION`。
+2. **全深度動態歷史調節 `lmr_d`（[`search.py`](search.py)）**：
+   * 移除 `_search_raw` 於 `depth < 3`（`depth = 1, 2`）使用靜態 `depth` 計算的 `fp_fast_active` 旁路，讓 `depth >= 1` 的安靜步全數進入 `_prune_shallow_quiet_noncheck_jit` 依歷史統計動態調整 `lmr_d`。
+   * `_prune_shallow_quiet_noncheck_jit` 改以 `depth >= 1` 啟用動態 `lmr_d`，移除計算 `r` 與 `lmr_d` 時於 Quiet FP 之前的 `max(0, ...)` 硬夾（及 `margin > 0` 門控），讓正歷史著法可動態抬升 `lmr_d` 免於誤剪、負歷史著法可動態下壓 `lmr_d` 收緊邊界，並在 Quiet FP 之後、Quiet SEE 之前再行保底 `lmr_d_see = max(0, lmr_d)`（對齊 `search.cpp:1226`）。
+3. **合約測試（[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)）**：新增 `test_wave4_14_step15_dynamic_lmr_depth`。
+
+### 2. 驗證與健康度數據（vs 已同步 `412 + 0/0 Fast-Path` [`classical_old/`](../classical_old/)）
+* **JIT 與單元測試**：`parallel_warmup --workers 8` **`59.71s | cache_files=312 (15.15 MiB) | warnings=0`**；`pytest tests/test_search.py tests/test_search_core_contracts.py tests/test_tournament_threads.py tests/test_match_core_failure_headers.py tests/test_texel_parameterization.py -q` → **`68 passed in 41.49s`**。
+* **`diagnostics.long_warm_bench`**：
+  * **`48×24 @ D13`**：Old `45,356,723 nodes (11.7s)` → `prod` **`Total = +2.44% (12.1s)`**、`gm = 1.0138`、`gm_ply = 1.0116`、`W/L = 519/544`。
+  * **`16×24 @ 300k n`**：`mean_d = 18.19 → 18.20`（`paired Δd = +0.013 ± 0.130`, `NPS 449,776 → 428,192 -4.8%`）。
+  * **完整 EPD**：
+    * `@ D12`：Tactical `164/240 (11,191,220 n) → 159/240 (10,945,381 n, -2.20%)`；Fortress **`8/154 (6,334,567 n) → 9/154 (6,141,909 n, -3.04%)`**。
+    * `@ 300k n`：Tactical `180/240 (mean_d=17.36) → 176/240 (mean_d=17.62, Δd=+0.27)`；Fortress `11/154 (mean_d=18.77) → 9/154 (mean_d=18.90, Δd=+0.13, NPS +2.1%)`。
+* **下一步**：提交並推送至 `origin/main`，由 Colab 實戰對戰決定是否保留。
 
 
 

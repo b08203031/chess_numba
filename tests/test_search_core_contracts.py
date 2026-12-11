@@ -545,6 +545,26 @@ class TestSearchCoreContracts(unittest.TestCase):
         preloop_src = search[preloop_start:preloop_end]
         self.assertIn('max(0, depth - (1 if improving else 0))', preloop_src)
 
+    def test_wave4_14_step15_dynamic_lmr_depth(self):
+        constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
+        search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
+        self.assertIn('STEP15_TTPV_REDUCTION = 929', constants)
+
+        cap_start = search.index('def _prune_shallow_capture_jit(')
+        cap_end = search.index('def _prune_shallow_quiet_noncheck_jit(', cap_start)
+        self.assertIn('STEP15_TTPV_REDUCTION', search[cap_start:cap_end])
+
+        quiet_start = search.index('def _prune_shallow_quiet_noncheck_jit(')
+        quiet_end = search.index('def _compute_lmr_reduction_jit(', quiet_start)
+        quiet_src = search[quiet_start:quiet_end]
+        self.assertIn('depth >= 1', quiet_src)
+        self.assertIn('STEP15_TTPV_REDUCTION', quiet_src)
+        self.assertIn('lmr_d_see = lmr_d if lmr_d > 0 else 0', quiet_src)
+
+        raw_start = search.index('def _search_raw(')
+        raw_end = search.index('def _search(', raw_start)
+        self.assertNotIn('fp_fast_active', search[raw_start:raw_end])
+
 
 if __name__ == '__main__':
     unittest.main()
