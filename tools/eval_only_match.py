@@ -22,9 +22,10 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chess_engine.classical.engine_types import create_default_search_context
-from chess_engine.classical.evaluation import evaluate_position
+from chess_engine.classical.evaluation import _evaluate_position_jit
 from chess_engine.classical.fen_parser import parse_fen
 from tools.match_core import calculate_elo_statistics, load_openings
+from tune_eval_match import eval_weights as EW
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,47 @@ _TERM_RE = re.compile(
 )
 _TOTAL_EVAL_RE = re.compile(r"Total evaluation:\s*([+-]?\d+\.\d+)\s*\(white side\)")
 _MATE_SCORE = 100_000
+
+_SF11_KS_OVERRIDES: dict[int, int] = {
+    EW.EW_KING_ATTACK_WEIGHT_B: 33,
+    EW.EW_KING_ATTACK_WEIGHT_Q: 10,
+    EW.EW_SAFE_CHECK_QUEEN: 494,
+    EW.EW_SAFE_CHECK_ROOK: 684,
+    EW.EW_SAFE_CHECK_BISHOP: 402,
+    EW.EW_SAFE_CHECK_KNIGHT: 500,
+    EW.EW_KING_DANGER_UNSAFE_CHECK: 94,
+    EW.EW_KING_DANGER_BLOCKERS: 62,
+    EW.EW_KING_DANGER_OFFSET: 23,
+    EW.EW_FLANK_ATTACKS_MG: -4,
+}
+
+_SF11_THREATS_OVERRIDES: dict[int, int] = {
+    EW.EW_THREAT_HANGING_MG: 33,
+    EW.EW_THREAT_HANGING_EG: 17,
+    EW.EW_THREAT_SAFE_PAWN_MG: 83,
+    EW.EW_THREAT_SAFE_PAWN_EG: 45,
+    EW.EW_THREAT_PAWN_PUSH_MG: 23,
+    EW.EW_THREAT_PAWN_PUSH_EG: 19,
+    EW.EW_THREAT_RESTRICTED_PIECE_MG: 3,
+    EW.EW_THREAT_RESTRICTED_PIECE_EG: 3,
+    EW.EW_THREAT_SLIDER_ON_QUEEN_MG: 28,
+    EW.EW_THREAT_SLIDER_ON_QUEEN_EG: 9,
+    EW.EW_THREAT_KNIGHT_ON_QUEEN_MG: 8,
+    EW.EW_THREAT_KNIGHT_ON_QUEEN_EG: 6,
+}
+
+PRESETS: dict[str, dict[int, int]] = {
+    "ctrl": {},
+    "sf11_ks": dict(_SF11_KS_OVERRIDES),
+    "sf11_threats": dict(_SF11_THREATS_OVERRIDES),
+    "sf11_ks_threats": {**_SF11_KS_OVERRIDES, **_SF11_THREATS_OVERRIDES},
+}
+
+
+def _apply_eval_preset(ctx: object, preset_name: str) -> None:
+    overrides = PRESETS[preset_name]
+    for idx, val in overrides.items():
+        ctx.eval_weights[idx] = np.int32(val)
 
 
 class _SF11EvalClient:
@@ -124,9 +166,9 @@ class _SF11EvalClient:
 
 
 def _my_eval_board(board: chess.Board, ctx: object) -> int:
-    """Return MyEngine classical static eval in side-to-move centipawns."""
+    """Return MyEngine classical full HCE static eval in side-to-move centipawns."""
     pb, ob, gs = parse_fen(board.fen())
-    return int(evaluate_position(pb, ob, gs, ctx)[0])
+    return int(_evaluate_position_jit(pb, ob, gs, False, ctx)[0])
 
 
 def _choose_eval_only_move(
@@ -198,10 +240,11 @@ def _choose_eval_only_move(
 _WORKER_TLS = threading.local()
 
 
-def _get_worker_state(sf_path: str, lock: threading.Lock, pool: list[_SF11EvalClient]):
+def _get_worker_state(sf_path: str, preset: str, lock: threading.Lock, pool: list[_SF11EvalClient]):
     if not hasattr(_WORKER_TLS, "sf"):
         client = _SF11EvalClient(sf_path)
         ctx = create_default_search_context(tt_mb=1)
+        _apply_eval_preset(ctx, preset)
         _WORKER_TLS.sf = client
         _WORKER_TLS.ctx = ctx
         with lock:
@@ -214,13 +257,14 @@ def _play_single_game(
     fen: Optional[str],
     my_is_white: bool,
     sf_path: str,
+    preset: str,
     adjudicate_cp: int,
     adjudicate_plies: int,
     max_plies: int,
     lock: threading.Lock,
     pool: list[_SF11EvalClient],
 ) -> tuple[int, str, chess.pgn.Game, list[str], str]:
-    ctx, sf_client = _get_worker_state(sf_path, lock, pool)
+    ctx, sf_client = _get_worker_state(sf_path, preset, lock, pool)
     board = chess.Board(fen) if fen else chess.Board()
     game = chess.pgn.Game()
     game.headers["Event"] = "Pure Static-Eval Match (0-ply)"
@@ -292,11 +336,12 @@ def _play_single_game(
     return game_idx, result, game, sampled_fens, termination
 
 
-def _audit_hce_components(fens: list[str], sf_path: str) -> None:
+def _audit_hce_components(fens: list[str], sf_path: str, preset: str = "ctrl") -> None:
     if not fens:
         print("\n[Audit] No non-check sample FENs collected.")
         return
     ctx = create_default_search_context(tt_mb=1)
+    _apply_eval_preset(ctx, preset)
     sf = _SF11EvalClient(sf_path)
     my_vals: list[float] = []
     sf_vals: list[float] = []
@@ -359,6 +404,7 @@ def main() -> int:
     parser.add_argument("--max-plies", type=int, default=200)
     parser.add_argument("--component-sample", type=int, default=120)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--preset", type=str, default="ctrl", choices=sorted(PRESETS.keys()))
     args = parser.parse_args()
 
     if args.games < 2 or args.games % 2 != 0:
@@ -375,6 +421,7 @@ def main() -> int:
 
     # Warm up Numba evaluate_position once before spawning worker threads.
     warmup_ctx = create_default_search_context(tt_mb=1)
+    _apply_eval_preset(warmup_ctx, args.preset)
     _my_eval_board(chess.Board(), warmup_ctx)
 
     tasks: list[tuple[int, Optional[str], bool]] = []
@@ -396,6 +443,7 @@ def main() -> int:
                     fen,
                     my_white,
                     args.sf_path,
+                    args.preset,
                     args.adjudicate_cp,
                     args.adjudicate_plies,
                     args.max_plies,
@@ -449,7 +497,7 @@ def main() -> int:
 
     score_pct = (wins + 0.5 * draws) / args.games * 100.0
     elo, elo_err = calculate_elo_statistics(wins, draws, losses)
-    print(f"=== Pure Static-Eval (0-ply) Match: MyEngine_HCE vs SF11_HCE ({args.games} games, {elapsed:.2f}s) ===")
+    print(f"=== Pure Static-Eval (0-ply) Match: MyEngine_HCE[{args.preset}] vs SF11_HCE ({args.games} games, {elapsed:.2f}s) ===")
     print(f"MyEngine_HCE: {wins}W - {draws}D - {losses}L ({score_pct:.2f}%)")
     if math.isinf(elo):
         print("Elo: beyond finite estimate (perfect/zero score)")
@@ -460,7 +508,7 @@ def main() -> int:
     print(f"PGN saved: {pgn_path}")
 
     rng.shuffle(all_samples)
-    _audit_hce_components(all_samples[: args.component_sample], args.sf_path)
+    _audit_hce_components(all_samples[: args.component_sample], args.sf_path, args.preset)
     return 0
 
 

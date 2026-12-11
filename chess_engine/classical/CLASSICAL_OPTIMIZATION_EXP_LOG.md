@@ -43,6 +43,7 @@
 | **Wave 4-13 (`Step 15 Quiet SEE`)** | 2026-12-11 | Step 15 安靜步 SEE 門檻對齊 SF19 `search.cpp:1229`：`PRUNING_QUIET_SEE_MARGIN: -36 → -23` | 相對 `412` 基準：`48×24 D13` `-0.53%`（`Early -3.14%`, `W/L=539/506`）；D12 戰術 `164→167/240`、要塞 `8→10/154` | **Colab `2T 500ms` 358 局 `54W-246D-58L`（`49.4%`, `-3.9 ± 20.1 Elo`, `SPRT[0,5]=-0.33`）**；無優勢，依指示回退至 `-36`（保留並同步 `0/0` ProbCut Fast-Path） | ❌ **已回退 (REVERTED)** |
 | **Wave 4-14 (`Step 15 動態 lmr_d`)** | 2026-12-11 | 維持現有調校常數不變，將 Step 15 改為動態機制：吃子／安靜納入 `STEP15_TTPV_REDUCTION = 929`、移除 `depth=1,2` 靜態 `fp_fast_active` 旁路改全深度動態歷史調節、Quiet FP 前不夾平 `r` 與 `lmr_d`（延至 SEE 前保底 `>= 0`） | 相對 `412 + Fast-Path` 基準：`48×24 D13` `+2.44%`（`gm=1.0138`, `W/L=519/544`）；`16×24 300k` `mean_d 18.19→18.20 (+0.013 ± 0.130)` | **68 passed**（`41.49s`）；`59.71s | warnings=0`；**Colab `2T 300k n` 1,934 局（967 對）`344W-1271D-319L`（`50.65%`, `Elo = +4.5 ± 9.1`, Penta `[16, 195, 523, 214, 19]`, `SPRT[0,+5]=+0.51`, `[-5,0]=+1.92`, `[-3,+3]=+1.46`）**；使用者核准保留並已同步 [`classical_old/`](../classical_old/) | ✅ **已保留並同步基準** |
 | **Wave 4-15a (`0/0 低延遲優化`)** | 2026-12-11 | 消除 8–14 ms 淺層啟動延遲：`pawn_history` `-32768` 懶哨兵＋`8 KiB` dirty-bucket 老化、常駐 Lazy SMP `_LazySMPWorker` 池（Depth 1 後派發）、`Event.wait(0.002)` 計時器與 `time.perf_counter()`；新增 `tools/eval_only_match.py` | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `46,465,574` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k EPD `0` 誤差 | **88 passed**（7 套件 `21.00s`）；`parallel_warmup 10.87s | warnings=0 | unresolved=0`；**`1T` 老化 `0.78–0.95 → 0.0080 ms`、8 核併發老化 `5.32 → 0.110 ms`、`1T d=1` `0.98 → 0.061 ms`、`12T d=1` `0.079 ms`（UCI `0 ms`）**；**已同步 [`classical_old/`](../classical_old/)** | ✅ **已同步 `0/0` 基準** |
+| **Wave 4-16 (`SF11 Threats 對齊`)** | 2026-12-11 | 單軸對齊 SF11 `÷ 2.08` 威脅權重：`THREAT_SAFE_PAWN [83,45]`、`THREAT_HANGING [33,17]`、`THREAT_PAWN_PUSH [23,19]`、`THREAT_RESTRICTED_PIECE [3,3]`、`THREAT_SLIDER_ON_QUEEN [28,9]`、`THREAT_KNIGHT_ON_QUEEN [8,6]` | 0-ply 靜態評估 vs SF11 HCE（200 局）：`ctrl 52.75% (+19.1 Elo)` → **`sf11_threats 56.00% (+41.9 ± 46.7 Elo)`**、`MAE 46.7 → 40.2 cp`、`Threats` 相關 `-0.380 → +0.082` | `unittest` eval 套件 **55/55 OK**（`26.37s`）；`pytest` 合約／調參 **59 passed**（`29.30s`）；**待 Colab 對戰決斷** | ⏳ **待 Colab SPRT** |
 
 ---
 
@@ -1668,8 +1669,41 @@
   * **`16×24 @ 300k n`**：`mean_d = 18.20 → 18.20`（`paired Δd = +0.000 ± 0.000`, `NPS 897,535 → 917,461 +2.2%`）。
   * **完整 EPD**：D12 Tactical `159/240 (10,945,381 n → 10,945,381 n, +0.00%)`、Fortress `9/154 (6,141,909 n → 6,141,909 n, +0.00%)`；300k Tactical `176/240 (Δd=+0.00, NPS +1.4%)`、Fortress `9/154 (Δd=+0.00, NPS +2.9%)`。
 * **單元測試**：`pytest tests/test_search.py tests/test_search_core_contracts.py tests/test_tournament_threads.py tests/test_match_core_failure_headers.py tests/test_texel_parameterization.py tests/test_history.py tests/test_wave1c_fixes.py -q` → **`88 passed in 21.00s`**（註：`test_lazy_smp.py::test_root_partial_iteration_preservation_live` 與 `test_wave3_improvements.py` 7 項受先前 Wave 4／M5 剪枝與符號重構影響之既有過時測試未改動，將於後續清理）。
-* **純靜態評估 `0-ply` 對戰（`python tools/eval_only_match.py --games 200 --workers 8`）**：
-  * **`MyEngine_HCE` vs `SF11_HCE`（200 局, `44.60s`）**：**`58W - 17D - 125L`（`33.25%`）, `Elo = -121.1 ± 48.6`**, Pentanomial `[38, 9, 41, 6, 6]`, 平均局數 `36.0 plies`。
-  * **HCE 分項誤差審計（`n=120` 非將軍局面，`42` 盤面 `|diff| >= 100 cp`）**：`MAE = 91.7 cp`、`Mean diff = -35.4 cp`、`r = 0.9724`；最大差異來源為 **`King safety`**（`Mean|term| 29.9 → HighDiff 58.5 cp`, `Corr(term, My-SF11) = -0.728`）與 **`Threats`**（`42.1 → 72.0 cp`, `Corr = -0.465`），其次為 `Pawns`（`-0.313`）與 `Mobility`（`-0.233`）。
+* **純靜態評估 `0-ply` 對戰初版（`evaluate_position(..., ctx)` 誤觸發 `lazy=True` PSQT+Material，後於 Wave 4-16 修正為完整 HCE `_evaluate_position_jit(..., False, ctx)`）**：
+  * **`lazy=True` 對 `SF11_HCE`（200 局, `44.60s`）**：`58W - 17D - 125L`（`33.25%`）, `Elo = -121.1 ± 48.6`（`MAE = 91.7 cp`）。
 * **處置**：✅ **使用者確認並執行 `python tools/sync_classical_old.py --sync-code` 同步至 [`classical_old/`](../classical_old/)**（清除 `classical_old/__pycache__/{engine_types,search_heuristics,search}.*.nb*` 175 檔，`--diff-code` 零差異）。
+
+---
+
+## Wave 4-16：SF11 對齊威脅評估權重修復（`sf11_threats`，2026-12-11 — ⏳ 待 Colab SPRT）
+
+> **對照基準**：已同步 `Wave 4-15a` 之 [`classical_old/`](../classical_old/)。修正 [`tools/eval_only_match.py`](../../tools/eval_only_match.py) 改以 `_evaluate_position_jit(pb, ob, gs, False, ctx)` 執行完整 HCE，並於同一 100 對開局完成四組免重編 `0-ply` 對照後，擇優推進單軸 `sf11_threats` 送交 Colab SPRT 驗證。
+
+### 1. 四組 `0-ply` 完整 HCE vs SF11 HCE 消融對照（200 局／組，`--workers 4`）
+
+| 變體 (`--preset`) | 戰績 (W-D-L, 勝率) | Elo ± 95% CI | Pentanomial `[LL,LD,DD/WL,WD,WW]` | MAE / Mid (cp) | `\|diff\| >= 100` | `r` | `King safety` corr | `Threats` corr |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`ctrl`**（現行基線） | `94W-23D-83L` (`52.75%`) | `+19.1 ± 45.4` | `[10, 12, 51, 11, 16]` | `46.7 / 33.5` | `15/120` | `0.9932` | `-0.542` | `-0.380` |
+| **`sf11_ks`** | `87W-24D-89L` (`49.50%`) | `-3.5 ± 45.2` | `[12, 12, 53, 12, 11]` | `38.2 / 28.5` | `7/120` | `0.9955` | **`-0.021`** | `-0.507` |
+| **`sf11_threats` ✅** | **`105W-14D-81L` (`56.00%`)** | **`+41.9 ± 46.7`** | **`[13, 8, 47, 6, 26]`** | `40.2 / 30.0` | `11/120` | `0.9950` | `-0.439` | **`+0.082`** |
+| **`sf11_ks_threats`** | `105W-11D-84L` (`55.25%`) | `+36.6 ± 47.1` | `[11, 5, 57, 6, 21]` | **`35.5 / 24.0`** | `8/120` | **`0.9957`** | `-0.036` | `+0.090` |
+
+* 實證發現：現行完整 HCE 在純靜態 `0-ply` 下已略勝 SF11（`52.75%`, `MAE = 46.7 cp`, `r = 0.9932`），對戰 SF11 到 `d=10`/`300k` 落後主因仍在搜尋樹而非總體 HCE 失效；而在單項 HCE 中，`sf11_threats` 同時將 `Threats` 系統相關性由 `-0.380` 收斂至 `+0.082` 並帶來最高靜態勝率增益（`+22.8 Elo` over `ctrl`）。
+
+### 2. 修改內容（單軸 `sf11_threats`）
+* **[`constants.py`](constants.py) 與 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)**：還原靜態 EPD 過往壓縮的中殘局威脅係數至 SF11 `÷ 2.08` 等效尺度：
+  * `THREAT_SAFE_PAWN`：`[58, 41] → [83, 45]`
+  * `THREAT_HANGING`：`[4, 17] → [33, 17]`
+  * `THREAT_PAWN_PUSH`：`[11, 14] → [23, 19]`
+  * `THREAT_RESTRICTED_PIECE`：`[0, 0] → [3, 3]`
+  * `THREAT_SLIDER_ON_QUEEN`：`[15, 0] → [28, 9]`
+  * `THREAT_KNIGHT_ON_QUEEN`：`[8, 0] → [8, 6]`
+* **[`tools/eval_only_match.py`](../../tools/eval_only_match.py)**：修正改用 `_evaluate_position_jit(pb, ob, gs, False, ctx)` 並新增 `--preset`（`ctrl`, `sf11_ks`, `sf11_threats`, `sf11_ks_threats`）免重編對戰驗證。
+
+### 3. 本地單元驗證與下一步
+* **同步快照**：`python -m tuner.sync_constants_snapshot`（無 `@njit` 常量重編）。
+* **測試結果**（避開高系統負載下的本地 NPS/重暖序列量測）：
+  * `python -m unittest tests.test_endgame_conformance tests.test_phase4_sf11_alignment tests.test_runtime_eval_weights tests.test_tunable_eval_parity -v` → **55 tests OK (`26.365s`)**。
+  * `pytest tests/test_search_core_contracts.py tests/test_texel_parameterization.py -q` → **59 passed (`29.30s`)**。
+* **下一步**：推送至 `origin/main` 進行 Colab SPRT 實戰驗證（另保留 `sf11_ks` 作為後續 `Wave 4-17` 獨立單軸候選）。
 
