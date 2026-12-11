@@ -545,17 +545,6 @@ class TestSearchCoreContracts(unittest.TestCase):
         preloop_src = search[preloop_start:preloop_end]
         self.assertIn('max(0, depth - (1 if improving else 0))', preloop_src)
 
-    def test_track2b9_tt_fail_high_bonus_convergence(self):
-        constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
-        search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
-        self.assertIn('TT_FH_BONUS_SCALE = 112', constants)
-        self.assertIn('TT_FH_BONUS_CAP = 695', constants)
-
-        fh_start = search.index('def _update_tt_fail_high_history(')
-        fh_end = search.index('def _update_corr_entry(', fh_start)
-        fh_src = search[fh_start:fh_end]
-        self.assertIn('min(TT_FH_BONUS_SCALE * depth, TT_FH_BONUS_CAP)', fh_src)
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -33,7 +33,7 @@ from chess_engine.classical.constants import (
     PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING, PROBCUT_TT_SHORTCUT_MARGIN, PRUNING_CAPTURE_SEE_MARGIN, PRUNING_CONTINUATION_THRESHOLD, PRUNING_HISTORY_THRESHOLD, PRUNING_QUIET_SEE_MARGIN, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B,
     QS_MOVE_COUNT_LIMIT, QS_SEE_THRESHOLD, QS_SMOOTH_DIV, QS_STANDPAT_SMOOTH_A, QS_STANDPAT_SMOOTH_B, QUEEN, RAZORING_COEFF, RAZORING_MAX_DEPTH, RFP_BASE_MULT, RFP_MAX_DEPTH, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT, ROOK, SCORE_MAX, SCORE_MIN, SCORE_TT_MOVE,
     SINGULAR_DOUBLE_EXT_MIN_DEPTH, SINGULAR_DOUBLE_EXT_MULTIPLIER, SINGULAR_MARGIN_BASE, SINGULAR_MARGIN_DIV, SINGULAR_TTPV_BONUS, SINGULAR_TT_DEPTH_SLACK, STAGE_BAD_CAPTURES, STAGE_BAD_QUIETS, STAGE_DONE, STAGE_GEN_CAPTURES, STAGE_GEN_QUIETS, STAGE_GOOD_CAPTURES,
-    STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_FH_BONUS_CAP, TT_FH_BONUS_SCALE, TT_PENALIZE_MIN_DEPTH, VALUE_KNOWN_WIN, WHITE,
+    STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH, VALUE_KNOWN_WIN, WHITE,
 )
 from chess_engine.classical.debug_utils import log_info
 from chess_engine.classical.engine_types import (
@@ -47,9 +47,9 @@ from chess_engine.classical.engine_types import (
     _call_penalize_tt_sym, _call_store_tt_sym, _ld_lmp_cnt, _ld_mg_mat,
 )
 from chess_engine.classical.evaluation import _call_eval_pos, _call_eval_pos_sym, _evaluate_position_jit, _evaluate_position_raw
-from chess_engine.classical.move import (PROMO_KNIGHT, SPECIAL_MOVE_FLAG_CASTLING, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_PROMOTION, get_from_square, get_promotion_piece, get_special_move_flag, get_to_square, move_to_uci)
+from chess_engine.classical.move import (PROMO_KNIGHT, SPECIAL_MOVE_FLAG_CASTLING, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_NORMAL, SPECIAL_MOVE_FLAG_PROMOTION, get_from_square, get_promotion_piece, get_special_move_flag, get_to_square, move_to_uci)
 from chess_engine.classical.move_generator import (
-    KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKS, _is_in_check_raw, generate_evasion_captures_raw, generate_evasion_quiets_raw,
+    KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKS, RANK_2, RANK_7, _is_in_check_raw, generate_evasion_captures_raw, generate_evasion_quiets_raw,
     generate_evasions_raw, generate_legal_moves, generate_pseudo_legal_captures_raw, generate_pseudo_legal_quiets_raw,
     get_bishop_attacks, get_blockers_for_king_ptr, get_pinned_pieces_ptr, get_rook_attacks, has_sufficient_material_raw,
     is_move_pseudo_legal_raw, is_square_attacked_with_occ_raw,
@@ -905,7 +905,7 @@ def _update_tt_fail_high_history(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, tt_move, depth
         tt_off_s = 0 if our_side == WHITE else 6
         tt_aggressor = pc_tt_s if tt_off_s <= pc_tt_s < tt_off_s + 6 else -1
         if tt_aggressor != -1 and ((occupancy_bbs[our_side] & to_bb) == 0):
-            update_quiet_stats_on_tt_hit_raw(ctx_ptr, tt_move, tt_aggressor, tt_to, pawn_key_idx, min(TT_FH_BONUS_SCALE * depth, TT_FH_BONUS_CAP), ply)
+            update_quiet_stats_on_tt_hit_raw(ctx_ptr, tt_move, tt_aggressor, tt_to, pawn_key_idx, min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP), ply)
     if ply > 0:
         tt_prev_m, tt_prev_pc = ss[ply - 1]['move'], ss[ply - 1]['piece']
         if (tt_prev_m != NO_MOVE and tt_prev_pc != -1 and ss[ply - 1]['move_count'] < TT_CUT_PRIOR_QUIET_MAX_MC
@@ -1305,17 +1305,61 @@ _call_probcut_prep_sym = make_direct_sym_caller("chess_fn_probcut_prep", _PROBCU
 
 @njit_sig(_PROBCUT_PREP_RET_TY(*_PROBCUT_PREP_ARG_TYS), fn_slot=FN_PROBCUT_PREP, fn_sym="chess_fn_probcut_prep", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
 def _probcut_prepare_captures_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, excluded_move, probcut_beta, static_score, cached_pinned_white, cached_pinned_black):
-    game_state, ptrs = _gs(gs_ptr), _ptrs(ctx_ptr)
+    piece_bbs, occupancy_bbs, game_state, ptrs = _pb(pb_ptr), _ob(ob_ptr), _gs(gs_ptr), _ptrs(ctx_ptr)
+    see_thr_pc = probcut_beta - static_score if static_score != -INFINITY else 0
+    pc_stm = game_state[0]
+    pc_opp = 1 - pc_stm
+    pc_opp_off = 6 if pc_stm == WHITE else 0
+    pc_own_off = 6 - pc_opp_off
+    pawn_see = _ld_see_val(PAWN)
+    if see_thr_pc <= pawn_see:
+        pc_valid_targets = occupancy_bbs[pc_opp]
+    else:
+        pc_valid_targets = np.uint64(0)
+        if see_thr_pc <= _ld_see_val(KNIGHT):
+            pc_valid_targets |= piece_bbs[pc_opp_off + KNIGHT]
+        if see_thr_pc <= _ld_see_val(BISHOP):
+            pc_valid_targets |= piece_bbs[pc_opp_off + BISHOP]
+        if see_thr_pc <= _ld_see_val(ROOK):
+            pc_valid_targets |= piece_bbs[pc_opp_off + ROOK]
+        if see_thr_pc <= _ld_see_val(QUEEN):
+            pc_valid_targets |= piece_bbs[pc_opp_off + QUEEN]
+    pc_promo_pawns = piece_bbs[pc_own_off + PAWN] & (RANK_7 if pc_stm == WHITE else RANK_2)
+    pc_max_promo_see = _ld_see_val(QUEEN) + _ld_see_val(QUEEN) - pawn_see
+    if pc_valid_targets == np.uint64(0) and (pc_promo_pawns == np.uint64(0) or see_thr_pc > pc_max_promo_see):
+        return np.int32(0), cached_pinned_white, cached_pinned_black
     moves_row_ptr = ptrs[RP_MOVES] + np.int64(ply) * np.int64(512)
     scores_row_ptr = ptrs[RP_SCORES] + np.int64(ply) * np.int64(1024)
     pc_move_count = int(_call_gen_caps_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr))
+    if pc_move_count <= 0:
+        return np.int32(0), cached_pinned_white, cached_pinned_black
+    pc_moves, pc_scores = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
+    any_possible = False
+    for i in range(pc_move_count):
+        m_cand = pc_moves[i]
+        if m_cand == excluded_move: continue
+        m_flag = get_special_move_flag(m_cand)
+        if m_flag == SPECIAL_MOVE_FLAG_NORMAL:
+            if (pc_valid_targets & (np.uint64(1) << np.uint64(get_to_square(m_cand)))) == np.uint64(0): continue
+        elif m_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
+            if see_thr_pc > pawn_see: continue
+        elif see_thr_pc > pc_max_promo_see:
+            continue
+        any_possible = True
+        break
+    if not any_possible:
+        return np.int32(0), cached_pinned_white, cached_pinned_black
     if cached_pinned_white != PINNED_UNCOMPUTED_SENTINEL:
         pc_pinned_w, pc_pinned_b = cached_pinned_white, cached_pinned_black
     else:
         pc_pinned_w, pc_pinned_b = _call_get_pinned_sym(pb_ptr, ob_ptr, WHITE), _call_get_pinned_sym(pb_ptr, ob_ptr, BLACK)
+    if pc_move_count == 1:
+        pc_move = pc_moves[0]
+        if _see_ge_ptr(pb_ptr, ob_ptr, int(pc_stm), int(get_from_square(pc_move)), int(get_to_square(pc_move)), int(_i32(see_thr_pc)), pc_pinned_w, pc_pinned_b, int(_i32(-1)), int(_i32(-1)), int(_i32(get_promotion_piece(pc_move) + 1))):
+            return np.int32(1), pc_pinned_w, pc_pinned_b
+        return np.int32(0), pc_pinned_w, pc_pinned_b
     score_captures_lazy_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, 0, pc_move_count, ctx_ptr)
-    pc_moves, pc_scores = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
-    see_thr_pc, out_idx = (probcut_beta - static_score if static_score != -INFINITY else 0), 0
+    out_idx = 0
     for i in range(pc_move_count):
         best_idx = i
         for j in range(i + 1, pc_move_count):
@@ -1325,7 +1369,14 @@ def _probcut_prepare_captures_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, excluded
         pc_scores[i], pc_scores[best_idx] = pc_scores[best_idx], pc_scores[i]
         pc_move = pc_moves[i]
         if pc_move == excluded_move: continue
-        if _see_ge_ptr(pb_ptr, ob_ptr, int(game_state[0]), int(get_from_square(pc_move)), int(get_to_square(pc_move)), int(_i32(see_thr_pc)), pc_pinned_w, pc_pinned_b, int(_i32(-1)), int(_i32(-1)), int(_i32(get_promotion_piece(pc_move) + 1))):
+        m_flag = get_special_move_flag(pc_move)
+        if m_flag == SPECIAL_MOVE_FLAG_NORMAL:
+            if (pc_valid_targets & (np.uint64(1) << np.uint64(get_to_square(pc_move)))) == np.uint64(0): continue
+        elif m_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
+            if see_thr_pc > pawn_see: continue
+        elif see_thr_pc > pc_max_promo_see:
+            continue
+        if _see_ge_ptr(pb_ptr, ob_ptr, int(pc_stm), int(get_from_square(pc_move)), int(get_to_square(pc_move)), int(_i32(see_thr_pc)), pc_pinned_w, pc_pinned_b, int(_i32(-1)), int(_i32(-1)), int(_i32(get_promotion_piece(pc_move) + 1))):
             pc_moves[out_idx] = pc_move
             out_idx += 1
     return np.int32(out_idx), pc_pinned_w, pc_pinned_b
@@ -1664,7 +1715,7 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
             and abs(beta) < MATE_IN_MAX_PLY and abs(beta) < VALUE_KNOWN_WIN
             and not is_currently_in_check and not is_win(static_score) and not is_loss(beta)):
         # --- TT-based ProbCut Shortcut
-        if ENABLE_PROBCUT_TT_SHORTCUT and ply > 0:
+        if ENABLE_PROBCUT_TT_SHORTCUT and ply > 0 and tt_hit:
             probcut_beta_s12 = beta + PROBCUT_TT_SHORTCUT_MARGIN
             if (tt_flag == TT_FLAG_BETA or tt_flag == TT_FLAG_EXACT) and tt_depth >= depth - probcut_r:
                 tt_score_s12 = _value_from_tt(tt_score_raw, ply, halfmove_clock)
@@ -1672,9 +1723,8 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
                     pv_p[ply * MAX_PLY + ply] = NO_MOVE
                     return _preloop_ret(ns, probcut_beta_s12, tt_move, nodes_searched, quiescence_nodes, tt_hits + np.uint64(1))
         probcut_beta, skip_probcut = beta + PROBCUT_MARGIN, False
-        if tt_hit:
-            tt_score_pc = _value_from_tt(tt_score_raw, ply, halfmove_clock)
-            if (tt_flag == TT_FLAG_ALPHA or tt_flag == TT_FLAG_EXACT) and tt_depth >= depth - probcut_r and tt_score_pc < probcut_beta:
+        if tt_hit and (tt_flag == TT_FLAG_ALPHA or tt_flag == TT_FLAG_EXACT) and tt_depth >= depth - probcut_r:
+            if _value_from_tt(tt_score_raw, ply, halfmove_clock) < probcut_beta:
                 skip_probcut = True
         if not skip_probcut:
             pc_hit, pc_val, pc_mv, pc_n, pc_qn, pc_th, cached_pinned_white, cached_pinned_black = _call_probcut_sym(pb_ptr, ob_ptr, gs_ptr, search_context, np.int32(depth), np.int32(beta), np.int32(ply), np.uint16(excluded_move), np.int32(probcut_r), np.int32(probcut_beta), np.int32(static_score), bool(cut_node), bool(tt_pv), np.uint64(tt_key), np.uint64(cached_pinned_white), np.uint64(cached_pinned_black))
