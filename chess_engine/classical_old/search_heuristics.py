@@ -33,7 +33,7 @@ from chess_engine.classical_old.engine_types import (
     _pb, _ob, _gs, _ptrs, _ctx_ss, int_to_ptr, array_data_ptr, as_ctx_ptr, njit_sig,
     make_direct_sym_caller, _ld_mg_mat, _ld_reduction, _ld_bb_sq,
     RP_HIST, RP_GHIST, RP_SS, RP_CONT_HIST, RP_LPH, RP_PAWN_HIST, RP_BFLY, RP_CAP_HIST,
-    RP_GHIST_COUNT, RP_ZERO_CONT, FN_SCORE_QUIETS,
+    RP_GHIST_COUNT, RP_ZERO_CONT, RP_PAWN_DIRTY, RP_PAWN_BG, PAWN_HIST_UNINIT, FN_SCORE_QUIETS,
 )
 
 
@@ -99,6 +99,32 @@ def _pawn_hist_idx(pawn_key_idx, pt, to_sq):
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def read_pawn_history_raw(ptrs, pawn_key_idx, piece_type, to_square):
+    dirty_u8 = int_to_ptr(ptrs[RP_PAWN_DIRTY], np.uint8)
+    bg = np.int32(ptrs[RP_PAWN_BG])
+    if dirty_u8[pawn_key_idx] == np.uint8(0):
+        return bg
+    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
+    raw = ph_p[_pawn_hist_idx(pawn_key_idx, piece_type, to_square)]
+    return bg if raw == PAWN_HIST_UNINIT else np.int32(raw)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def update_pawn_history_raw(ptrs, pawn_key_idx, piece_type, to_square, bonus):
+    """Apply asymmetric SF-scaled gravity update to pawn_history with dirty-bucket tracking."""
+    num = HISTORY_PAWN_BONUS_NUM if bonus > HISTORY_PAWN_MALUS_THRESHOLD else HISTORY_PAWN_MALUS_NUM
+    scaled = trunc_div(bonus * num, HISTORY_PAWN_SCALE_DEN)
+    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
+    idx = _pawn_hist_idx(pawn_key_idx, piece_type, to_square)
+    raw = ph_p[idx]
+    cur = np.int16(ptrs[RP_PAWN_BG]) if raw == PAWN_HIST_UNINIT else raw
+    ph_p[idx] = _apply_gravity(cur, scaled, HISTORY_MAX_PAWN)
+    dirty_u8 = int_to_ptr(ptrs[RP_PAWN_DIRTY], np.uint8)
+    if dirty_u8[pawn_key_idx] == np.uint8(0):
+        dirty_u8[pawn_key_idx] = np.uint8(1)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def update_pawn_history_ptr(ph_p, pawn_key_idx, piece_type, to_square, bonus):
     """Apply asymmetric SF-scaled gravity update to raw pawn_history int16* pointer."""
     num = HISTORY_PAWN_BONUS_NUM if bonus > HISTORY_PAWN_MALUS_THRESHOLD else HISTORY_PAWN_MALUS_NUM
@@ -145,12 +171,11 @@ def update_quiet_stats_on_tt_hit_raw(ctx_ptr, tt_move, tt_aggressor, tt_to, pawn
     ptrs = _ptrs(ctx_ptr)
     hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
     bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
-    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
     h_idx = (np.int64(tt_aggressor) << 6) | np.int64(tt_to)
     b_idx = (np.int64(get_from_square(tt_move)) << 6) | np.int64(tt_to)
     hist_p[h_idx] = _apply_gravity(hist_p[h_idx], tt_bonus, HISTORY_MAX_MAIN)
     bfly_p[b_idx] = _apply_gravity(bfly_p[b_idx], tt_bonus, HISTORY_MAX_BUTTERFLY)
-    update_pawn_history_ptr(ph_p, pawn_key_idx, tt_aggressor, tt_to, tt_bonus)
+    update_pawn_history_raw(ptrs, pawn_key_idx, tt_aggressor, tt_to, tt_bonus)
     if ply < LOW_PLY_HISTORY_SIZE:
         lph_p = int_to_ptr(ptrs[RP_LPH], np.int16)
         l_idx = np.int64(ply) * np.int64(LOW_PLY_HISTORY_MOVE_SLOTS) + np.int64(tt_move & LOW_PLY_HISTORY_MASK)
@@ -192,8 +217,8 @@ def get_quiet_stat_score_raw(ctx_ptr, ply, from_sq, to_sq, aggressor_type, pawn_
     ptrs = _ptrs(ctx_ptr)
     hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
     bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
-    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
-    return (hist_p[(np.int64(aggressor_type) << 6) | np.int64(to_sq)] * HISTORY_WEIGHT_MAIN + ph_p[_pawn_hist_idx(pawn_key_idx, aggressor_type, to_sq)] * 2 + bfly_p[(np.int64(from_sq) << 6) | np.int64(to_sq)] + _weighted_cont_sum_raw(ptrs, ply, aggressor_type, to_sq, HISTORY_WEIGHT_CONT_1, HISTORY_WEIGHT_CONT_2, HISTORY_WEIGHT_CONT_3, HISTORY_WEIGHT_CONT_4, HISTORY_WEIGHT_CONT_5, cont1_floor))
+    ph_val = read_pawn_history_raw(ptrs, pawn_key_idx, aggressor_type, to_sq)
+    return (hist_p[(np.int64(aggressor_type) << 6) | np.int64(to_sq)] * HISTORY_WEIGHT_MAIN + ph_val * 2 + bfly_p[(np.int64(from_sq) << 6) | np.int64(to_sq)] + _weighted_cont_sum_raw(ptrs, ply, aggressor_type, to_sq, HISTORY_WEIGHT_CONT_1, HISTORY_WEIGHT_CONT_2, HISTORY_WEIGHT_CONT_3, HISTORY_WEIGHT_CONT_4, HISTORY_WEIGHT_CONT_5, cont1_floor))
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
@@ -208,8 +233,7 @@ def get_continuation_pruning_score_raw(ctx_ptr, ply, see_piece, to_sq, pawn_key_
     ptrs = _ptrs(ctx_ptr)
     ss = _ctx_ss(ptrs)
     ch_p = int_to_ptr(ptrs[RP_CONT_HIST], np.int16)
-    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
-    s = np.int32(ph_p[_pawn_hist_idx(pawn_key_idx, see_piece, to_sq)])
+    s = read_pawn_history_raw(ptrs, pawn_key_idx, see_piece, to_sq)
     if ply > 0:
         pm, pp = ss[ply - 1]['move'], ss[ply - 1]['piece']
         if pm != NO_MOVE and pp != -1:
@@ -383,20 +407,26 @@ def _score_quiet_check_bonus_ptr(
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _score_one_quiet_core(
-    move, gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+    move, gs_ptr, hist_p, ph_p, ph_state, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
     lph_score, killer_1, killer_2, counter_move,
     pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
     check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-    any_threat, threat_pawn, threat_rook_lvl, threat_queen_lvl,
+    threat_pawn, threat_rook_lvl, threat_queen_lvl,
 ):
     """Score one quiet move with precomputed LPH bonus and out-of-line check SEE."""
     to_sq, from_sq = get_to_square(move), get_from_square(move)
     agg = mb_get_ptr(gs_ptr, from_sq)
     rel_pt = agg - 6 if agg >= 6 else agg
     agg_to = (np.int64(agg) << 6) | np.int64(to_sq)
+    ph_bg = np.int32(ph_state >> np.int64(1))
+    if (ph_state & np.int64(1)) != np.int64(0):
+        raw_ph = ph_p[agg_to]
+        ph_val = ph_bg if raw_ph == PAWN_HIST_UNINIT else np.int32(raw_ph)
+    else:
+        ph_val = ph_bg
     score = (
         hist_p[agg_to] * ORDERING_WEIGHT_MAIN
-        + ph_p[agg_to] * ORDERING_WEIGHT_PAWN
+        + ph_val * ORDERING_WEIGHT_PAWN
         + bfly_p[(np.int64(from_sq) << 6) | np.int64(to_sq)] * ORDERING_WEIGHT_BUTTERFLY
         + ch0_p[agg_to] * ORDERING_WEIGHT_CONT_1
         + ch1_p[agg_to] * ORDERING_WEIGHT_CONT_2
@@ -418,7 +448,7 @@ def _score_one_quiet_core(
             pinned_white, pinned_black,
             check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
         )
-    if any_threat and KNIGHT <= rel_pt <= QUEEN:
+    if (threat_pawn | threat_rook_lvl | threat_queen_lvl) != np.uint64(0) and KNIGHT <= rel_pt <= QUEEN:
         threat_bb = threat_rook_lvl if rel_pt == ROOK else (threat_queen_lvl if rel_pt == QUEEN else threat_pawn)
         from_bb = np.uint64(1) << np.uint64(from_sq)
         if (threat_bb & (from_bb | to_bb)) != np.uint64(0):
@@ -459,21 +489,22 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
     ch4_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 6, 4)
 
     threat_pawn, threat_rook_lvl, threat_queen_lvl = _compute_threat_by_lesser_masks(piece_bbs, side_to_move, all_occ)
-    any_threat = (threat_pawn | threat_rook_lvl | threat_queen_lvl) != np.uint64(0)
     hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
     bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
     ph_p = int_to_ptr(ptrs[RP_PAWN_HIST] + np.int64(pawn_key_idx) * np.int64(1536), np.int16)
+    ph_is_dirty = int_to_ptr(ptrs[RP_PAWN_DIRTY], np.uint8)[pawn_key_idx] != np.uint8(0)
+    ph_state = (np.int64(np.int32(ptrs[RP_PAWN_BG])) << np.int64(1)) | (np.int64(1) if ph_is_dirty else np.int64(0))
     in_lph, lph_div = ply < LOW_PLY_HISTORY_SIZE, 1 + ply
     lph_p = int_to_ptr(ptrs[RP_LPH] + (np.int64(ply) * np.int64(LOW_PLY_HISTORY_MOVE_SLOTS * 2) if in_lph else np.int64(0)), np.int16)
 
     if not in_lph:
         for i in range(start_idx, end_idx):
             scores[i] = _score_one_quiet_core(
-                moves[i], gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+                moves[i], gs_ptr, hist_p, ph_p, ph_state, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
                 0, killer_1, killer_2, counter_move,
                 pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
                 check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-                any_threat, threat_pawn, threat_rook_lvl, threat_queen_lvl,
+                threat_pawn, threat_rook_lvl, threat_queen_lvl,
             )
     else:
         for i in range(start_idx, end_idx):
@@ -492,11 +523,11 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
             else:
                 lph_t = LPH_ORDER_SCALE * lph_p[move & LOW_PLY_HISTORY_MASK] // lph_div
             scores[i] = _score_one_quiet_core(
-                move, gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+                move, gs_ptr, hist_p, ph_p, ph_state, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
                 lph_t, killer_1, killer_2, counter_move,
                 pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
                 check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-                any_threat, threat_pawn, threat_rook_lvl, threat_queen_lvl,
+                threat_pawn, threat_rook_lvl, threat_queen_lvl,
             )
 
 

@@ -451,6 +451,8 @@ RP_CCORR, RP_BFLY, RP_CAP_HIST, RP_CM_TRIED, RP_CA_TRIED, RP_CV_TRIED = 24, 25, 
 RP_CT_TRIED, RP_LIPV, RP_PAWN_TBL, RP_MAT_TBL, RP_EW = 30, 31, 32, 33, 34
 RP_NODES_SEARCHED, RP_GHIST_COUNT, RP_TT_GEN, RP_NMP_MIN_PLY, RP_LIPV_LEN, RP_EW_LEN = 35, 36, 37, 38, 39, 40
 RP_ZERO_CONT, RP_FN_TABLE, RP_EVAL_SCRATCH, RP_NODE_STATE, RP_EVAL_CACHE = 41, 42, 43, 44, 45
+RP_PAWN_DIRTY, RP_PAWN_BG = 46, 47
+PAWN_HIST_UNINIT = np.int16(-32768)
 FN_EVAL, FN_EVAL_AMT_KS, FN_EVAL_PASSED, FN_QS, FN_NEXT_MOVE, FN_POST_HEUR = 0, 1, 2, 3, 4, 5
 FN_PRUNE_QUIET, FN_PRUNE_CAP, FN_TT_FH, FN_TT_VERIFY, FN_PROBCUT_PREP, FN_SEARCH, FN_SCORE_QUIETS = 6, 7, 8, 9, 10, 11, 12
 FN_LMR, FN_NMP, FN_PROBCUT, FN_SINGULAR = 13, 14, 15, 16
@@ -542,6 +544,7 @@ search_context_spec = [
     ('eval_scratch', numba.uint64[::1]),
     ('node_state', numba.uint64[:, ::1]),
     ('eval_cache', numba.uint64[:, ::1]),
+    ('pawn_dirty', numba.uint8[::1]),
 ]
 _SEARCH_CONTEXT_FIELD_NAMES = [name for name, _ in search_context_spec]
 
@@ -576,7 +579,7 @@ def _construct_search_context_proxy(
     continuation_correction_history, butterfly_history, capture_history, capture_moves_tried,
     capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
     last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
-    raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache,
+    raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache, pawn_dirty,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
     return SearchContextProxy(
@@ -588,7 +591,7 @@ def _construct_search_context_proxy(
         continuation_correction_history, butterfly_history, capture_history, capture_moves_tried,
         capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
         last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
-        raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache,
+        raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache, pawn_dirty,
     )
 
 
@@ -672,6 +675,8 @@ def _sc_get_raw_ptrs(self): return self.raw_ptrs
 @numba.njit(cache=True, nogil=True)
 def _sc_get_raw_ptrs_addr(self): return self.raw_ptrs_addr
 @numba.njit(cache=True, nogil=True)
+def _sc_get_u8_1d(self): return self.pawn_dirty
+@numba.njit(cache=True, nogil=True)
 def _sc_get_bool_1d(self): return self.stop_flag
 
 
@@ -729,6 +734,7 @@ _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_bool_1d, ("stop_flag",)),
     (_sc_get_raw_ptrs, ("raw_ptrs",)),
     (_sc_get_raw_ptrs_addr, ("raw_ptrs_addr",)),
+    (_sc_get_u8_1d, ("pawn_dirty",)),
 )
 
 
@@ -784,7 +790,7 @@ def _pad_1d(arr, target_len):
     return np.ascontiguousarray(arr)
 
 
-def SearchContext(transposition_table, killer_moves, pv_table, history_table, butterfly_history, continuation_history, capture_history, pawn_history, pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black, continuation_correction_history=None, stop_flag=None):
+def SearchContext(transposition_table, killer_moves, pv_table, history_table, butterfly_history, continuation_history, capture_history, pawn_history, pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black, continuation_correction_history=None, stop_flag=None, pawn_dirty=None, pawn_bg=None):
     """Allocate C-contiguous buffers and construct a SearchContext StructRef."""
     if continuation_history.shape[0] < 5:
         out = np.zeros((5,) + continuation_history.shape[1:], dtype=np.int16)
@@ -846,6 +852,15 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
     eval_scratch = np.zeros(140, dtype=np.uint64)
     node_state = np.zeros((MAX_PLY + 4, 32), dtype=np.uint64)
     eval_cache = np.zeros((EVAL_CACHE_SIZE, 4), dtype=np.uint64)
+    if pawn_dirty is not None:
+        pd_c = np.ascontiguousarray(pawn_dirty)
+        bg_init = np.int64(-1238 if pawn_bg is None else int(pawn_bg))
+    elif ph_c.size > 0 and int(ph_c.flat[0]) == -32768:
+        pd_c = np.zeros(ph_c.shape[0], dtype=np.uint8)
+        bg_init = np.int64(-1238)
+    else:
+        pd_c = np.ones(ph_c.shape[0], dtype=np.uint8)
+        bg_init = np.int64(0)
     raw_ptrs = np.array([
         tt_c.ctypes.data, len(tt_c), len(tt_c) - 1, km_c.ctypes.data, pv_c.ctypes.data, hi_c.ctypes.data,
         nodes_searched_array.ctypes.data, stop_flag.ctypes.data, gh_c.ctypes.data, cm_c.ctypes.data,
@@ -855,14 +870,14 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
         cch_c.ctypes.data, bf_c.ctypes.data, caph_c.ctypes.data, cmt_c.ctypes.data, cat_c.ctypes.data,
         cvt_c.ctypes.data, ctt_c.ctypes.data, lipv_c.ctypes.data, pawn_table.ctypes.data,
         material_table.ctypes.data, eval_weights.ctypes.data, 0, 0, 0, 0, 0, len(eval_weights), zero_cont.ctypes.data,
-        _GLOBAL_FN_PTRS.ctypes.data, eval_scratch.ctypes.data, node_state.ctypes.data, eval_cache.ctypes.data, 0, 0,
+        _GLOBAL_FN_PTRS.ctypes.data, eval_scratch.ctypes.data, node_state.ctypes.data, eval_cache.ctypes.data, pd_c.ctypes.data, bg_init,
     ], dtype=np.int64)
     return SearchContextProxy(
         tt_c, km_c, pv_c, hi_c, np.uint64(0), nodes_searched_array, 0.0, stop_flag, gh_c, np.int32(0), np.uint8(0),
         cm_c, search_stack, un_c, ms_c, mb_c, qm_c, qp_c, bc_c, ch_c, lph_c, ph_c, pawn_correction_history,
         minor_correction_history, npw_c, npb_c, cch_c, bf_c, caph_c, cmt_c, cat_c, cvt_c, ctt_c, np.int32(0),
         lipv_c, np.int32(0), pawn_table, material_table, eval_weights, raw_ptrs, np.int64(raw_ptrs.ctypes.data),
-        zero_cont, eval_scratch, node_state, eval_cache,
+        zero_cont, eval_scratch, node_state, eval_cache, pd_c,
     )
 
 
@@ -880,6 +895,8 @@ def create_smp_helper_context(main_context):
         _alias(main_context.non_pawn_correction_history_black),
         np.zeros((12, 64, 12, 64), dtype=np.int16),
         stop_flag=np.frombuffer(main_context.stop_flag.data, dtype=np.bool_),
+        pawn_dirty=_alias(main_context.pawn_dirty),
+        pawn_bg=int(main_context.raw_ptrs[RP_PAWN_BG]),
     )
     helper_ctx.eval_weights[:] = main_context.eval_weights[:]
     return helper_ctx
@@ -892,7 +909,9 @@ def reset_search_context(ctx, reset_shared=True):
     if reset_shared:
         for arr in (ctx.continuation_history, ctx.pawn_correction_history, ctx.minor_correction_history, ctx.non_pawn_correction_history_white, ctx.non_pawn_correction_history_black):
             arr.fill(0)
-        ctx.pawn_history.fill(-1238)
+        ctx.pawn_history.fill(PAWN_HIST_UNINIT)
+        ctx.pawn_dirty.fill(0)
+        ctx.raw_ptrs[RP_PAWN_BG] = np.int64(-1238)
     ss = ctx.search_stack
     ss.view(np.uint8).fill(0)
     ss['piece'].fill(-1)
@@ -920,7 +939,7 @@ def create_default_search_context(tt_mb: int = 1):
         np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
         np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32),
         np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
-        np.full((8192, 12, 64), -1238, dtype=np.int16),
+        np.full((8192, 12, 64), PAWN_HIST_UNINIT, dtype=np.int16),
         np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
     )
