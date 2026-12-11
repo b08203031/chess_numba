@@ -1,7 +1,8 @@
-"""Pure 0-ply static-evaluation match & HCE discrepancy audit (MyEngine HCE vs Stockfish 11 HCE)."""
+"""Pure 0-ply static-evaluation match & HCE discrepancy audit (MyEngine HCE vs SF11 / Old HCE)."""
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import math
 from pathlib import Path
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import chess
 import chess.pgn
@@ -24,6 +25,7 @@ if __package__ in {None, ""}:
 from chess_engine.classical.engine_types import create_default_search_context
 from chess_engine.classical.evaluation import _evaluate_position_jit
 from chess_engine.classical.fen_parser import parse_fen
+from chess_engine.classical_old import constants as _OLD_CONSTANTS
 from tools.match_core import calculate_elo_statistics, load_openings
 from tune_eval_match import eval_weights as EW
 
@@ -165,23 +167,69 @@ class _SF11EvalClient:
             self.proc.kill()
 
 
-def _my_eval_board(board: chess.Board, ctx: object) -> int:
-    """Return MyEngine classical full HCE static eval in side-to-move centipawns."""
+def _eval_board(board: chess.Board, ctx: object, eval_jit: Any = _evaluate_position_jit) -> int:
+    """Return full HCE static eval in side-to-move centipawns using the supplied JIT evaluator."""
     pb, ob, gs = parse_fen(board.fen())
-    return int(_evaluate_position_jit(pb, ob, gs, False, ctx)[0])
+    return int(eval_jit(pb, ob, gs, False, ctx)[0])
+
+
+def _hce_sources_match_old() -> bool:
+    """Return True when HCE evaluation code in classical/ and classical_old/ is logically identical."""
+    new_dir = ROOT / "chess_engine" / "classical"
+    old_dir = ROOT / "chess_engine" / "classical_old"
+    for fname in ("evaluation.py", "pawns.py", "material.py", "endgame.py"):
+        new_src = (new_dir / fname).read_text(encoding="utf-8").replace("\r\n", "\n")
+        old_src = (
+            (old_dir / fname)
+            .read_text(encoding="utf-8")
+            .replace("\r\n", "\n")
+            .replace("chess_engine.classical_old", "chess_engine.classical")
+        )
+        if new_src != old_src:
+            return False
+    return True
+
+
+def _create_old_eval_ctx(force_module: bool = False) -> tuple[object, Any, str]:
+    """Create Old_HCE SearchContext and JIT evaluator, reusing classical JIT when HCE code matches."""
+    if not force_module and _hce_sources_match_old():
+        ctx_old = create_default_search_context(tt_mb=1)
+        ctx_old.eval_weights[:] = EW.default_eval_weights(_OLD_CONSTANTS)
+        return ctx_old, _evaluate_position_jit, "weights-fastpath"
+
+    from chess_engine.classical_old.engine_types import create_default_search_context as old_create_ctx
+    from chess_engine.classical_old.evaluation import _evaluate_position_jit as old_eval_jit
+
+    ctx_old = old_create_ctx(tt_mb=1)
+    ctx_old.eval_weights[:] = EW.default_eval_weights(_OLD_CONSTANTS)
+    return ctx_old, old_eval_jit, "classical_old-module"
+
+
+def _make_board_eval_fn(ctx: object, eval_jit: Any = _evaluate_position_jit) -> Callable[[chess.Board], int]:
+    """Build a side-to-move centipawn evaluator callback bound to (ctx, eval_jit)."""
+    def _eval_fn(board: chess.Board) -> int:
+        return _eval_board(board, ctx, eval_jit)
+
+    return _eval_fn
+
+
+def _make_sf11_eval_fn(sf_client: _SF11EvalClient) -> Callable[[chess.Board], int]:
+    """Build a side-to-move centipawn evaluator callback backed by an SF11 process."""
+    def _eval_fn(board: chess.Board) -> int:
+        stm_cp, _ = sf_client.eval_fen(board.fen(), board.turn)
+        return stm_cp
+
+    return _eval_fn
 
 
 def _choose_eval_only_move(
     board: chess.Board,
-    evaluator_kind: str,
-    ctx: object,
-    sf_client: _SF11EvalClient,
+    eval_fn: Callable[[chess.Board], int],
     sample_out: Optional[list[str]] = None,
 ) -> tuple[chess.Move, int]:
     """Select the legal move maximizing 0-ply static evaluation (1-evasion fallback only if check)."""
     best_move: Optional[chess.Move] = None
     best_score = -10_000_000
-    mover = board.turn
 
     for move in board.legal_moves:
         board.push(move)
@@ -211,23 +259,15 @@ def _choose_eval_only_move(
                 ):
                     ev_score = 0
                 else:
-                    if evaluator_kind == "my":
-                        ev_score = _my_eval_board(board, ctx)
-                    else:
-                        ev_score, _ = sf_client.eval_fen(board.fen(), mover)
+                    ev_score = eval_fn(board)
                 board.pop()
                 if ev_score < worst_reply:
                     worst_reply = ev_score
             score = 0 if worst_reply == 10_000_000 else worst_reply
         else:
-            child_fen = board.fen()
             if sample_out is not None and len(sample_out) < 4:
-                sample_out.append(child_fen)
-            if evaluator_kind == "my":
-                score = -_my_eval_board(board, ctx)
-            else:
-                stm_cp, _ = sf_client.eval_fen(child_fen, board.turn)
-                score = -stm_cp
+                sample_out.append(board.fen())
+            score = -eval_fn(board)
         board.pop()
         if score > best_score:
             best_score = score
@@ -240,38 +280,68 @@ def _choose_eval_only_move(
 _WORKER_TLS = threading.local()
 
 
-def _get_worker_state(sf_path: str, preset: str, lock: threading.Lock, pool: list[_SF11EvalClient]):
-    if not hasattr(_WORKER_TLS, "sf"):
-        client = _SF11EvalClient(sf_path)
-        ctx = create_default_search_context(tt_mb=1)
-        _apply_eval_preset(ctx, preset)
-        _WORKER_TLS.sf = client
-        _WORKER_TLS.ctx = ctx
-        with lock:
-            pool.append(client)
-    return _WORKER_TLS.ctx, _WORKER_TLS.sf
+def _get_worker_state(
+    opponent: str,
+    sf_path: str,
+    preset: str,
+    old_module: bool,
+    lock: threading.Lock,
+    pool: list[_SF11EvalClient],
+) -> tuple[Callable[[chess.Board], int], Callable[[chess.Board], int]]:
+    if not hasattr(_WORKER_TLS, "ctx_new") or _WORKER_TLS.preset != preset:
+        ctx_new = create_default_search_context(tt_mb=1)
+        _apply_eval_preset(ctx_new, preset)
+        _WORKER_TLS.ctx_new = ctx_new
+        _WORKER_TLS.new_eval_fn = _make_board_eval_fn(ctx_new, _evaluate_position_jit)
+        _WORKER_TLS.preset = preset
+
+    if opponent == "old":
+        if not hasattr(_WORKER_TLS, "ctx_old") or _WORKER_TLS.old_module != old_module:
+            ctx_old, old_eval_jit, _ = _create_old_eval_ctx(force_module=old_module)
+            _WORKER_TLS.ctx_old = ctx_old
+            _WORKER_TLS.old_eval_jit = old_eval_jit
+            _WORKER_TLS.old_module = old_module
+            _WORKER_TLS.opp_eval_fn = _make_board_eval_fn(ctx_old, old_eval_jit)
+    else:
+        if not hasattr(_WORKER_TLS, "sf"):
+            client = _SF11EvalClient(sf_path)
+            _WORKER_TLS.sf = client
+            _WORKER_TLS.opp_eval_fn = _make_sf11_eval_fn(client)
+            with lock:
+                pool.append(client)
+
+    return _WORKER_TLS.new_eval_fn, _WORKER_TLS.opp_eval_fn
 
 
 def _play_single_game(
     game_idx: int,
     fen: Optional[str],
     my_is_white: bool,
+    opponent: str,
     sf_path: str,
     preset: str,
+    old_module: bool,
     adjudicate_cp: int,
     adjudicate_plies: int,
     max_plies: int,
     lock: threading.Lock,
     pool: list[_SF11EvalClient],
 ) -> tuple[int, str, chess.pgn.Game, list[str], str]:
-    ctx, sf_client = _get_worker_state(sf_path, preset, lock, pool)
+    new_eval_fn, opp_eval_fn = _get_worker_state(opponent, sf_path, preset, old_module, lock, pool)
+    if opponent == "old":
+        new_label = "New_HCE" if preset == "ctrl" else f"New_HCE[{preset}]"
+        opp_label = "Old_HCE"
+    else:
+        new_label = "MyEngine_HCE"
+        opp_label = "SF11_HCE"
+
     board = chess.Board(fen) if fen else chess.Board()
     game = chess.pgn.Game()
     game.headers["Event"] = "Pure Static-Eval Match (0-ply)"
     game.headers["Site"] = "Local"
     game.headers["Round"] = str(game_idx + 1)
-    game.headers["White"] = "MyEngine_HCE" if my_is_white else "SF11_HCE"
-    game.headers["Black"] = "SF11_HCE" if my_is_white else "MyEngine_HCE"
+    game.headers["White"] = new_label if my_is_white else opp_label
+    game.headers["Black"] = opp_label if my_is_white else new_label
     if fen:
         game.headers["FEN"] = fen
         game.headers["SetUp"] = "1"
@@ -287,9 +357,9 @@ def _play_single_game(
         if board.is_game_over(claim_draw=True):
             break
         my_turn = (board.turn == chess.WHITE) == my_is_white
-        kind = "my" if my_turn else "sf11"
+        eval_fn = new_eval_fn if my_turn else opp_eval_fn
         want_sample = sampled_fens if (ply % 10 == 4 and len(sampled_fens) < 4) else None
-        move, score_mover = _choose_eval_only_move(board, kind, ctx, sf_client, want_sample)
+        move, score_mover = _choose_eval_only_move(board, eval_fn, want_sample)
         score_white = score_mover if board.turn == chess.WHITE else -score_mover
         board.push(move)
         node = node.add_variation(move)
@@ -353,7 +423,7 @@ def _audit_hce_components(fens: list[str], sf_path: str, preset: str = "ctrl") -
             b = chess.Board(fen)
             if b.is_check():
                 continue
-            my_cp = float(_my_eval_board(b, ctx))
+            my_cp = float(_eval_board(b, ctx))
             sf_cp_stm, terms = sf.eval_fen(fen, b.turn, parse_terms=True)
             sign = 1.0 if b.turn == chess.WHITE else -1.0
             my_vals.append(my_cp)
@@ -392,23 +462,121 @@ def _audit_hce_components(fens: list[str], sf_path: str, preset: str = "ctrl") -
         print(f"  {t:12s} | {mean_all:11.1f} cp | {mean_hi:16.1f} cp | {t_corr:+.3f}")
 
 
+def _audit_new_vs_old_eval(fens: list[str], preset: str = "ctrl", old_module: bool = False) -> None:
+    """Print static-eval divergence and 0-ply best-move disagreement between New_HCE and Old_HCE."""
+    if not fens:
+        print("\n[Audit] No non-check sample FENs collected.")
+        return
+
+    ctx_new = create_default_search_context(tt_mb=1)
+    _apply_eval_preset(ctx_new, preset)
+    ctx_old, old_eval_jit, mode = _create_old_eval_ctx(force_module=old_module)
+    new_eval_fn = _make_board_eval_fn(ctx_new, _evaluate_position_jit)
+    old_eval_fn = _make_board_eval_fn(ctx_old, old_eval_jit)
+
+    new_vals: list[float] = []
+    old_vals: list[float] = []
+    diffs: list[float] = []
+    abs_diffs: list[float] = []
+    valid_boards: list[chess.Board] = []
+
+    for fen in fens:
+        b = chess.Board(fen)
+        if b.is_check() or b.is_game_over(claim_draw=True):
+            continue
+        new_cp = float(new_eval_fn(b))
+        old_cp = float(old_eval_fn(b))
+        new_vals.append(new_cp)
+        old_vals.append(old_cp)
+        diff = new_cp - old_cp
+        diffs.append(diff)
+        abs_diffs.append(abs(diff))
+        valid_boards.append(b)
+
+    n = len(diffs)
+    if n < 5:
+        print(f"\n[Audit] Too few valid samples ({n}).")
+        return
+
+    move_sample = valid_boards[: min(len(valid_boards), 200)]
+    move_disagree = 0
+    for b in move_sample:
+        new_move, _ = _choose_eval_only_move(b, new_eval_fn)
+        old_move, _ = _choose_eval_only_move(b, old_eval_fn)
+        if new_move != old_move:
+            move_disagree += 1
+
+    changed = sum(1 for ad in abs_diffs if ad > 0.0)
+    ge_25 = sum(1 for ad in abs_diffs if ad >= 25.0)
+    ge_50 = sum(1 for ad in abs_diffs if ad >= 50.0)
+    ge_100 = sum(1 for ad in abs_diffs if ad >= 100.0)
+    std_new = statistics.stdev(new_vals)
+    std_old = statistics.stdev(old_vals)
+    corr = float(np.corrcoef(new_vals, old_vals)[0, 1]) if std_new > 1e-9 and std_old > 1e-9 else 1.0
+    slope, intercept = np.polyfit(old_vals, new_vals, 1) if std_old > 1e-9 else (1.0, 0.0)
+
+    print(
+        f"\n=== New_HCE vs Old_HCE Static-Eval Divergence Audit "
+        f"(mode={mode}, n={n} non-check positions) ==="
+    )
+    print(
+        f"  changed: {changed}/{n} ({changed / n * 100:.1f}%) | "
+        f"|diff|>=25cp: {ge_25}/{n} ({ge_25 / n * 100:.1f}%) | "
+        f">=50cp: {ge_50}/{n} ({ge_50 / n * 100:.1f}%) | "
+        f">=100cp: {ge_100}/{n} ({ge_100 / n * 100:.1f}%)"
+    )
+    print(
+        f"  Mean diff (New - Old): {statistics.mean(diffs):+.2f} cp | "
+        f"MAE: {statistics.mean(abs_diffs):.2f} cp | "
+        f"Median |diff|: {statistics.median(abs_diffs):.1f} cp | "
+        f"Max |diff|: {max(abs_diffs):.0f} cp"
+    )
+    print(
+        f"  Std(New)={std_new:.1f} vs Std(Old)={std_old:.1f} (ratio={std_new / std_old:.3f}) | "
+        f"r={corr:.5f} | Fit: New ≈ {slope:.4f} * Old + ({intercept:+.2f})"
+    )
+    print(
+        f"  0-ply best-move disagreement: {move_disagree}/{len(move_sample)} "
+        f"({move_disagree / len(move_sample) * 100:.1f}%)"
+    )
+
+
+def _game_score_for_new(res: str, my_white: bool) -> float:
+    """Convert PGN result string into score (1.0 / 0.5 / 0.0) for the New/MyEngine side."""
+    if res == "1-0":
+        return 1.0 if my_white else 0.0
+    if res == "0-1":
+        return 0.0 if my_white else 1.0
+    return 0.5
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="0-ply static-eval match: MyEngine HCE vs Stockfish 11 HCE.")
+    parser = argparse.ArgumentParser(description="0-ply static-eval match: New/MyEngine HCE vs SF11 or Old HCE.")
+    parser.add_argument("--opponent", type=str, default="sf11", choices=("sf11", "old"))
     parser.add_argument("--games", type=int, default=200)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--epd", type=str, default=str(DEFAULT_EPD))
     parser.add_argument("--sf-path", type=str, default=str(DEFAULT_SF11))
-    parser.add_argument("--pgn-out", type=str, default=str(ROOT / "tournament_analysis" / "eval_only_vs_sf11.pgn"))
+    parser.add_argument("--pgn-out", type=str, default=None)
     parser.add_argument("--adjudicate-cp", type=int, default=800)
     parser.add_argument("--adjudicate-plies", type=int, default=8)
     parser.add_argument("--max-plies", type=int, default=200)
     parser.add_argument("--component-sample", type=int, default=120)
+    parser.add_argument("--progress-every", type=int, default=20, help="Print live standings every N games (0=off).")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--preset", type=str, default="ctrl", choices=sorted(PRESETS.keys()))
+    parser.add_argument(
+        "--old-module",
+        action="store_true",
+        help="Force loading chess_engine.classical_old.evaluation._evaluate_position_jit instead of weights fastpath.",
+    )
     args = parser.parse_args()
 
     if args.games < 2 or args.games % 2 != 0:
         raise ValueError("--games must be an even integer >= 2")
+
+    default_pgn = "eval_only_new_vs_old.pgn" if args.opponent == "old" else "eval_only_vs_sf11.pgn"
+    pgn_path = Path(args.pgn_out) if args.pgn_out else ROOT / "tournament_analysis" / default_pgn
 
     epd_path = args.epd if Path(args.epd).exists() else None
     openings = load_openings(epd_path=epd_path, enabled=True) if epd_path else [None]
@@ -419,10 +587,19 @@ def main() -> int:
     else:
         chosen = [openings[i % len(openings)] for i in range(n_pairs)]
 
-    # Warm up Numba evaluate_position once before spawning worker threads.
+    # Warm up Numba _evaluate_position_jit once before spawning worker threads.
     warmup_ctx = create_default_search_context(tt_mb=1)
     _apply_eval_preset(warmup_ctx, args.preset)
-    _my_eval_board(chess.Board(), warmup_ctx)
+    _eval_board(chess.Board(), warmup_ctx, _evaluate_position_jit)
+    if args.opponent == "old":
+        old_warmup_ctx, old_eval_jit, old_mode = _create_old_eval_ctx(force_module=args.old_module)
+        _eval_board(chess.Board(), old_warmup_ctx, old_eval_jit)
+        diff_slots = int(np.sum(warmup_ctx.eval_weights != old_warmup_ctx.eval_weights))
+        print(
+            f"[Setup] opponent=old | backend={old_mode} | "
+            f"differing eval_weights slots={diff_slots}/{len(warmup_ctx.eval_weights)}",
+            flush=True,
+        )
 
     tasks: list[tuple[int, Optional[str], bool]] = []
     for pair_idx, fen in enumerate(chosen):
@@ -433,6 +610,8 @@ def main() -> int:
     lock = threading.Lock()
     pool: list[_SF11EvalClient] = []
     outcomes: dict[int, tuple[str, chess.pgn.Game, list[str], str]] = {}
+    done = live_w = live_d = live_l = 0
+    live_penta = [0, 0, 0, 0, 0]
 
     try:
         with ThreadPoolExecutor(max_workers=args.workers) as ex:
@@ -442,8 +621,10 @@ def main() -> int:
                     gidx,
                     fen,
                     my_white,
+                    args.opponent,
                     args.sf_path,
                     args.preset,
+                    args.old_module,
                     args.adjudicate_cp,
                     args.adjudicate_plies,
                     args.max_plies,
@@ -455,6 +636,33 @@ def main() -> int:
             for fut in as_completed(futs):
                 gidx, res, game, samples, term = fut.result()
                 outcomes[gidx] = (res, game, samples, term)
+                done += 1
+                sc = _game_score_for_new(res, (gidx % 2) == 0)
+                if sc == 1.0:
+                    live_w += 1
+                elif sc == 0.0:
+                    live_l += 1
+                else:
+                    live_d += 1
+                mate_gidx = gidx ^ 1
+                if mate_gidx in outcomes:
+                    mate_sc = _game_score_for_new(outcomes[mate_gidx][0], (mate_gidx % 2) == 0)
+                    live_penta[int(round((sc + mate_sc) * 2))] += 1
+                if args.progress_every > 0 and (done % args.progress_every == 0 or done == args.games):
+                    pct = (live_w + 0.5 * live_d) / done * 100.0
+                    elo_now, elo_err_now = calculate_elo_statistics(live_w, live_d, live_l)
+                    elo_str = (
+                        "inf"
+                        if math.isinf(elo_now)
+                        else f"{elo_now:+.1f}±{elo_err_now:.1f}"
+                    )
+                    print(
+                        f"[Progress {done}/{args.games} ({done / args.games * 100:.1f}%)] "
+                        f"{live_w}W-{live_d}D-{live_l}L ({pct:.2f}%) | "
+                        f"Elo: {elo_str} | Penta: {live_penta} | "
+                        f"{time.perf_counter() - started:.1f}s",
+                        flush=True,
+                    )
     finally:
         for client in pool:
             client.close()
@@ -466,7 +674,6 @@ def main() -> int:
     term_counts: dict[str, int] = {}
     all_samples: list[str] = []
 
-    pgn_path = Path(args.pgn_out)
     pgn_path.parent.mkdir(parents=True, exist_ok=True)
     with open(pgn_path, "w", encoding="utf-8", newline="\n") as out_f:
         for pair_idx in range(n_pairs):
@@ -474,13 +681,7 @@ def main() -> int:
             for offset in (0, 1):
                 gidx = pair_idx * 2 + offset
                 res, game, samples, term = outcomes[gidx]
-                my_white = offset == 0
-                if res == "1-0":
-                    sc = 1.0 if my_white else 0.0
-                elif res == "0-1":
-                    sc = 0.0 if my_white else 1.0
-                else:
-                    sc = 0.5
+                sc = _game_score_for_new(res, offset == 0)
                 if sc == 1.0:
                     wins += 1
                 elif sc == 0.0:
@@ -497,8 +698,13 @@ def main() -> int:
 
     score_pct = (wins + 0.5 * draws) / args.games * 100.0
     elo, elo_err = calculate_elo_statistics(wins, draws, losses)
-    print(f"=== Pure Static-Eval (0-ply) Match: MyEngine_HCE[{args.preset}] vs SF11_HCE ({args.games} games, {elapsed:.2f}s) ===")
-    print(f"MyEngine_HCE: {wins}W - {draws}D - {losses}L ({score_pct:.2f}%)")
+    if args.opponent == "old":
+        new_label = "New_HCE" if args.preset == "ctrl" else f"New_HCE[{args.preset}]"
+        print(f"=== Pure Static-Eval (0-ply) Match: {new_label} vs Old_HCE ({args.games} games, {elapsed:.2f}s) ===")
+        print(f"{new_label}: {wins}W - {draws}D - {losses}L ({score_pct:.2f}%)")
+    else:
+        print(f"=== Pure Static-Eval (0-ply) Match: MyEngine_HCE[{args.preset}] vs SF11_HCE ({args.games} games, {elapsed:.2f}s) ===")
+        print(f"MyEngine_HCE: {wins}W - {draws}D - {losses}L ({score_pct:.2f}%)")
     if math.isinf(elo):
         print("Elo: beyond finite estimate (perfect/zero score)")
     else:
@@ -508,7 +714,10 @@ def main() -> int:
     print(f"PGN saved: {pgn_path}")
 
     rng.shuffle(all_samples)
-    _audit_hce_components(all_samples[: args.component_sample], args.sf_path, args.preset)
+    if args.opponent == "old":
+        _audit_new_vs_old_eval(all_samples[: args.component_sample], args.preset, args.old_module)
+    else:
+        _audit_hce_components(all_samples[: args.component_sample], args.sf_path, args.preset)
     return 0
 
 
