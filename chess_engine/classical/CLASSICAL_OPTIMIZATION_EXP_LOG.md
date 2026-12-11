@@ -39,8 +39,8 @@
 | **Wave 4-10 (`Track 2B #5`)** | 2026-12-10 | 對流 RFP 對齊：`RFP_MAX_DEPTH=16`, `RFP_BASE_MULT=150`, `RFP_NO_TT_PENALTY=-20`, `RFP_SCORE_BETA_WEIGHT=661`, `d=1` `max(0, depth - imp)` | `48×24 D13` **`-30.96%`**（`gm=0.7193`）；`300k n` **`+1.232 ± 0.141 ply`**；D12 Fortress `8→9/154`、Tactical `164→160/240` | **64 passed**；**Colab `2T 500ms` 490 局 `103W-342D-45L`（`55.92%`, `+41.32 ± 16.09 Elo`, `nElo +79.76`, `SPRT[0,10]=+5.51 / [0,5]=+2.95 H1 ✅`）** | ✅ **SPRT H1 通過** |
 | **Wave 4-11 (`412 vs 661`)** | 2026-12-10 | 單軸對測 `RFP_SCORE_BETA_WEIGHT = 412`（`classical/`）vs `661`（`classical_old/`），決斷後統一兩者為 `412` | 相對 `661`：`48×24 D13` `-1.98%`、`NPS +1.7%`；D12 Tactical `160→164/240 (+4)`、300k Tactical `178→180/240 (+2)` | **Colab `2T 500ms` 1,082 局（541 對）`150W-787D-145L`（`50.23%`, `+1.61 ± 10.36 Elo`, `nElo +3.21`, `SPRT[0,5]=-0.16`, `[-5,0]=+0.73` 持平）**；採 `412` 統一新舊引擎 | ✅ **已統一基準 (`412`)** |
 | **Wave 4-12 (`Track 2B #9`)** | 2026-12-10 | TT fail-high 安靜著法獎勵收斂至 SF19 `min(112 * depth, 695)`（`TT_FH_BONUS_SCALE = 112`, `TT_FH_BONUS_CAP = 695`） | 相對 `412` 統一基準：`48×24 D13` `+3.24%`（`gm=1.0202`, `W/L=534/534`）；300k Tactical `180→191/240 (+11)`、Fortress `11→14/154 (+3)` | **Colab `2T 500ms` 4,676 局 `709W-3250D-717L`（`49.9%`, `-0.6 ± 5.5 Elo`, `SPRT[0,5]=-2.11`）**；樹膨脹 `+3.24%` 抵銷戰術紅利，已回退至 `412` 基準 | ❌ **已回退 (REVERTED)** |
-| **Wave 4-13a (`ProbCut Fast-Path`)** | 2026-12-11 | 零搜尋樹變動重建原 `34416a2` ProbCut 位元遮罩預過濾於零 NRT `_probcut_prepare_captures_jit`（保持同分排序順序與 `tt_hit` TT 探測跳過） | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `45,356,723` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k 戰術與要塞 `0` 誤差 | **67 passed**（`19.41s`）；`warm_import = 2.46s`, `warnings = 0`, `unresolved = 0`；`48×24 D13` 耗時 `5.7s → 5.4s`、300k Tactical NPS `+2.8%` | ✅ **0/0 位元等價驗證完成** |
-| **Wave 4-13 (`Step 15 Quiet SEE`)** | 2026-12-11 | Step 15 安靜步 SEE 門檻對齊 SF19 `search.cpp:1229`：`PRUNING_QUIET_SEE_MARGIN: -36 → -23`（疊加於 `0/0` ProbCut Fast-Path） | 相對 `412` 基準：`48×24 D13` `-0.53%`（`Early -3.14%`, `W/L=539/506`）；D12 戰術 `164→167/240 (-3.77% n)`、要塞 `8→10/154 (-3.38% n)` | **68 passed**（`18.40s`）；`warnings = 0`；300k Tactical `178/240 (+0.18 ply)`、Fortress `14/154 (+0.14 ply, NPS +4.6%)`；**交由 Colab 對戰決定是否保留** | ⏳ **待 Colab SPRT** |
+| **Wave 4-13a (`ProbCut Fast-Path`)** | 2026-12-11 | 零搜尋樹變動重建原 `34416a2` ProbCut 位元遮罩預過濾於零 NRT `_probcut_prepare_captures_jit`（保持同分排序順序與 `tt_hit` TT 探測跳過） | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `45,356,723` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k 戰術與要塞 `0` 誤差 | **67 passed**（`19.41s`）；`warm_import = 2.46s`, `warnings = 0`, `unresolved = 0`；`48×24 D13` 耗時 `5.7s → 5.4s`、300k Tactical NPS `+2.8%`；**已同步 [`classical_old/`](../classical_old/)** | ✅ **已同步 `0/0` 基準** |
+| **Wave 4-13 (`Step 15 Quiet SEE`)** | 2026-12-11 | Step 15 安靜步 SEE 門檻對齊 SF19 `search.cpp:1229`：`PRUNING_QUIET_SEE_MARGIN: -36 → -23` | 相對 `412` 基準：`48×24 D13` `-0.53%`（`Early -3.14%`, `W/L=539/506`）；D12 戰術 `164→167/240`、要塞 `8→10/154` | **Colab `2T 500ms` 358 局 `54W-246D-58L`（`49.4%`, `-3.9 ± 20.1 Elo`, `SPRT[0,5]=-0.33`）**；無優勢，依指示回退至 `-36`（保留並同步 `0/0` ProbCut Fast-Path） | ❌ **已回退 (REVERTED)** |
 
 ---
 
@@ -1588,7 +1588,7 @@
 
 ---
 
-## Wave 4-13：Step 15 安靜步 SEE 門檻對齊 SF19（`PRUNING_QUIET_SEE_MARGIN = -23`，2026-12-11，待 Colab 對戰驗收）
+## Wave 4-13：Step 15 安靜步 SEE 門檻對齊 SF19（`PRUNING_QUIET_SEE_MARGIN = -23`，2026-12-11 — ❌ 已回退 REVERTED）
 
 > **對照基準**：統一 `412` 基準 [`classical_old/`](../classical_old/)（[`classical/`](.) 另含 `Wave 4-13a` 之 `0/0` 位元等價 ProbCut Fast-Path）。依「搜尋與參數改動一律交由對戰決定保留」原則送交 Colab 實戰驗證。
 
@@ -1604,7 +1604,9 @@
   * **完整 EPD**：
     * `@ D12`：Tactical **`164/240 (11,191,220 n) → 167/240 (10,769,135 n, -3.77%)`**；Fortress **`8/154 (6,334,567 n) → 10/154 (6,120,557 n, -3.38%)`**。
     * `@ 300k n`：Tactical `180/240 (mean_d=17.36) → 178/240 (mean_d=17.53, Δd=+0.18)`；Fortress **`11/154 (mean_d=18.77) → 14/154 (mean_d=18.91, Δd=+0.14, NPS +4.6%)`**。
-* **下一步**：提交並推送至 `origin/main`，由 Colab 對戰決定是否保留 `PRUNING_QUIET_SEE_MARGIN = -23`（並可選擇將 `0/0` ProbCut Fast-Path 同步入基準）。
+* **Colab 實戰驗收（[`tournament_colab_runner_se_multicut copy.ipynb`](../../tournament_colab_runner_se_multicut%20copy.ipynb)，`2T 500ms, TT 64 MB`）**：
+  * **停賽戰績（`358` 局 / `179` 對）**：`New 177.0`（**`54W - 246D - 58L`**, `49.4%`, **`Elo = -3.9 ± 20.1`**, **`SPRT[0, 5] LLR = -0.33`**）。
+* **處置**：❌ **依指示回退 `PRUNING_QUIET_SEE_MARGIN = -36`**，並保留同時執行 `python tools/sync_classical_old.py --sync-code` **將嚴格 `0/0` 位元等價的 `Wave 4-13a`（ProbCut Fast-Path）同步至 [`classical_old/`](../classical_old/)**，作為後續 Step 15 動態參數重構的新基準。
 
 
 
