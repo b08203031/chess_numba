@@ -40,6 +40,7 @@
 | **Wave 4-11 (`412 vs 661`)** | 2026-12-10 | 單軸對測 `RFP_SCORE_BETA_WEIGHT = 412`（`classical/`）vs `661`（`classical_old/`），決斷後統一兩者為 `412` | 相對 `661`：`48×24 D13` `-1.98%`、`NPS +1.7%`；D12 Tactical `160→164/240 (+4)`、300k Tactical `178→180/240 (+2)` | **Colab `2T 500ms` 1,082 局（541 對）`150W-787D-145L`（`50.23%`, `+1.61 ± 10.36 Elo`, `nElo +3.21`, `SPRT[0,5]=-0.16`, `[-5,0]=+0.73` 持平）**；採 `412` 統一新舊引擎 | ✅ **已統一基準 (`412`)** |
 | **Wave 4-12 (`Track 2B #9`)** | 2026-12-10 | TT fail-high 安靜著法獎勵收斂至 SF19 `min(112 * depth, 695)`（`TT_FH_BONUS_SCALE = 112`, `TT_FH_BONUS_CAP = 695`） | 相對 `412` 統一基準：`48×24 D13` `+3.24%`（`gm=1.0202`, `W/L=534/534`）；300k Tactical `180→191/240 (+11)`、Fortress `11→14/154 (+3)` | **Colab `2T 500ms` 4,676 局 `709W-3250D-717L`（`49.9%`, `-0.6 ± 5.5 Elo`, `SPRT[0,5]=-2.11`）**；樹膨脹 `+3.24%` 抵銷戰術紅利，已回退至 `412` 基準 | ❌ **已回退 (REVERTED)** |
 | **Wave 4-13a (`ProbCut Fast-Path`)** | 2026-12-11 | 零搜尋樹變動重建原 `34416a2` ProbCut 位元遮罩預過濾於零 NRT `_probcut_prepare_captures_jit`（保持同分排序順序與 `tt_hit` TT 探測跳過） | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `45,356,723` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k 戰術與要塞 `0` 誤差 | **67 passed**（`19.41s`）；`warm_import = 2.46s`, `warnings = 0`, `unresolved = 0`；`48×24 D13` 耗時 `5.7s → 5.4s`、300k Tactical NPS `+2.8%` | ✅ **0/0 位元等價驗證完成** |
+| **Wave 4-13 (`Step 15 Quiet SEE`)** | 2026-12-11 | Step 15 安靜步 SEE 門檻對齊 SF19 `search.cpp:1229`：`PRUNING_QUIET_SEE_MARGIN: -36 → -23`（疊加於 `0/0` ProbCut Fast-Path） | 相對 `412` 基準：`48×24 D13` `-0.53%`（`Early -3.14%`, `W/L=539/506`）；D12 戰術 `164→167/240 (-3.77% n)`、要塞 `8→10/154 (-3.38% n)` | **68 passed**（`18.40s`）；`warnings = 0`；300k Tactical `178/240 (+0.18 ply)`、Fortress `14/154 (+0.14 ply, NPS +4.6%)`；**交由 Colab 對戰決定是否保留** | ⏳ **待 Colab SPRT** |
 
 ---
 
@@ -1584,6 +1585,26 @@
   * **`48×24 @ D13`**：Old `45,356,723 nodes (5.7s)` → New **`Total = +0.00%, gm = 1.0000, gm_ply = 1.0000, W/L = 0/0 (5.4s)`**（嚴格零變動）。
   * **`16×24 @ 300k n`**：`paired Δd = +0.000 ± 0.000`（`18.19 → 18.19`）。
   * **完整 EPD**：D12 Tactical **`164/240 (11,191,220 n → 11,191,220 n, +0.00%)`**、Fortress **`8/154 (6,334,567 n → 6,334,567 n, +0.00%)`**；300k Tactical **`180/240 (Δd=+0.00, NPS 803,991 → 826,711 +2.8%)`**、Fortress **`11/154 (Δd=+0.00)`**。
+
+---
+
+## Wave 4-13：Step 15 安靜步 SEE 門檻對齊 SF19（`PRUNING_QUIET_SEE_MARGIN = -23`，2026-12-11，待 Colab 對戰驗收）
+
+> **對照基準**：統一 `412` 基準 [`classical_old/`](../classical_old/)（[`classical/`](.) 另含 `Wave 4-13a` 之 `0/0` 位元等價 ProbCut Fast-Path）。依「搜尋與參數改動一律交由對戰決定保留」原則送交 Colab 實戰驗證。
+
+### 1. 修改內容
+* **[`constants.py`](constants.py) 與 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)**：`PRUNING_QUIET_SEE_MARGIN` 由 `-36` 調整為 **`-23`**（對齊 `stockfish_repo/src/search.cpp:1229` `-23 * lmrDepth * lmrDepth`，使 `lmr_d = 2` 時門檻 `-92` 得以剪除白送一兵 `-100` 的安靜步）。
+* **[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)**：新增 `test_wave4_13_quiet_see_margin_sf19_alignment`。
+
+### 2. 驗證與健康度預診斷（vs 統一 `412` 基準 [`classical_old/`](../classical_old/)）
+* **JIT 與單元測試**：`parallel_warmup --workers 8` **`28.32s | cache_files=312 (15.16 MiB) | warnings=0`**；`pytest tests/test_search.py tests/test_search_core_contracts.py tests/test_tournament_threads.py tests/test_match_core_failure_headers.py tests/test_texel_parameterization.py -q` → **`68 passed in 18.40s`**。
+* **`diagnostics.long_warm_bench`**：
+  * **`48×24 @ D13`**：Old (`412`) `45,356,723 nodes (6.0s)` → `prod` **`Total = -0.53% (5.7s)`**、`gm = 0.9921`、`gm_ply = 0.9924`、`W/L = 539/506`（`Early = -3.14%`, `Mid = +0.26%`, `Late = +1.41%`）。
+  * **`16×24 @ 300k n`**：`mean_d = 18.19 → 18.11`（`NPS 946,338 → 958,840 +1.3%`, `paired Δd = -0.076 ± 0.127`）。
+  * **完整 EPD**：
+    * `@ D12`：Tactical **`164/240 (11,191,220 n) → 167/240 (10,769,135 n, -3.77%)`**；Fortress **`8/154 (6,334,567 n) → 10/154 (6,120,557 n, -3.38%)`**。
+    * `@ 300k n`：Tactical `180/240 (mean_d=17.36) → 178/240 (mean_d=17.53, Δd=+0.18)`；Fortress **`11/154 (mean_d=18.77) → 14/154 (mean_d=18.91, Δd=+0.14, NPS +4.6%)`**。
+* **下一步**：提交並推送至 `origin/main`，由 Colab 對戰決定是否保留 `PRUNING_QUIET_SEE_MARGIN = -23`（並可選擇將 `0/0` ProbCut Fast-Path 同步入基準）。
 
 
 

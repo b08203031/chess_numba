@@ -545,6 +545,10 @@ class TestSearchCoreContracts(unittest.TestCase):
         preloop_src = search[preloop_start:preloop_end]
         self.assertIn('max(0, depth - (1 if improving else 0))', preloop_src)
 
+    def test_wave4_13_quiet_see_margin_sf19_alignment(self):
+        constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
+        self.assertIn('PRUNING_QUIET_SEE_MARGIN = -23', constants)
+
 
 if __name__ == '__main__':
     unittest.main()
