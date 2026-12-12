@@ -44,7 +44,7 @@
 | **Wave 4-14 (`Step 15 動態 lmr_d`)** | 2026-12-11 | 維持現有調校常數不變，將 Step 15 改為動態機制：吃子／安靜納入 `STEP15_TTPV_REDUCTION = 929`、移除 `depth=1,2` 靜態 `fp_fast_active` 旁路改全深度動態歷史調節、Quiet FP 前不夾平 `r` 與 `lmr_d`（延至 SEE 前保底 `>= 0`） | 相對 `412 + Fast-Path` 基準：`48×24 D13` `+2.44%`（`gm=1.0138`, `W/L=519/544`）；`16×24 300k` `mean_d 18.19→18.20 (+0.013 ± 0.130)` | **68 passed**（`41.49s`）；`59.71s | warnings=0`；**Colab `2T 300k n` 1,934 局（967 對）`344W-1271D-319L`（`50.65%`, `Elo = +4.5 ± 9.1`, Penta `[16, 195, 523, 214, 19]`, `SPRT[0,+5]=+0.51`, `[-5,0]=+1.92`, `[-3,+3]=+1.46`）**；使用者核准保留並已同步 [`classical_old/`](../classical_old/) | ✅ **已保留並同步基準** |
 | **Wave 4-15a (`0/0 低延遲優化`)** | 2026-12-11 | 消除 8–14 ms 淺層啟動延遲：`pawn_history` `-32768` 懶哨兵＋`8 KiB` dirty-bucket 老化、常駐 Lazy SMP `_LazySMPWorker` 池（Depth 1 後派發）、`Event.wait(0.002)` 計時器與 `time.perf_counter()`；新增 `tools/eval_only_match.py` | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `46,465,574` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k EPD `0` 誤差 | **88 passed**（7 套件 `21.00s`）；`parallel_warmup 10.87s | warnings=0 | unresolved=0`；**`1T` 老化 `0.78–0.95 → 0.0080 ms`、8 核併發老化 `5.32 → 0.110 ms`、`1T d=1` `0.98 → 0.061 ms`、`12T d=1` `0.079 ms`（UCI `0 ms`）**；**已同步 [`classical_old/`](../classical_old/)** | ✅ **已同步 `0/0` 基準** |
 | **Wave 4-16 (`SF11 Threats 對齊`)** | 2026-12-11 | 單軸對齊 SF11 `÷ 2.08` 威脅權重：`THREAT_SAFE_PAWN [83,45]`、`THREAT_HANGING [33,17]`、`THREAT_PAWN_PUSH [23,19]`、`THREAT_RESTRICTED_PIECE [3,3]`、`THREAT_SLIDER_ON_QUEEN [28,9]`、`THREAT_KNIGHT_ON_QUEEN [8,6]` | 0-ply vs SF11 HCE（200 局）：`ctrl 52.75%` → **`56.00% (+41.9 Elo)`**；0-ply vs `Old_HCE`（1,000 局）：`502W-97D-401L (55.05%)`, `+35.2 ± 20.6 Elo`, Penta `[53,39,264,42,102]` | `unittest` **55/55 OK**；`pytest` **59 passed**；**Colab `2T 300k n, TT 64 MB` 4,562 局（2,281 對）`833W-2992D-737L`（`51.05%`, `Elo=+7.31 ± 5.91`, CI `[+1.71,+12.92]`, `SPRT[0,+5]=+2.95 H1 ✅`）；已同步 [`classical_old/`](../classical_old/)** | ✅ **SPRT H1 通過 & 已同步基準** |
-| **Wave 4-17 (`SF11 King Safety` + Notebook 規範對齊)** | 2026-12-12 | 單軸對齊 SF11 王安全係數（`KING_ATTACK_WEIGHTS[B/Q]`、`SAFE_CHECK_*`、`KING_DANGER_{UNSAFE_CHECK,BLOCKERS,OFFSET}`、`FLANK_ATTACKS`）；同步升級 `texel_tuner_runner.ipynb`（強制 `STATIC_FEATURES_ONLY=True`、`USE_SF_LABELS="auto"`、`5a_grid` 置中） | **0-ply vs Wave 4-16 `Old_HCE`（2,000 局）**：`853W-192D-955L (47.45%)`, **`-17.7 ± 14.5 Elo`**（CI `[-32.2, -3.2]`）, Penta `[127,79,653,51,90]`；差異 `84.2%`, `MAE=17.16 cp`, `r=0.99873`, 分歧率 `5.0%` | `unittest` **90/90 OK**（`28.52s`）；`pytest` 合約 **24 passed**（`7.54s`）；**0-ply 顯著負向，待使用者決定送 Colab 實戰驗證或回退（暫不推播至 `classical_old/`）** | ⚠️ **0-ply 負向待決斷** |
+| **Wave 4-17 (`SF11 King Safety` + Notebook 規範對齊)** | 2026-12-12 | 單軸對齊 SF11 王安全係數（`KING_ATTACK_WEIGHTS[B/Q]`、`SAFE_CHECK_*`、`KING_DANGER_{UNSAFE_CHECK,BLOCKERS,OFFSET}`、`FLANK_ATTACKS`）；同步升級 `texel_tuner_runner.ipynb`（強制 `STATIC_FEATURES_ONLY=True`、`USE_SF_LABELS="auto"`） | **0-ply vs Wave 4-16 `Old_HCE`（2,000 局）**：`853W-192D-955L (47.45%)`, **`-17.7 ± 14.5 Elo`**（CI `[-32.2, -3.2]`）, Penta `[127,79,653,51,90]`；差異 `84.2%`, `MAE=17.16 cp`, `r=0.99873`, 分歧率 `5.0%` | `unittest` **90/90 OK**；`pytest` **24 passed**；**依使用者指示回退 9 組王安全常數至 Wave 4-16，僅保留 `texel_tuner_runner.ipynb` 升級** | ❌ **已回退 (REVERTED，保留 Notebook 升級)** |
 
 ---
 
@@ -1731,7 +1731,7 @@
 
 ---
 
-## Wave 4-17：SF11 王安全係數對齊（`sf11_ks`）與 Texel Notebook 規範升級（2026-12-12 — ⚠️ 0-ply 負向待決斷）
+## Wave 4-17：SF11 王安全係數對齊（`sf11_ks`）與 Texel Notebook 規範升級（2026-12-12 — ❌ 已回退常數，保留 Notebook 升級）
 
 > **對照基準**：已同步 `Wave 4-16`（`sf11_threats`）之 [`classical_old/`](../classical_old/)。
 
@@ -1760,5 +1760,5 @@
   * `Mean diff (New - Old): +6.83 cp` | `MAE: 17.16 cp` | `Median |diff|: 7.0 cp` | `Max |diff|: 134 cp`
   * `Std(New)=556.7 vs Std(Old)=548.4 (ratio=1.015)` | `r=0.99873` | `Fit: New ≈ 1.0139 * Old + (+2.39)`
   * **`0-ply` 最佳著法分歧率**：**`10/200 (5.0%)`**
-* **處置備忘**：`sf11_ks` 於 `0-ply`（零搜尋與零靜態吃子延伸下）使單側 `kingDanger` 上升後顯著偏弱（`-17.7 ± 14.5 Elo`；先前 200 局對 SF11 HCE 亦呈現 `sf11_ks 49.50%` 低於 `ctrl 52.75%`、且 `sf11_ks_threats 55.25%` 略低於 `sf11_threats 56.00%`）。[`classical_old/`](../classical_old/) 維持在 `Wave 4-16` 基準不動，待決定是否直接送 Colab 搜尋實戰 SPRT 驗證，或僅回退王安全 9 組常數保留 `Wave 4-16`＋新版 Notebook。
+* **處置結論**：❌ **依使用者指示回退 9 組王安全常數至 `Wave 4-16` 基準**（[`classical/`](.) 與 [`classical_old/`](../classical_old/) 恢復完全一致，`tuner/constants_snapshot.py` 與 `Block 5a_grid` 已同步還原），僅保留 [`tuner/texel_tuner_runner.ipynb`](../../tuner/texel_tuner_runner.ipynb) 的雙調參系統安全升級，直接進入下一步 `Wave 4-18`。
 
