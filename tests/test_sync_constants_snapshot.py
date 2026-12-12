@@ -1,7 +1,10 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from tuner import sync_constants_snapshot
 from tuner.sync_constants_snapshot import (
     affected_classical_modules,
     clear_classical_numba_cache,
@@ -79,6 +82,26 @@ class TestSyncConstantsSnapshot(unittest.TestCase):
         self.assertTrue(
             {"engine_types", "move_generator", "bitboard_utils", "board_operations", "zobrist"}.isdisjoint(mat_mods)
         )
+
+    def test_main_ignores_jupyter_sys_argv_when_called_programmatically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            src = d / "constants.py"
+            dst = d / "constants_snapshot.py"
+            shim = d / "constants_to_be_tuned.py"
+            src.write_text("import numpy as np\nA = 1\n", encoding="utf-8")
+            with (
+                patch.object(sync_constants_snapshot, "ROOT", d),
+                patch.object(sync_constants_snapshot, "SRC", src),
+                patch.object(sync_constants_snapshot, "DST", dst),
+                patch.object(sync_constants_snapshot, "SHIM", shim),
+                patch.object(sync_constants_snapshot, "clear_classical_numba_cache", return_value=0) as mock_clear,
+                patch.object(sys, "argv", ["colab_kernel_launcher.py", "-f", "/tmp/kernel.json"]),
+            ):
+                sync_constants_snapshot.main()
+            self.assertTrue(dst.is_file())
+            self.assertTrue(shim.is_file())
+            mock_clear.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import argparse
 import ast
 from collections import deque
 from pathlib import Path
+import sys
 from typing import Dict, Iterable, Optional, Set
 
 import numpy as np
@@ -239,7 +240,7 @@ def main(argv: Optional[Iterable[str]] = None) -> None:
         action="store_true",
         help="Delete every classical Numba cache file instead of selective invalidation",
     )
-    args = ap.parse_args(list(argv) if argv is not None else None)
+    args = ap.parse_args(list(argv) if argv is not None else [])
 
     body = SRC.read_text(encoding="utf-8")
     snapshot = HEADER + body
@@ -276,4 +277,4 @@ def main(argv: Optional[Iterable[str]] = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

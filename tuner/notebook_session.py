@@ -964,7 +964,7 @@ class TexelTuningSession:
         target_cache_dir = getattr(self, "target_cache_dir", None)
 
         if target_engine == "classical" and not custom_override:
-            sync_constants_snapshot.main()
+            sync_constants_snapshot.main([])
             importlib.reload(constants_snapshot)
         elif clear_target_cache and target_cache_dir is not None:
             removed = sync_constants_snapshot.clear_classical_numba_cache(target_cache_dir)
