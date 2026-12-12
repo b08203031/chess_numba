@@ -45,6 +45,7 @@
 | **Wave 4-15a (`0/0 低延遲優化`)** | 2026-12-11 | 消除 8–14 ms 淺層啟動延遲：`pawn_history` `-32768` 懶哨兵＋`8 KiB` dirty-bucket 老化、常駐 Lazy SMP `_LazySMPWorker` 池（Depth 1 後派發）、`Event.wait(0.002)` 計時器與 `time.perf_counter()`；新增 `tools/eval_only_match.py` | **`0` 差異（`0/0` 位元等價）**：`48×24 D13` `46,465,574` nodes `W/L=0/0`、`16×24 300k` `Δd=+0.000 ± 0.000`、D12/300k EPD `0` 誤差 | **88 passed**（7 套件 `21.00s`）；`parallel_warmup 10.87s | warnings=0 | unresolved=0`；**`1T` 老化 `0.78–0.95 → 0.0080 ms`、8 核併發老化 `5.32 → 0.110 ms`、`1T d=1` `0.98 → 0.061 ms`、`12T d=1` `0.079 ms`（UCI `0 ms`）**；**已同步 [`classical_old/`](../classical_old/)** | ✅ **已同步 `0/0` 基準** |
 | **Wave 4-16 (`SF11 Threats 對齊`)** | 2026-12-11 | 單軸對齊 SF11 `÷ 2.08` 威脅權重：`THREAT_SAFE_PAWN [83,45]`、`THREAT_HANGING [33,17]`、`THREAT_PAWN_PUSH [23,19]`、`THREAT_RESTRICTED_PIECE [3,3]`、`THREAT_SLIDER_ON_QUEEN [28,9]`、`THREAT_KNIGHT_ON_QUEEN [8,6]` | 0-ply vs SF11 HCE（200 局）：`ctrl 52.75%` → **`56.00% (+41.9 Elo)`**；0-ply vs `Old_HCE`（1,000 局）：`502W-97D-401L (55.05%)`, `+35.2 ± 20.6 Elo`, Penta `[53,39,264,42,102]` | `unittest` **55/55 OK**；`pytest` **59 passed**；**Colab `2T 300k n, TT 64 MB` 4,562 局（2,281 對）`833W-2992D-737L`（`51.05%`, `Elo=+7.31 ± 5.91`, CI `[+1.71,+12.92]`, `SPRT[0,+5]=+2.95 H1 ✅`）；已同步 [`classical_old/`](../classical_old/)** | ✅ **SPRT H1 通過 & 已同步基準** |
 | **Wave 4-17 (`SF11 King Safety` + Notebook 規範對齊)** | 2026-12-12 | 單軸對齊 SF11 王安全係數（`KING_ATTACK_WEIGHTS[B/Q]`、`SAFE_CHECK_*`、`KING_DANGER_{UNSAFE_CHECK,BLOCKERS,OFFSET}`、`FLANK_ATTACKS`）；同步升級 `texel_tuner_runner.ipynb`（強制 `STATIC_FEATURES_ONLY=True`、`USE_SF_LABELS="auto"`） | **0-ply vs Wave 4-16 `Old_HCE`（2,000 局）**：`853W-192D-955L (47.45%)`, **`-17.7 ± 14.5 Elo`**（CI `[-32.2, -3.2]`）, Penta `[127,79,653,51,90]`；差異 `84.2%`, `MAE=17.16 cp`, `r=0.99873`, 分歧率 `5.0%` | `unittest` **90/90 OK**；`pytest` **24 passed**；**依使用者指示回退 9 組王安全常數至 Wave 4-16，僅保留 `texel_tuner_runner.ipynb` 升級** | ❌ **已回退 (REVERTED，保留 Notebook 升級)** |
+| **Wave 4-18 (`Non-PV Move-1 cut_node 修復`)** | 2026-12-12 | 補完 E72 與 SF19 Step 19 語意：[`search.py`](search.py#L2124) 首步改傳 `_b_false() if is_pv else (not cut_node)`（修正 Non-PV All-node 首步硬寫 `_b_false()` 中斷 `Cut<->All` 交替、封鎖 NMP 與 TT cut_node 檢查的缺陷） | 相對 `Wave 4-16` 基準：`48×24 D13` `Total=+1.81%`（`Early -4.48%` / `Mid +5.26%` / `Late +5.14%`）；`16×24 300k` `Δd=+0.029 ± 0.139`；**D12 戰術 `152→156/240 (+4)`、300k 戰術 `172→175/240 (+3)`** | **72 passed**（4 套件 `18.82s`）；`parallel_warmup 25.91s | warnings=0 | overloads=[1,1,1] | unresolved=0`；**待 Colab SPRT** | ⏳ **待 Colab SPRT** |
 
 ---
 
@@ -1761,4 +1762,32 @@
   * `Std(New)=556.7 vs Std(Old)=548.4 (ratio=1.015)` | `r=0.99873` | `Fit: New ≈ 1.0139 * Old + (+2.39)`
   * **`0-ply` 最佳著法分歧率**：**`10/200 (5.0%)`**
 * **處置結論**：❌ **依使用者指示回退 9 組王安全常數至 `Wave 4-16` 基準**（[`classical/`](.) 與 [`classical_old/`](../classical_old/) 恢復完全一致，`tuner/constants_snapshot.py` 與 `Block 5a_grid` 已同步還原），僅保留 [`tuner/texel_tuner_runner.ipynb`](../../tuner/texel_tuner_runner.ipynb) 的雙調參系統安全升級，直接進入下一步 `Wave 4-18`。
+
+---
+
+## Wave 4-18：修復 Non-PV 首步 `cut_node` 傳遞缺陷（補完 E72 / SF19 Step 19，2026-12-12 — ⏳ 待 Colab SPRT）
+
+> **對照基準**：`Wave 4-16` [`classical_old/`](../classical_old/)。
+
+### 1. 問題根因與修改內容
+* **缺陷根因**：E72 曾修復 Move 2+ 的 `cut_node` 傳遞（`_b_true() if lmr > 0 else (not cut_node)`，`+7.53 Elo`），但 [`search.py`](search.py#L2124) 在 `if searched_legal_moves == 1:` 分支仍硬編碼傳入 `cut_node = _b_false()`。這導致所有 **Non-PV All-node**（`is_pv=False, cut_node=False`）的首步子節點誤被當成 All-node 而非 Cut-node，沿著首步主幹全面切斷 `Cut ↔ All` 交替，連帶失效：
+  1. 首步子節點的 Null Move Pruning（`if cut_node:`）。
+  2. 淺層 TT 截斷一致性檢查（`cut_node == tt_score_ge_beta`）。
+  3. Cut-node LMR 加深減步與非 PV Cut-node 奇異負延伸（`ext = -1`）。
+* **修復**（[`search.py`](search.py#L2124) 對齊 SF19 `search.cpp:1395-1422`）：
+  * `_b_false()` → **`_b_false() if is_pv else (not cut_node)`**。
+* **合約測試**：[`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py) 新增 `test_wave4_18_move1_cut_node_propagation`。
+
+### 2. JIT、單元測試與確定性搜尋診斷（vs `Wave 4-16` [`classical_old/`](../classical_old/)）
+* **JIT 與潔淨度**：`python -m chess_engine.classical.parallel_warmup --workers 4` **`25.91s | cache_files=491 (29.41 MiB) | warnings=0`**；暖重載 `warm_import=2.48s, warmup=0.13s, warnings=0, overloads=[1, 1, 1], unresolved=0`。
+* **單元測試**：`pytest tests/test_search.py tests/test_search_core_contracts.py tests/test_texel_parameterization.py tests/test_wave1c_fixes.py -q` → **`72 passed in 18.82s`**。
+* **確定性長暖序列與 EPD（`diagnostics.long_warm_bench --workers 4`，註：系統負載期間不以本機時間 NPS 作比較基準）**：
+  * **`48×24 @ D13`**：Old `47,276,245` nodes → `prod` **`Total = +1.81% | gm = 1.0262 | gm_ply = 1.0340 | W/L = 508/569`**（`Early -4.48% (0.964)`, `Mid +5.26% (1.076)`, `Late +5.14% (1.034)`）。
+  * **`16×24 @ 300k n`**：`Old mean_d = 18.03 → New mean_d = 18.05`（`paired Δd = +0.029 ± 0.139`）。
+  * **完整 EPD**：
+    * **D12 Tactical (240)**：`152/240 (11,255,309 n) → 156/240 (11,587,931 n, +2.96%)`（**`+4` 題**）。
+    * **D12 Fortress (154)**：`11/154 (6,560,096 n) → 9/154 (6,625,328 n, +0.99%)`。
+    * **300k Tactical (240)**：`172/240 (mean_d=17.45) → 175/240 (mean_d=17.48, Δd=+0.03)`（**`+3` 題**）。
+    * **300k Fortress (154)**：`12/154 (mean_d=18.95) → 9/154 (mean_d=18.82, Δd=-0.13)`。
+* **下一步**：已準備好推送至 `origin/main` 進行 Colab 實戰 SPRT（`Wave 4-18` vs `Wave 4-16 classical_old/`）。
 
