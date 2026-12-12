@@ -7,6 +7,7 @@ entry point to evaluate_position_tunable(..., theta) -> score only.
 """
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -152,14 +153,16 @@ def _inject_theta_arg(text: str, func_names: list[str]) -> str:
         if re.search(r"(?<![\w])theta(?![\w])", args):
             new_call = text[m.start() : j]
         else:
-            args_stripped = args.rstrip()
+            is_def = text[max(0, m.start() - 10) : m.start()].rstrip().endswith("def")
+            args_work = re.sub(r"eval_weights\s*=\s*None", "eval_weights", args) if is_def else args
+            args_stripped = args_work.rstrip()
             if args_stripped:
                 # preserve trailing whitespace/newlines inside parens roughly
                 if args_stripped.endswith(","):
-                    new_args = args + " theta"
+                    new_args = args_work + " theta"
                 else:
                     # insert before final whitespace
-                    trailing_ws = args[len(args.rstrip()) :]
+                    trailing_ws = args_work[len(args_stripped) :]
                     new_args = args_stripped + ", theta" + trailing_ws
             else:
                 new_args = "theta"
@@ -221,14 +224,41 @@ def _fix_numba_signatures(text: str, func_names: list[str] | set[str] = ()) -> s
     return "".join(out)
 
 
+def _is_raw_pointer_eval(text: str) -> bool:
+    """Return True when classical evaluation uses M5/M6 raw-pointer @njit_sig helpers."""
+    return "@njit_sig(" in text or "int_to_ptr(" in text or "def _evaluate_position_raw(" in text
+
+
+def _sync_indices_in_existing_tunable_eval(existing_text: str, indices_text: str) -> str:
+    """Refresh only the IDX_* block in the existing Numba-array tunable_eval mirror."""
+    normalized = existing_text.replace("\r\n", "\n")
+    start_marker = "# Generated indices"
+    end_anchor = "@numba.njit(numba.int32(numba.float64[:], numba.int32)"
+    start_idx = normalized.find(start_marker)
+    end_idx = normalized.find(end_anchor, start_idx if start_idx != -1 else 0)
+    if start_idx == -1 or end_idx == -1:
+        raise RuntimeError(
+            "Unable to locate IDX_* block anchors inside existing tuner/tunable_eval.py"
+        )
+    updated = normalized[:start_idx] + indices_text.rstrip() + "\n\n\n" + normalized[end_idx:]
+    ast.parse(updated, filename=str(OUT_PATH))
+    return updated
+
+
 def build() -> str:
     meta = _param_meta()
-    indices_text = generate_indices_text()
-    INDICES_PATH.write_text(indices_text, encoding="utf-8")
+    indices_text = generate_indices_text().replace("\r\n", "\n")
+    with INDICES_PATH.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(indices_text)
+
+    evaluation = EVAL_PATH.read_text(encoding="utf-8")
+    if _is_raw_pointer_eval(evaluation) and OUT_PATH.is_file():
+        return _sync_indices_in_existing_tunable_eval(
+            OUT_PATH.read_text(encoding="utf-8"), indices_text
+        )
 
     material = _strip_imports_only(MATERIAL_PATH.read_text(encoding="utf-8"))
     pawns = _strip_imports_only(PAWNS_PATH.read_text(encoding="utf-8"))
-    evaluation = EVAL_PATH.read_text(encoding="utf-8")
 
     # Drop evaluation imports that we inline / replace
     evaluation = re.sub(
@@ -363,11 +393,18 @@ def get_2d_val(theta, base_idx, row, col_size, col):
     # Remove evaluate_pawn_structure_cached theta issues: force non-cached path is already
     # used when search_context is None.
 
+    ast.parse(text, filename=str(OUT_PATH))
     return text
 
 
 def main() -> None:
     text = build().replace("\r\n", "\n")
+    ast.parse(text, filename=str(OUT_PATH))
+    if OUT_PATH.is_file() and OUT_PATH.read_text(encoding="utf-8").replace("\r\n", "\n") == text:
+        print(
+            f"Unchanged {OUT_PATH} (verified valid Python; raw-pointer eval mirror preserved)"
+        )
+        return
     with OUT_PATH.open("w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
     print(f"Wrote {OUT_PATH} ({len(text)} bytes)")

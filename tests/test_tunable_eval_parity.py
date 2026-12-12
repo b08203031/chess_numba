@@ -312,6 +312,15 @@ class TestTunableEvalParity(unittest.TestCase):
         self.assertTrue(buckets["pure king+pawns"][1])
         self.assertFalse(buckets["pure king+pawns"][2])
 
+    def test_codegen_build_produces_valid_python_and_preserves_mirror(self):
+        import ast
+        from tuner.codegen.generate_tunable_eval import build
+
+        generated = build()
+        ast.parse(generated, filename="tuner/tunable_eval.py")
+        self.assertIn("def evaluate_position_tunable(", generated)
+        self.assertNotIn("eval_weights=None, theta", generated)
+
 
 if __name__ == "__main__":
     unittest.main()
