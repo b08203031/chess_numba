@@ -2121,7 +2121,7 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
         evaluation = 0
         if searched_legal_moves == 1:
             ss[ply + 1]['reduction'] = 0
-            res = _call_child_search_or_qs(pb_ptr, ob_ptr, gs_ptr, search_depth, -beta, -alpha, search_context, ply + 1, is_pv, _b_false() if is_pv else (not cut_node), pv_p)
+            res = _call_child_search_or_qs(pb_ptr, ob_ptr, gs_ptr, search_depth, -beta, -alpha, search_context, ply + 1, is_pv, _b_false(), pv_p)
             evaluation, child_nodes, child_q_nodes, child_tt_hits = -res[0], res[2], res[3], res[4]
         else:
             lmr = 0

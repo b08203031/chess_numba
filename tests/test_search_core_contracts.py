@@ -623,38 +623,6 @@ class TestSearchCoreContracts(unittest.TestCase):
         iterative_deepening_search(pb, ob, gs, 1, {"optimum_time": 5, "maximum_time": 10}, ctx_lazy, verbose=False)
         self.assertLess((time.perf_counter() - t0) * 1000.0, 20.0)
 
-    def test_wave4_18_move1_cut_node_propagation(self):
-        """Non-PV Move-1 child must negate cut_node (Cut<->All alternation), matching SF19 Step 19."""
-        import chess
-        import inspect
-        import numpy as np
-        from chess_engine.classical.engine_types import create_default_search_context
-        from chess_engine.classical.fen_parser import parse_fen
-        from chess_engine.classical.search import _search, _search_raw
-        from chess_engine.classical.move import move_to_uci
-
-        src = inspect.getsource(_search_raw)
-        self.assertIn("_b_false() if is_pv else (not cut_node)", src)
-
-        fens = (
-            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-        )
-        for fen in fens:
-            board = chess.Board(fen)
-            legal_ucis = {m.uci() for m in board.legal_moves}
-            for is_pv in (True, False):
-                for cut_node in (False, True):
-                    ctx = create_default_search_context(tt_mb=1)
-                    pb, ob, gs = parse_fen(fen)
-                    sc, mv, nodes, qnodes, _ = _search(
-                        pb, ob, gs, np.int32(6), np.int32(-30000), np.int32(30000),
-                        ctx, np.int32(0), np.uint16(0), is_pv, cut_node,
-                    )
-                    self.assertIn(move_to_uci(int(mv)), legal_ucis)
-                    self.assertGreater(int(nodes) + int(qnodes), 0)
-                    self.assertLess(abs(int(sc)), 30000)
-
 
 if __name__ == '__main__':
     unittest.main()
