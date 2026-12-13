@@ -22,7 +22,7 @@ import numpy as np
 
 from chess_engine.classical.board_operations import make_move
 from chess_engine.classical.constants import MAX_PLY, NO_MOVE
-from chess_engine.classical.engine_types import SearchContext
+from chess_engine.classical.engine_types import SearchContext, reset_search_context
 from chess_engine.classical.fen_parser import parse_fen
 from chess_engine.classical.move_generator import (
     generate_legal_moves,
@@ -30,7 +30,7 @@ from chess_engine.classical.move_generator import (
     is_in_check,
 )
 from chess_engine.classical.search import iterative_deepening_search
-from chess_engine.classical.transposition_table import create_transposition_table
+from chess_engine.classical.transposition_table import clear_transposition_table, create_transposition_table
 
 from tune_eval_match.eval_weights import apply_param_dict
 
@@ -68,37 +68,9 @@ def set_eval_params(ctx: SearchContext, params: dict) -> None:
 
 
 def reset_ctx_tables(ctx: SearchContext) -> None:
-    """Clear TT / history between games (keep eval_weights)."""
-    tt = ctx.transposition_table
-    tt["key"] = np.uint32(0)
-    tt["flag"] = np.uint8(0)
-    tt["depth"] = np.uint8(0)
-    tt["score"] = np.int16(0)
-    tt["static_eval"] = np.int16(32767)
-    ctx.history_table[:] = 0
-    ctx.butterfly_history[:] = 0
-    ctx.capture_history[:] = 0
-    ctx.continuation_history[:] = 0
-    ctx.low_ply_history[:] = 0
-    ctx.pawn_history[:] = -1238
-    ctx.pawn_correction_history[:] = 0
-    ctx.minor_correction_history[:] = 0
-    ctx.non_pawn_correction_history_white[:] = 0
-    ctx.non_pawn_correction_history_black[:] = 0
-    ctx.continuation_correction_history[:] = 0
-    ctx.killer_moves[:] = 0
-    ctx.counter_moves[:] = 0
-    ctx.game_history_count = 0
-    ctx.tt_generation = 0
-    ctx.nodes_searched = np.uint64(0)
-    ctx.nodes_searched_array[0] = 0
-    ctx.stop_flag[0] = False
-    if hasattr(ctx, "diag_stats"):
-        ctx.diag_stats[:] = 0
-    # Clear pawn structure TT & material TT
-    ctx.pawn_table_keys[:] = np.uint64(0xFFFFFFFFFFFFFFFF)
-    ctx.pawn_table_w_king_sq[:] = -1
-    ctx.pawn_table_b_king_sq[:] = -1
+    """Clear TT / history between games (keep eval_weights and tune)."""
+    clear_transposition_table(ctx.transposition_table)
+    reset_search_context(ctx, reset_shared=True)
     ctx.material_table["key"][:] = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 

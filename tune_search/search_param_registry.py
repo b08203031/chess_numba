@@ -110,7 +110,7 @@ def _spec(
 
 
 # ---------------------------------------------------------------------------
-# Runtime-backed axes (one compile; 44 slots in SearchContext.tune[])
+# Runtime-backed axes (one compile; 50 slots in SearchContext.tune[])
 # ---------------------------------------------------------------------------
 _RUNTIME_SPECS = [
     _spec("RFP_BASE_MULT", "RFP_BASE_MULT", 120, 230, 5, "pruning", runtime_attr="TUNE_RFP_MULT", spsa_r_end=0.8),
@@ -162,6 +162,13 @@ _RUNTIME_SPECS = [
     # SEE-related runtime slots (slots 42-43; rescaled for MG_MATERIAL_VALUES SEE)
     _spec("CHECK_SEE_THRESHOLD", "CHECK_SEE_THRESHOLD", -220, 0, 10, "ordering", runtime_attr="TUNE_CHECK_SEE_THR", spsa_r_end=0.6),
     _spec("CAP_SEE_CAPTHIST_NUM", "CAP_SEE_CAPTHIST_NUM", 0, 96, 4, "pruning", runtime_attr="TUNE_CAP_SEE_HIST_NUM", spsa_r_end=0.6),
+    # Slots 44-49 promoted for zero-recompile Fishtest SPSA
+    _spec("RFP_MAX_DEPTH", "RFP_MAX_DEPTH", 3, 20, 1, "pruning", kind="discrete", runtime_attr="TUNE_RFP_MAX_DEPTH", spsa_r_end=0.4),
+    _spec("RFP_NO_TT_PENALTY", "RFP_NO_TT_PENALTY", -40, 80, 5, "pruning", runtime_attr="TUNE_RFP_NO_TT_PENALTY", spsa_r_end=0.5),
+    _spec("PRUNING_HISTORY_THRESHOLD", "PRUNING_HISTORY_THRESHOLD", -10000, -3000, 250, "pruning", runtime_attr="TUNE_HIST_PRUNE_THR", spsa_r_end=0.5),
+    _spec("LMR_TTPV_DECREASE_BASE", "LMR_TTPV_DECREASE_BASE", 1024, 3072, 64, "lmr", runtime_attr="TUNE_LMR_TTPV_DEC_BASE", spsa_r_end=0.8),
+    _spec("LMR_TTPV_PV_BONUS", "LMR_TTPV_PV_BONUS", 0, 1536, 48, "lmr", runtime_attr="TUNE_LMR_TTPV_PV_BONUS", spsa_r_end=0.8),
+    _spec("STEP15_TTPV_REDUCTION", "STEP15_TTPV_REDUCTION", 0, 2048, 64, "pruning", runtime_attr="TUNE_STEP15_TTPV_RED", spsa_r_end=0.6),
 ]
 
 
@@ -177,10 +184,7 @@ _COMPILE_SPECS = [
     _spec("ASPIRATION_WINDOW_BASE", "ASPIRATION_WINDOW_BASE", 10, 60, 2, "aspiration", spsa_r_end=0.5),
     _spec("ASPIRATION_WINDOW_SCALE_DIV", "ASPIRATION_WINDOW_SCALE_DIV", 60, 240, 10, "aspiration", spsa_r_end=0.5),
     # Pruning gates and margins
-    _spec("PRUNING_HISTORY_THRESHOLD", "PRUNING_HISTORY_THRESHOLD", -10000, -3000, 250, "pruning", spsa_r_end=0.5),
     _spec("PRUNING_SHALLOW_DEPTH", "PRUNING_SHALLOW_DEPTH", 6, 16, 1, "pruning", kind="discrete", spsa_r_end=0.4),
-    _spec("RFP_MAX_DEPTH", "RFP_MAX_DEPTH", 3, 20, 1, "pruning", kind="discrete", spsa_r_end=0.4),
-    _spec("RFP_NO_TT_PENALTY", "RFP_NO_TT_PENALTY", -40, 80, 5, "pruning", spsa_r_end=0.5),
     _spec("FP_MAX_DEPTH", "FP_MAX_DEPTH", 3, 10, 1, "pruning", kind="discrete", spsa_r_end=0.4),
     _spec("LMP_MIN_LIMIT", "LMP_MIN_LIMIT", 0, 8, 1, "pruning", kind="discrete", spsa_r_end=0.4),
     _spec("PROBCUT_SF_BASE", "PROBCUT_SF_BASE", 100, 260, 10, "pruning", spsa_r_end=0.5),
@@ -245,6 +249,7 @@ SEARCH_PARAM_BY_NAME: Dict[str, SearchParamSpec] = {
 PROFILE_NAMES = (
     "runtime",
     "runtime_continuous",
+    "fishtest_core",
     "see",
     "pruning",
     "nmp",
@@ -260,6 +265,32 @@ PROFILE_NAMES = (
     "all",
 )
 DEFAULT_PROFILE = "runtime"
+
+# Curated 22 high-leverage continuous runtime axes for Fishtest-style Async SPSA.
+FISHTEST_CORE_PARAMS = (
+    "LMR_TABLE_SCALE_PERCENT",
+    "LMR_NOT_IMP_NUM",
+    "LMR_BASE_OFFSET",
+    "LMR_TTPV_DECREASE_BASE",
+    "LMR_TTPV_PV_BONUS",
+    "LMR_CUTNODE_BONUS",
+    "LMR_NO_TTMOVE_BONUS",
+    "LMR_HISTORY_SCALE",
+    "LMR_DIVISOR_DEPTH_STEP",
+    "STEP15_TTPV_REDUCTION",
+    "RFP_BASE_MULT",
+    "RFP_NO_TT_PENALTY",
+    "RFP_SCORE_BETA_WEIGHT",
+    "FP_BASE",
+    "FP_MULTIPLIER",
+    "LMP_SCALE_PERCENT",
+    "RAZORING_COEFF",
+    "PROBCUT_MARGIN",
+    "NMP_BASE",
+    "NMP_DEPTH_COEF",
+    "PRUNING_QUIET_SEE_MARGIN",
+    "QS_SEE_THRESHOLD",
+)
 
 # Unordered switches: value 2 is not "between" 1 and 3, so SPSA's finite
 # difference over them carries no gradient information.  Evaluate these with
@@ -344,6 +375,8 @@ def profile_names(profile: str = DEFAULT_PROFILE) -> Tuple[str, ...]:
             and spec.name not in CATEGORICAL_PARAMS
             and spec.name not in FROZEN_RUNTIME_PARAMS
         )
+    if key == "fishtest_core":
+        return FISHTEST_CORE_PARAMS
     if key == "see":
         return (
             "PRUNING_CAPTURE_SEE_MARGIN",

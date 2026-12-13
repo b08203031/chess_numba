@@ -94,7 +94,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         check_route = search.index('if pre_move_gives_check:', shallow)
         make_move = search.index('# --- Make the move ---', check_route)
 
-        self.assertIn('PRUNING_CAPTURE_SEE_MARGIN', search[check_route:make_move])
+        self.assertIn('TUNE_SEE_CAP_MARGIN', search[check_route:make_move])
 
     def test_main_quiet_scorer_reuses_geometry(self):
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
@@ -173,8 +173,8 @@ class TestSearchCoreContracts(unittest.TestCase):
         cap_fp_start = search.index('# --- Stockfish 18 Step 14: Capture Futility Pruning (Pre-make) ---')
         cap_fp_end = search.index('# --- Capture SEE Pruning ---', cap_fp_start)
         cap_fp_body = search[cap_fp_start:cap_fp_end]
-        self.assertIn('LMR_TABLE_SCALE_PERCENT', cap_fp_body)
-        self.assertIn('LMR_NOT_IMP_NUM', cap_fp_body)
+        self.assertIn('TUNE_LMR_TABLE_SCALE', cap_fp_body)
+        self.assertIn('TUNE_LMR_NOT_IMP', cap_fp_body)
 
         # 2. ProbCut must be guarded against Root and PV nodes
         probcut_start = search.index('# Step 12. ProbCut')
@@ -552,13 +552,13 @@ class TestSearchCoreContracts(unittest.TestCase):
 
         cap_start = search.index('def _prune_shallow_capture_jit(')
         cap_end = search.index('def _prune_shallow_quiet_noncheck_jit(', cap_start)
-        self.assertIn('STEP15_TTPV_REDUCTION', search[cap_start:cap_end])
+        self.assertIn('TUNE_STEP15_TTPV_RED', search[cap_start:cap_end])
 
         quiet_start = search.index('def _prune_shallow_quiet_noncheck_jit(')
         quiet_end = search.index('def _compute_lmr_reduction_jit(', quiet_start)
         quiet_src = search[quiet_start:quiet_end]
         self.assertIn('depth >= 1', quiet_src)
-        self.assertIn('STEP15_TTPV_REDUCTION', quiet_src)
+        self.assertIn('TUNE_STEP15_TTPV_RED', quiet_src)
         self.assertIn('lmr_d_see = lmr_d if lmr_d > 0 else 0', quiet_src)
 
         raw_start = search.index('def _search_raw(')

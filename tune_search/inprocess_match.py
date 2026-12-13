@@ -15,6 +15,8 @@ from tune_eval_match.inprocess_match import (
     load_openings,
     make_search_context,
     make_worker_pool,
+    play_match_pair,
+    reset_ctx_tables,
     run_match as _run_match,
     warmup_jit,
 )
@@ -87,6 +89,8 @@ __all__ = [
     "load_openings",
     "make_search_context",
     "make_worker_pool",
+    "play_match_pair",
+    "reset_ctx_tables",
     "run_match",
     "set_search_params",
     "validate_runtime_params",

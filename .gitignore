@@ -54,4 +54,5 @@ tuner/tuned_*.py
 !tuner/texel_tuner_runner*.ipynb
 !tuner/sf19_annotate_colab_runner.ipynb
 !search_param_tuning_runner.ipynb
+!tune_search/fishtest_spsa_colab_runner.ipynb
 ag-*.json

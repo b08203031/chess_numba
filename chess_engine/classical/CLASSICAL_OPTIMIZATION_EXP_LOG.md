@@ -50,6 +50,7 @@
 | **Wave 4-20 (`Section 10a 拆分靜態補調`)** | 2026-12-13 | 基於 `Wave 4-19` 基準於 Colab 跑 `# 10a` 拆分專調：僅 `block4a_connected_mg`（`CONNECTED_BONUS` 3 格 `-1` cp）與 `block6b_bishop_eg`（`PST_EG[B]` 5 格 `±1` cp）`PASS`（`1a_mild` `CAUTION`、`4a_penalties` 因 `K+P z=+11.95` `REJECT`） | 0-ply vs `Wave 4-19`（4,000 局）：`1791W-421D-1788L (50.04%)`, `+0.3 ± 10.2 Elo`, `MAE=0.08 cp`, `0/200` 分歧率（幾近飽和） | **Colab `2T 500 ms/move, TT 64 MB` 1,696 局（848 對）`222W-1212D-262L`（`48.82%`, Penta `[10,196,476,156,10]`, `Elo=-8.20 ± 8.33`, `nElo=-16.27`, `SPRT[0,+5]=-2.96 H0 ❌`, `[0,+10]=-7.31 H0 ❌`, `[-3,+3]=-2.72`）**；依實戰結果捨棄，維持 `Wave 4-19` 基準（未合入本機） | ❌ **H0 拒絕（未合入）** |
 | **Wave 5-0 (`P0 + W1`)** | 2026-12-13 | 修復 [`search.py`](search.py) 固定 `movetime` 早停（`optimum <= 0` 或 `>= maximum` 停用 `2.0x` 預測早停＋補 `elapsed >= maximum` 保底）並解除 `MAX_QUIESCENCE_DEPTH: 5 → 32` | `16×16 D12`: `+2.66%` (`gm=1.0226`)；`8×16 100k`: `Δd=-0.102±0.179`, `NPS +7.2%`；240 戰術 `159→156/240 (D12)`, `170→172/240 (300k)`；154 要塞 `7→10/154 (D12)` | `parallel_warmup 67.39s` (`warnings=0`)；**Stash 100k 200 局 `121.5/200` (`60.75%`, `+75.88 ± 36.71 Elo`)**；新舊自對弈 `100k` 278 局 `48.02%` (`-13.75±27.04`)、`500ms (QS32 vs QS5)` 602 局 `50.17%` (`+1.15±14.52`, `505.5ms`)；**SF11 基準（`500ms vs 250ms` 648 局）：`86W-378D-184L (42.44%, -52.95 ± 15.93 Elo)`**；已同步 [`classical_old/`](../classical_old/) | ✅ **無退化驗證 & 已同步基準** |
 | **Wave 5-1 (`W2: RFP + NMP`)** | 2026-12-13 | 純 HCE 對齊：`RFP_MAX_DEPTH: 16→8`、加非兵子力護欄與正 `d=1` 邊界；`NMP_R_BASE: 7→4`, `NMP_R_DIV: 3→4`, `NMP_EVAL_MARGIN_MAX: 4→3`, `NMP_VERIFICATION_DEPTH: 16→12`、`tt_refined_eval >= beta` | `48×24 D13`: **`+19.74%`** (`gm=1.1739`)；`16×24 300k`: **`Δd=-0.810 ± 0.136`**；240 戰術 `170→171/240 (300k)`；48 題冷 `D12` `24→25/48 (+6.7% n)` | **SF11 `500ms vs 250ms` 700 局：`81W-373D-246L`（`38.21%`, `-83.46 ± 17.44 Elo`, Penta `[44,126,137,37,6]`，較 Wave 5-0 `-30.5 ± 23.6 Elo`, `p=0.011`）**；**Colab `2T 500ms` 合併 1,046 局：`127W-748D-171L`（`47.90%`, `-14.6 ± 11.2 Elo`, `LLR ≈ -2.94`）**；已回退至 Wave 5-0 | ❌ **已回退 (REVERTED)** |
+| **Wave 5-2 (`W3: LMR 手調`) + Async SPSA 重建** | 2026-12-13 | 先回退 Wave 5-2（`LMR_TABLE_SCALE_PERCENT: 105→113`, `LMR_TTPV_PV_BONUS: 1004→768`, 移除 `search.py` `+(1 if is_pv else 0)`）；重建 `SearchContext.tune` **50 槽位 (`0..49`)** 零重編譯執行期參數與 `fishtest_core`（22 軸），並升級 [`tune_search/`](../../tune_search/README.md) 為 **Fishtest Async SPSA** + Colab 8 核 runner | **`0` 差異（`0/0` 位元等價 vs Wave 5-0 `classical_old/`）**：Startpos/Kiwipete `d=7` 完全一致；`16×16 @ D12` `7,163,507` n `Total=+0.00%, W/L=0/0`；`8×16 @ 100k` `Δd=+0.000 ± 0.000`；D12/300k EPD `0` 誤差 | `parallel_warmup 17.77s` (`warnings=0`, `0` `.numba.unresolved$`)；`unittest` **44/44 OK**（`6.389s`）；`test_time_limit.py` `104.27 ms` PASS；Wave 5-2 Colab 初期 22 對 `-31.7 ± 43.1 Elo` 已回退並轉入 Async SPSA | ✅ **0/0 回退 & Async SPSA 就緒** |
 
 ---
 
@@ -1898,4 +1899,28 @@
   * `main.ipynb`：530 局（265 對）`64W 386D 80L`（`48.49%`, **`-10.5 ± 15.4 Elo`**, `LLR = -1.17`）。
   * **合併 1,046 局（523 對）**：`127W 748D 171L`（`47.90%`, **`-14.6 ± 11.2 Elo`**, `LLR ≈ -2.94` 達 H0 拒絕水準）。
 * **處置結論**：❌ **已完整回退至 `Wave 5-0` 基準**（還原 `constants.py`、`search.py`、`tuner/constants_snapshot.py` 與 `tests/test_search_core_contracts.py`，移除 `tests/test_search_wave5_1_rfp_nmp.py`），確認 `classical/` 與 `classical_old/` 邏輯完全一致；後續聚焦於「虛深 / 戰術漏算」取證（如 Game 4 / Game 39 的 LMR 過度減深與 `mate=0 vs 65`），而非粗放放寬 RFP/NMP 付出 `-0.8 ply` 深度代價。
+
+---
+
+## Wave 5-2 回退與 Fishtest Async SPSA 50 槽位管線重建（2026-12-13 — ✅ 0/0 等價驗證通過）
+
+> **背景與決策**：Wave 5-2（`LMR_TABLE_SCALE_PERCENT: 113→105`, `LMR_TTPV_PV_BONUS: 1004→768`, `+(1 if is_pv else 0)`）於 Colab `tournament_colab_runner_se_multicut copy 7.ipynb` 初期 `22` 對（`44` 局）回報 `New 20.0 (2W 36D 6L), score=45.5%, Elo=-31.7 ± 43.1, SPRT LLR=-0.38`。依指示先完整回退 Wave 5-2 至 **Wave 5-0** 基準，並恢復零重編譯 `SearchContext.tune`（擴展至 `50` 槽位 `0..49`）與 Fishtest 風格 Async SPSA，供 8 核心 Colab 長距離聯合調優數千對自對弈。
+
+### 1. 修改明細
+* **Wave 5-2 回退**：[`constants.py`](constants.py) 還原 `LMR_TABLE_SCALE_PERCENT = 113`、`LMR_TTPV_PV_BONUS = 768`；[`search.py`](search.py) 移除 `_compute_lmr_reduction_jit` 的 `+ (1 if is_pv else 0)`；刪除 `tests/test_search_wave5_2_lmr.py`。
+* **50 槽位 `SearchContext.tune`（零重編譯）**：
+  * [`constants.py`](constants.py) 新增 `TUNE_*` 槽位 `0..49`、`TUNE_SIZE = 50` 及 `default_search_tune_array()`（含新增槽位 `44..49`：`RFP_MAX_DEPTH`, `RFP_NO_TT_PENALTY`, `PRUNING_HISTORY_THRESHOLD`, `LMR_TTPV_DECREASE_BASE`, `LMR_TTPV_PV_BONUS`, `STEP15_TTPV_REDUCTION`）。
+  * [`engine_types.py`](engine_types.py) 擴增 `RAW_PTRS_LEN = 49`、`RP_TUNE = 48`、`SearchContextProxy.tune`、`_ctx_tune(ptrs)` 及 Lazy SMP helper `tune[:]` 同步。
+  * [`search.py`](search.py) 與 [`search_heuristics.py`](search_heuristics.py) 全面改讀 `_ctx_tune(ptrs)`（`_score_one_quiet_core` 透過傳入 `t` 指標維持 30 參數以符合 CPython / Numba inline 限制）；更新 [`tune_eval_match/inprocess_match.py`](../../tune_eval_match/inprocess_match.py) `reset_ctx_tables()` 為 `clear_transposition_table` + `reset_search_context`。
+* **Fishtest Async SPSA 升級**：
+  * [`tune_search/search_param_registry.py`](../../tune_search/search_param_registry.py) 將槽位 `44..49` 升格為 runtime 並新增 22 軸 `fishtest_core` profile。
+  * [`tune_search/search_tuner.py`](../../tune_search/search_tuner.py) 新增 `sample_pair_probe()`、`apply_pair_outcome()`、`_run_async_spsa()`、`--async-spsa`、`--r-scale`、`--checkpoint-every` 與完整 `--resume` 相容守衛；同時補上 [`tune_search/fishtest_spsa_colab_runner.ipynb`](../../tune_search/fishtest_spsa_colab_runner.ipynb)（8 核 Colab 一鍵流程）與 [`tests/test_async_spsa.py`](../../tests/test_async_spsa.py)。
+
+### 2. 編譯、測試與 0/0 等價驗證
+* **JIT 預編譯與快取**：`python -m chess_engine.classical.parallel_warmup --workers 8` 耗時 **`17.77s`**（`Verify: 5.23s`, `cache_files=406 (23.38 MiB)`, `warnings=0`, `0` `.numba.unresolved$`）。（註：同步清除了 `classical_old/__pycache__/` 中時間戳早於 Wave 5-0 `constants.py` 的過時 `.nb*` 快取並以 `parallel_warmup` 重建，未更動任何 `classical_old/*.py`。）
+* **單元與合約測試**：`unittest`（`test_search_core_contracts`, `test_search_p0_qs_depth`, `test_search_param_registry`, `test_async_spsa`）**44 / 44 OK（`6.389s`）**；`tests/test_time_limit.py` **`104.27 ms` PASS**。
+* **`diagnostics.long_warm_bench`（vs Wave 5-0 `classical_old/`）**：
+  * `16×16 @ D12`（TT 保留）：Old `7,163,507` n → New `prod` **`Total = +0.00%` (`gm=1.0000`, `W/L=0/0`)**。
+  * `8×16 @ 100k` 暖深度：`mean_d = 15.22 → 15.22`（`paired Δd = +0.000 ± 0.000`）。
+  * `240` 戰術 EPD：`D12` `156/240 (11,602,516 n, +0.00%)`、`300k` `172/240 (mean_d=17.37, Δd=+0.00)`；`154` 要塞 EPD：`D12` `10/154 (6,503,881 n, +0.00%)`、`300k` `13/154 (mean_d=18.86, Δd=+0.00)`。
 

@@ -6,7 +6,7 @@
 
 ## 1. 核心架構與設計（In-Process vs UCI）
 
-* **單一參數清冊**：定義集中在 [`search_param_registry.py`](search_param_registry.py)（共 **96 個搜尋標量**，其中 **44 個**已映射到 `SearchContext.tune[]`，其餘為需重新 JIT 的 compile-time 軸）。`param_config.py` 僅作舊腳本相容 facade。
+* **單一參數清冊**：定義集中在 [`search_param_registry.py`](search_param_registry.py)（共 **96 個搜尋標量**，其中 **50 個（槽位 `0..49`）**已映射到 `SearchContext.tune[]`，其餘為需重新 JIT 的 compile-time 軸）。`param_config.py` 僅作舊腳本相容 facade。
 * **Backend 自動分流 (`--backend auto`)**：
   * **Runtime 路徑 (`inprocess`)**：SPSA 開始時配置長駐 `SearchContext` worker pool，並以 **Kiwipete Depth-1** 預先暖機一次；整個 campaign 共用同一組已 JIT 編譯機器碼，每回合只寫入 `SearchContext.tune[]` 並重置 TT / history 狀態。
   * **Compile-time 路徑 (`uci`)**：選到未進 `tune[]` 的常數時回退多進程 UCI adapter（冷/暖 JIT 成本高，不適合高迭代 SPSA）。
@@ -21,7 +21,7 @@
 * **常數覆蓋審查（395 個搜尋相關常數不可全塞進 SPSA）**：
   1. **結構/索引常數（約 136 個，禁止調參）**：`DIAG_*`、`STAGE_*`、`MOVE_ORDER_SOURCE_*`、棋子/分數邊界。
   2. **無序離散模式（約 5 個，禁止 SPSA）**：如 `PROBCUT_STYLE_MODE`（`0=flat, 1=SF-style, 2=off`），必須單獨以 `run_search_param_match.py` 做 A/B 對測（SPSA 可加 `--profile runtime_continuous` 自動排除）。
-  3. **核心即時軸（44 個）**：主要 L1 runtime SPSA 對象，包含 Phase 7 新增槽位 39–41（`HISTORY_QUIET_MALUS_DECAY_NUM`、`LMR_DIVISOR_DEPTH_STEP`、`HISTORY_QUIET_MALUS_SCALE_NUM`），每次僅挑同一機制的 3–6 軸（Profile：`runtime`、`see`、`pruning`、`nmp`、`lmr`、`lmr_runtime`、`lmr_compile`、`qsearch`、`history`、`ordering`、`safeguards`、`aspiration`）。
+  3. **核心即時軸（50 個，含 `fishtest_core` 22 軸精選）**：主要 L1 runtime SPSA 對象，包含 Phase 7 槽位 39–41、SEE 槽位 42–43 與 Wave 5 新增槽位 44–49（`RFP_MAX_DEPTH`、`RFP_NO_TT_PENALTY`、`PRUNING_HISTORY_THRESHOLD`、`LMR_TTPV_DECREASE_BASE`、`LMR_TTPV_PV_BONUS`、`STEP15_TTPV_REDUCTION`）。建議長距離調優使用 `--profile fishtest_core`（22 個連續高效高槓桿軸）或小範圍群組（`runtime`、`see`、`pruning`、`nmp`、`lmr`、`lmr_runtime`、`lmr_compile`、`qsearch`、`history`、`ordering`、`safeguards`、`aspiration`）。
   4. **Compile-time 候補軸（約 90 個）與非對稱峭壁經驗**：根據長期實驗紀錄（`SEARCH_ANALYSIS.md` Phase 22–29），多數剪枝/歷史除數門檻位於**極陡的非對稱凸優化峰頂**（例如 `HISTORY_MALUS_CAP=1500`、`PRUNING_CONTINUATION_THRESHOLD=-1400`、`LMR_DIVISOR_DEPTH_STEP=128`、`LMR_STAT_SCORE_DIV=3900`、`CORRECTION_MINOR_SCALE_NUM=170`、`LMR_CAPTURE_VICTIM_SCALE=796`），再往緊側跨出一小步常造成 -20 至 -40 Elo 斷崖。這類軸**應先用單軸/雙向邊界 A/B 掃描**（`run_search_param_match.py` 於 `200k–400k` nodes），確定值得高頻調優後再安全映射到 `SearchContext.tune[]`。
 
 ---
@@ -29,23 +29,24 @@
 ## 3. 標準四階段流程與指令
 
 1. **L0 基線**：跑 `--list-params` 或固定預設做一次 warmup 確認 NPS 與深度穩定（不把 warmup 計入 NPS）。
-2. **L1 SPSA 方向搜尋**（單次挑 3–6 個 runtime 軸，固定 `30k` nodes 防時間排程噪音）：
+2. **L1 SPSA 方向搜尋**（支援 **Fishtest Async SPSA** `--async-spsa`，或傳統批次 SPSA）：
 
 ```bash
 # 查看可用 profile 與參數
-python -m tune_search.search_tuner --list-params
+python -m tune_search.search_tuner --list-params --profile fishtest_core
 
-# L1 runtime SPSA（例：LMR runtime 子集）
-python -m tune_search.search_tuner \
-  --params LMR_BASE_OFFSET,LMR_HISTORY_SCALE,LMR_CUTNODE_BONUS,LMR_TTCAPTURE_BONUS,LMR_MOVECOUNT_FACTOR,LMR_TABLE_SCALE_PERCENT \
-  --backend inprocess --scale-mode integer \
-  --iter 24 --schedule-iterations 24 --games 50 --nodes 30000 --concurrency 8 \
-  --openings data/openings.epd --openings-limit 5000 --spsa-a-ratio 0.1 --seed 20260804 \
-  --state tune_search/states/lmr_l1.json --log tune_search/logs/lmr_l1.jsonl
+# (推薦) Fishtest Async SPSA：8 執行緒各下 1 對換色對弈後即時更新共享 theta（免等批次同步）
+python -u -m tune_search.search_tuner \
+  --async-spsa --profile fishtest_core --scale-mode integer \
+  --iter 4000 --schedule-iterations 4000 --nodes 40000 --concurrency 8 --tt-mb 16 \
+  --r-scale 1.0 --spsa-a-ratio 0.1 --adjudicate \
+  --checkpoint-every 25 --log-every 20 \
+  --state tune_search/states/fishtest_core.json --log tune_search/logs/fishtest_core.jsonl
 ```
 
-* 中斷後保留相同配置加上 `--resume` 即可接續（`--iter` 表示「再增加幾次」；切換 `--scale-mode` 或 `--spsa-a-ratio` 須更換 `--state`）。
-* SEE 專用 5 軸可用 `--profile see`（Colab 版見 `tune_colab_runner.ipynb` / Phase 7 見 `tune_colab_runner_p7.ipynb`）。
+* `--async-spsa` 預設強制每次更新為 `1` 對（`2` 局），可搭配 `--r-scale` 微調學習率倍率與 `--checkpoint-every` 控制狀態存檔頻率。
+* 8 核心 Colab 一鍵執行檔見 [`fishtest_spsa_colab_runner.ipynb`](fishtest_spsa_colab_runner.ipynb)（支援 Google Drive 存檔與 `--resume` 續跑）。
+* 中斷後保留相同配置加上 `--resume` 即可接續（`--iter` 表示「再增加幾次」；切換 `--scale-mode`、`--spsa-a-ratio`、`--r-scale` 或 `--async-spsa` 須更換 `--state`）。
 
 3. **日誌信號檢驗與候選匯出**（勿直接取最後一個隨機游走點，改取後半段平均）：
 

@@ -1,0 +1,239 @@
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from chess_engine.classical import constants as C
+from chess_engine.classical.engine_types import create_default_search_context, reset_search_context
+from chess_engine.classical.fen_parser import parse_fen
+from chess_engine.classical.search import iterative_deepening_search
+from chess_engine.classical.transposition_table import clear_transposition_table
+from chess_engine.classical_old.engine_types import (
+    create_default_search_context as create_old_search_context,
+)
+from chess_engine.classical_old.fen_parser import parse_fen as parse_old_fen
+from chess_engine.classical_old.search import (
+    iterative_deepening_search as old_iterative_deepening_search,
+)
+from tune_search import search_tuner
+from tune_search.search_param_registry import resolve_names
+from tune_search.summarize_run import load_iterations, summarize
+
+
+KIWIPETE = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+STARTPOS = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+
+class _SavedCurrentParamsFile:
+    """Keep tests from leaving untracked/dirty tune_search/current_params.txt changes."""
+
+    def __init__(self) -> None:
+        self.path = ROOT / "tune_search" / "current_params.txt"
+        self.existed = False
+        self.prev_bytes = b""
+
+    def __enter__(self):
+        self.existed = self.path.exists()
+        if self.existed:
+            self.prev_bytes = self.path.read_bytes()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.existed:
+            self.path.write_bytes(self.prev_bytes)
+        elif self.path.exists():
+            self.path.unlink()
+
+
+class TestAsyncSPSAAndRuntimeParity(unittest.TestCase):
+    def test_wave5_0_bit_identical_parity(self):
+        time_cfg = {"optimum_time": 0, "maximum_time": 0}
+        for label, fen in (("startpos", STARTPOS), ("kiwipete", KIWIPETE)):
+            with self.subTest(position=label):
+                pb_n, ob_n, gs_n = parse_fen(fen)
+                pb_o, ob_o, gs_o = parse_old_fen(fen)
+                ctx_n = create_default_search_context(tt_mb=2)
+                ctx_o = create_old_search_context(tt_mb=2)
+                self.assertEqual(int(ctx_n.tune.shape[0]), int(C.TUNE_SIZE))
+                res_n = iterative_deepening_search(
+                    pb_n, ob_n, gs_n, 7, time_cfg, ctx_n, verbose=False
+                )
+                res_o = old_iterative_deepening_search(
+                    pb_o, ob_o, gs_o, 7, time_cfg, ctx_o, verbose=False
+                )
+                self.assertEqual(
+                    (int(res_n[0]), int(res_n[1]), int(res_n[2]), int(res_n[3]), int(res_n[5])),
+                    (int(res_o[0]), int(res_o[1]), int(res_o[2]), int(res_o[3]), int(res_o[5])),
+                )
+
+    def test_runtime_tune_mutation_live_effect(self):
+        time_cfg = {"optimum_time": 0, "maximum_time": 0}
+        ctx = create_default_search_context(tt_mb=2)
+
+        def _run():
+            clear_transposition_table(ctx.transposition_table)
+            reset_search_context(ctx, reset_shared=True)
+            pb, ob, gs = parse_fen(KIWIPETE)
+            res = iterative_deepening_search(pb, ob, gs, 7, time_cfg, ctx, verbose=False)
+            return (int(res[0]), int(res[1]), int(res[2]), int(res[3]), int(res[5]))
+
+        base_res = _run()
+
+        ctx.tune[C.TUNE_LMR_BASE_OFFSET] = np.int32(250)
+        ctx.tune[C.TUNE_FP_BASE] = np.int32(300)
+        ctx.tune[C.TUNE_QS_SEE] = np.int32(-220)
+        ctx.tune[C.TUNE_STEP15_TTPV_RED] = np.int32(0)
+        ctx.tune[C.TUNE_RFP_MULT] = np.int32(230)
+        mutated_res = _run()
+        self.assertNotEqual(mutated_res[2] + mutated_res[3], base_res[2] + base_res[3])
+
+        ctx.tune[:] = C.default_search_tune_array()
+        restored_res = _run()
+        self.assertEqual(restored_res, base_res)
+
+    def test_async_spsa_multithreaded_cli_and_resume(self):
+        played_fens: list[str] = []
+
+        def _fake_pool(concurrency, tt_mb=16):
+            return [
+                (
+                    SimpleNamespace(tune=np.zeros(C.TUNE_SIZE, dtype=np.int32)),
+                    SimpleNamespace(tune=np.zeros(C.TUNE_SIZE, dtype=np.int32)),
+                )
+                for _ in range(concurrency)
+            ]
+
+        def _fake_play_pair(fen, ctx_minus, ctx_plus, nodes, adjudicate=None):
+            played_fens.append(fen)
+            # Bias score slightly when LMR_BASE_OFFSET differs so SPSA updates are non-zero.
+            if int(ctx_plus.tune[C.TUNE_LMR_BASE_OFFSET]) > int(ctx_minus.tune[C.TUNE_LMR_BASE_OFFSET]):
+                return 0.5, 1.5
+            return 1.0, 1.0
+
+        with _SavedCurrentParamsFile(), TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            state_path = tmp_dir / "state.json"
+            log_path = tmp_dir / "async.jsonl"
+            argv_fresh = [
+                "search_tuner.py",
+                "--async-spsa",
+                "--profile", "fishtest_core",
+                "--iter", "12",
+                "--schedule-iterations", "24",
+                "--nodes", "500",
+                "--concurrency", "4",
+                "--checkpoint-every", "5",
+                "--log-every", "6",
+                "--seed", "42",
+                "--state", str(state_path),
+                "--log", str(log_path),
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv_fresh),
+                mock.patch("tune_search.inprocess_match.make_worker_pool", side_effect=_fake_pool),
+                mock.patch("tune_search.inprocess_match.warmup_jit", return_value=None),
+                mock.patch("tune_search.inprocess_match.play_match_pair", side_effect=_fake_play_pair),
+            ):
+                search_tuner.main()
+
+            self.assertTrue(state_path.exists())
+            iters_1 = load_iterations(log_path)
+            self.assertEqual(len(iters_1), 12)
+            self.assertEqual({r["probe_k"] for r in iters_1}, set(range(1, 13)))
+            opening_ids_1 = [r["match"]["opening_idx"] for r in iters_1]
+            self.assertEqual(set(opening_ids_1), set(range(12)))
+            summary_1 = summarize(iters_1, tail_fraction=0.5, weight_mode="linear")
+            self.assertEqual(summary_1["iterations"], 12)
+            self.assertEqual(summary_1["games"], 24)
+
+            state_data = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(state_data["async_spsa"])
+            self.assertEqual(state_data["iteration"], 12)
+            self.assertEqual(state_data["spsa_iteration"], 12)
+
+            argv_resume = [
+                "search_tuner.py",
+                "--async-spsa",
+                "--profile", "fishtest_core",
+                "--iter", "6",
+                "--nodes", "500",
+                "--concurrency", "4",
+                "--checkpoint-every", "3",
+                "--log-every", "3",
+                "--state", str(state_path),
+                "--resume",
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv_resume),
+                mock.patch("tune_search.inprocess_match.make_worker_pool", side_effect=_fake_pool),
+                mock.patch("tune_search.inprocess_match.warmup_jit", return_value=None),
+                mock.patch("tune_search.inprocess_match.play_match_pair", side_effect=_fake_play_pair),
+            ):
+                search_tuner.main()
+
+            iters_2 = load_iterations(log_path)
+            self.assertEqual(len(iters_2), 18)
+            self.assertEqual({r["probe_k"] for r in iters_2}, set(range(1, 19)))
+            opening_ids_2 = [r["match"]["opening_idx"] for r in iters_2]
+            self.assertEqual(set(opening_ids_2), set(range(18)))
+            self.assertEqual(len(played_fens), 18)
+            self.assertEqual(len(set(played_fens)), 18)
+
+    def test_async_spsa_real_nogil_pair_smoke(self):
+        param_names = resolve_names(profile="fishtest_core")
+        initial = {n: int(getattr(C, n)) for n in param_names}
+        optimizer = search_tuner.SPSAOptimizer(
+            param_names,
+            initial,
+            total_batches=4,
+            A_ratio=0.1,
+            match_games=2,
+            scale_mode="integer",
+            r_scale=1.0,
+        )
+        with _SavedCurrentParamsFile(), TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            state_path = tmp_dir / "smoke_state.json"
+            log_path = tmp_dir / "smoke.jsonl"
+            args = SimpleNamespace(
+                async_spsa=True,
+                profile="fishtest_core",
+                iter=2,
+                games=2,
+                nodes=500,
+                concurrency=2,
+                tt_mb=1,
+                scale_mode="integer",
+                r_scale=1.0,
+                checkpoint_every=1,
+                log_every=1,
+                adjudicate=True,
+                openings=str(ROOT / "data" / "openings.epd"),
+                openings_limit=20,
+            )
+            search_tuner._run_async_spsa(
+                args,
+                optimizer,
+                param_names,
+                state_path=state_path,
+                log_path=log_path,
+            )
+            iters = load_iterations(log_path)
+            self.assertEqual(len(iters), 2)
+            self.assertEqual(optimizer.iteration, 2)
+            self.assertEqual(optimizer.spsa_iteration, 2)
+            self.assertTrue(state_path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

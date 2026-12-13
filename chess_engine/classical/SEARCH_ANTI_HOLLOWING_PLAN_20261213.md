@@ -60,7 +60,7 @@
 | :--- | :--- | :--- | :--- |
 | **Wave 5-0**（✅ 已同步基準） | **P0 + W1** | ① `search.py`：固定 `movetime`（`optimum <= 0` 或 `optimum >= maximum`）停用 `2.0x` 早停、補 `elapsed >= maximum` 保底；② `constants.py`：`MAX_QUIESCENCE_DEPTH: 5 → 32`；同步 `search_param_registry.py` 與 `tuner/constants_snapshot.py` | 恢復 `500 ms` 完整時間利用率（`~334 → ~505.5 ms`），消除 5-ply QS 硬截斷；**外部正式量尺 `MyEngine 500ms vs SF11 250ms`（648 局）：`42.44%（-52.95 ± 15.93 Elo）`, Depth `21.24 vs 18.34`, Nodes `445.5k vs 369.5k`** |
 | **Wave 5-1**（❌ 已回退） | **W2**（RFP + NMP） | 收斂 `RFP_MAX_DEPTH` 至 `8`、加入非兵子力與 `d=1` 邊界護欄；將 `NMP_R_BASE` 由 `7` 調降至 `4`、`NMP_R_DIV` 調為 `4`、`NMP_EVAL_MARGIN_MAX` 調為 `3` 並將 `NMP_VERIFICATION_DEPTH` 下修至 `12` | SF11 `500ms vs 250ms` 實戰 `-30.5 ± 23.6 Elo`（`p=0.011`），Colab 合併 1,046 局 `-14.6 ± 11.2 Elo`（`LLR≈-2.94`）；已回退至 Wave 5-0 |
-| **Wave 5-2**（本波執行） | **W3**（LMR 降重與 PV 保護） | `LMR_TABLE_SCALE_PERCENT: 113 → 105` ＋ 僅 PV 保護（`LMR_TTPV_PV_BONUS: 768 → 1004`、`search.py:1255` `+ (1 if is_pv else 0)`）；嚴守歷史約束（保留 `E50` 無將軍延伸、`E133` `PRUNING_CAPTURE_SEE_MARGIN = -97`、`E137` `LMR_NOT_IMP_NUM = 205`） | `300k` 戰術 `170 → 173/240 (+3)`、冷態前 36 題 `22 → 25/36 (+3)`；待測 SF11 250ms 基準 |
+| **Wave 5-2**（❌ 已回退） | **W3**（LMR 降重與 PV 保護） | `LMR_TABLE_SCALE_PERCENT: 113 → 105` ＋ 僅 PV 保護（`LMR_TTPV_PV_BONUS: 768 → 1004`、`search.py:1255` `+ (1 if is_pv else 0)`）；嚴守歷史約束 | `300k` 戰術 `170 → 173/240 (+3)`、冷態前 36 題 `22 → 25/36 (+3)`；Colab 初期 22 對（44 局）`-31.7 ± 43.1 Elo`（`45.5%`），已回退至 Wave 5-0 並轉採 Fishtest Async SPSA |
 | **Wave 5-3** | **W4**（Step 15 + IIR） | Step 15 Quiet FP 夾平負 `lmr_d >= 0` 並評估深度上限；`IIR` 收斂至 `not is_pv and cut_node and depth >= 6` | 壓低 `Forgotten Solutions`（目標 `87 → < 45`） |
 | **Wave 5-4** | **W5**（歷史老化 + 將軍延伸） | 為 `continuation_history` 恢復溫和衰減（如 `3/4` 或 `7/8`），並在去虛深後的樹結構上重評逃將／將軍延伸 | 防止中後盤樹寬萎縮，補齊將殺搜尋深度 |
 
@@ -186,3 +186,7 @@
 * **48 題冷態 `d=12` 與 `Game 4`（`kaufman + bratko-kopec + nolot`）**：
   * 全 48 題：`D12` `24/48 (2,402,678 n)` → **`25/48 (3,456,113 n)`**；前 36 題：**`22/36 (1,610,155 n)` → `25/36 (2,440,852 n, +3 題)`**。
   * `Game 4 @ d=14`（`2... Nf1`）：`b5c6`（`748 cp`, `67,625 n` vs Wave 5-0 `889 cp`, `61,037 n`）。
+
+### 3. 回退處置與 Async SPSA 接棒（2026-12-13）
+* **Colab 對戰回報**（`tournament_colab_runner_se_multicut copy 7.ipynb` 初期 22 對 / 44 局）：`New 20.0 (2W 36D 6L), score=45.5%, Elo=-31.7 ± 43.1, SPRT LLR=-0.38`。因手調擴張基底樹寬反而拖慢高節點勝率，依決策回退至 **Wave 5-0** 基準，並恢復零重編譯 `SearchContext.tune`（50 槽位）與 [`tune_search/`](../../tune_search/README.md) Fishtest Async SPSA 管線，以數千對規模聯合調優 LMR、NMP、RFP 與剪枝參數。
+* **基準恆等驗證**：回退後與 `classical_old/`（Wave 5-0）達成 **0/0 位元等價**（`diagnostics.long_warm_bench`: `16×16 @ D12 Total=+0.00%, W/L=0/0`；Startpos & Kiwipete `d=7` 完全一致）。

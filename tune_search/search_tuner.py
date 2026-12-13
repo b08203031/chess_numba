@@ -179,6 +179,8 @@ def _save_state(path: Path, optimizer, *, backend, profile, param_names, args, l
         "match_games": int(optimizer.match_games),
         "spsa_update_mode": SPSA_UPDATE_MODE,
         "spsa_schedule": "fishtest_classic",
+        "async_spsa": bool(getattr(args, "async_spsa", False)),
+        "r_scale": float(optimizer.r_scale),
         "spsa_iteration": int(optimizer.spsa_iteration),
         "schedule_total_batches": int(optimizer.total_batches),
         "match_pairs": int(optimizer.match_pairs),
@@ -251,6 +253,8 @@ def _load_state(
     expected_scale_mode=None,
     expected_schedule_total_batches=None,
     expected_a_ratio=None,
+    expected_r_scale=None,
+    expected_async_spsa=None,
 ):
     """Restore a compatible state file; never silently mix campaigns."""
     with path.open("r", encoding="utf-8") as handle:
@@ -281,6 +285,16 @@ def _load_state(
             raise ValueError(
                 "checkpoint uses a different SPSA A ratio; choose a new --state path"
             )
+    if expected_r_scale is not None:
+        saved_r_scale = float(state.get("r_scale", 1.0))
+        if not math.isclose(saved_r_scale, float(expected_r_scale), rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError(
+                "checkpoint uses a different SPSA --r-scale; choose a new --state path"
+            )
+    if expected_async_spsa is not None and bool(state.get("async_spsa", False)) != bool(expected_async_spsa):
+        raise ValueError(
+            "checkpoint async_spsa mode differs; choose a new --state path"
+        )
     checks = (
         ("backend", expected_backend),
         ("profile", expected_profile),
@@ -598,6 +612,7 @@ class SPSAOptimizer:
         gamma=0.101,
         match_games=1,
         scale_mode="registry",
+        r_scale=1.0,
     ):
         if scale_mode not in ("registry", "integer"):
             raise ValueError(f"unknown SPSA scale mode: {scale_mode!r}")
@@ -605,11 +620,14 @@ class SPSAOptimizer:
             raise ValueError("A_ratio must be non-negative")
         if float(alpha) <= 0.0 or float(gamma) <= 0.0:
             raise ValueError("alpha and gamma must be positive")
+        if float(r_scale) <= 0.0:
+            raise ValueError("r_scale must be positive")
         self.param_names = tuple(param_names)
         self.specs = {name: get_spec(name) for name in self.param_names}
         self.scale_mode = str(scale_mode)
         self.alpha = float(alpha)
         self.gamma = float(gamma)
+        self.r_scale = float(r_scale)
         self.match_games = max(2, int(match_games))
         self.match_pairs = max(1, self.match_games // 2)
         self.total_batches = max(1, int(total_batches))
@@ -637,7 +655,7 @@ class SPSAOptimizer:
         return float(self.specs[name].step)
 
     def _r_end(self, name):
-        return float(self.specs[name].canonical_r_end)
+        return float(self.specs[name].canonical_r_end) * self.r_scale
 
     def _c_k(self, name, k):
         # Parse-compatible form: c_k = c_end * (N ** gamma) / k ** gamma,
@@ -741,6 +759,284 @@ class SPSAOptimizer:
             "theta": {name: float(value) for name, value in self.theta.items()},
         }
 
+    def sample_pair_probe(self, *, k_pair: int | None = None) -> dict:
+        """Sample an independent Bernoulli perturbation pair around current theta."""
+        k = max(1, int(k_pair if k_pair is not None else self.spsa_iteration + 1))
+        delta = {
+            name: 1 if random.random() < 0.5 else -1
+            for name in self.param_names
+        }
+        c_k = {}
+        theta_plus = {}
+        theta_minus = {}
+        for name in self.param_names:
+            ck = self._c_k(name, k)
+            c_k[name] = float(ck)
+            perturbation = ck * delta[name]
+            theta_plus[name] = self._quantize(name, self.theta[name] + perturbation)
+            theta_minus[name] = self._quantize(name, self.theta[name] - perturbation)
+        return {
+            "k_probe": int(k),
+            "delta": delta,
+            "c_k": c_k,
+            "theta_plus": theta_plus,
+            "theta_minus": theta_minus,
+        }
+
+    def apply_pair_outcome(self, probe: dict, pts_plus: float, *, match_metadata: dict | None = None) -> dict:
+        """Apply one completed color-swapped pair outcome (Fishtest async SPSA)."""
+        self.iteration += 1
+        self.spsa_iteration += 1
+        k = self.spsa_iteration
+
+        pts_plus = max(0.0, min(2.0, float(pts_plus)))
+        pts_minus = 2.0 - pts_plus
+        result_score = pts_plus / 2.0
+        win_signal = result_score - 0.5
+        sample_signal = pts_plus - pts_minus
+
+        delta = probe["delta"]
+        c_probe = probe["c_k"]
+        raw_updates = {}
+        applied_updates = {}
+        for name in self.param_names:
+            ck = float(c_probe[name])
+            ak = self._a_k(name, k)
+            raw_update = ak / ck * sample_signal * delta[name]
+            self.theta[name] += raw_update
+            self.theta[name] = float(
+                max(self.specs[name].minimum,
+                    min(self.specs[name].maximum, self.theta[name]))
+            )
+            self.current_params[name] = self._quantize(name, self.theta[name])
+            raw_updates[name] = float(raw_update)
+            applied_updates[name] = float(raw_update)
+
+        return {
+            "iteration": int(self.iteration),
+            "spsa_iteration": int(k),
+            "probe_k": int(probe["k_probe"]),
+            "match_pairs": 1,
+            "total_pairs": int(self.total_pairs),
+            "A_ratio": float(self.A_ratio),
+            "A": float(self.A),
+            "alpha": float(self.alpha),
+            "gamma": float(self.gamma),
+            "r_scale": float(self.r_scale),
+            "delta": {name: int(value) for name, value in delta.items()},
+            "c_end": {name: float(self._c_end(name)) for name in self.param_names},
+            "r_end": {name: float(self._r_end(name)) for name in self.param_names},
+            "c_k": {name: float(c_probe[name]) for name in self.param_names},
+            "a_k": {name: float(self._a_k(name, k)) for name in self.param_names},
+            "r_k": {name: float(self._a_k(name, k) / (c_probe[name] * c_probe[name])) for name in self.param_names},
+            "theta_minus": {name: int(value) for name, value in probe["theta_minus"].items()},
+            "theta_plus": {name: int(value) for name, value in probe["theta_plus"].items()},
+            "score_plus": float(result_score),
+            "signal": float(win_signal),
+            "sample_signal": float(sample_signal),
+            "match_games": 2,
+            "scale_mode": self.scale_mode,
+            "raw_updates": raw_updates,
+            "applied_updates": applied_updates,
+            "match": dict(match_metadata or {}),
+            "updated_params": dict(self.current_params),
+            "theta": {name: float(value) for name, value in self.theta.items()},
+        }
+
+
+def _persist_checkpoint(state_path: Path | None, optimizer, *, backend, profile, param_names, args, log_path):
+    """Save human-readable current params and atomic JSON checkpoint."""
+    with open("tune_search/current_params.txt", "w", encoding="utf-8", newline="\n") as f:
+        f.write(str(optimizer.current_params))
+    if state_path is not None:
+        _save_state(
+            state_path,
+            optimizer,
+            backend=backend,
+            profile=profile,
+            param_names=param_names,
+            args=args,
+            log_path=log_path,
+        )
+
+
+def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
+    """Run Fishtest-style lock-free parallel pair games with immediate SPSA updates."""
+    from tune_search.inprocess_match import (
+        load_openings,
+        make_worker_pool,
+        play_match_pair,
+        set_search_params,
+        warmup_jit,
+    )
+
+    openings_path = Path(args.openings) if args.openings else (ROOT / "data" / "openings.epd")
+    openings = load_openings(
+        openings_path,
+        limit=max(500, int(optimizer.total_pairs), int(getattr(args, "openings_limit", 0) or 0)),
+    )
+    openings = list(openings)
+    random.Random(OPENING_SHUFFLE_SEED).shuffle(openings)
+    concurrency = max(1, int(args.concurrency))
+    print(
+        f"[async-spsa] openings={len(openings)} nodes={args.nodes} "
+        f"concurrency={concurrency} tt={args.tt_mb}MB pair_mode=2_games_per_update",
+        flush=True,
+    )
+
+    worker_pool = make_worker_pool(concurrency, tt_mb=args.tt_mb)
+    warmup_nodes = min(5000, max(1000, int(args.nodes)))
+    warmup_jit(worker_pool[0][0], nodes=warmup_nodes)
+    warmup_jit(worker_pool[0][1], nodes=min(1500, warmup_nodes))
+    for i, (ctx_a, ctx_b) in enumerate(worker_pool[1:], start=1):
+        print(f"[async-spsa] touch worker {i + 1}/{len(worker_pool)}", flush=True)
+        warmup_jit(ctx_a, nodes=min(800, warmup_nodes))
+        warmup_jit(ctx_b, nodes=min(800, warmup_nodes))
+
+    adjudicate = {} if getattr(args, "adjudicate", False) else None
+    pairs_to_run = max(0, int(args.iter))
+    target_iterations = optimizer.iteration + pairs_to_run
+    checkpoint_every = max(1, int(getattr(args, "checkpoint_every", 25)))
+    log_every = max(1, int(args.log_every))
+
+    state_lock = threading.Lock()
+    stop_event = threading.Event()
+    base_spsa_iter = int(optimizer.spsa_iteration)
+    dispatched = {"count": 0}
+    errors: list = []
+    recent_scores: list[float] = []
+    start_time = time.time()
+    completed_this_run = {"count": 0}
+
+    def _worker_loop(worker_id: int) -> None:
+        ctx_minus, ctx_plus = worker_pool[worker_id]
+        while not stop_event.is_set():
+            with state_lock:
+                if stop_event.is_set() or dispatched["count"] >= pairs_to_run:
+                    return
+                dispatched["count"] += 1
+                pair_idx = base_spsa_iter + dispatched["count"]
+                opening_idx = (pair_idx - 1) % len(openings)
+                opening = openings[opening_idx]
+                probe = optimizer.sample_pair_probe(k_pair=pair_idx)
+
+            t_pair = time.time()
+            try:
+                set_search_params(ctx_minus, probe["theta_minus"], scale_mode=args.scale_mode)
+                set_search_params(ctx_plus, probe["theta_plus"], scale_mode=args.scale_mode)
+                pts_minus, pts_plus = play_match_pair(
+                    opening,
+                    ctx_minus,
+                    ctx_plus,
+                    nodes=int(args.nodes),
+                    adjudicate=adjudicate,
+                )
+            except Exception as exc:
+                stop_event.set()
+                tb = traceback.format_exc()
+                with state_lock:
+                    errors.append((worker_id, pair_idx, exc, tb))
+                return
+            elapsed_pair = time.time() - t_pair
+
+            penta_idx = min(4, max(0, int(round(pts_minus * 2.0))))
+            penta = [1 if i == penta_idx else 0 for i in range(5)]
+            match_meta = {
+                "games": 2,
+                "pairs": 1,
+                "score_a": float(pts_minus / 2.0),
+                "score_b": float(pts_plus / 2.0),
+                "pts_a": float(pts_minus),
+                "pts_b": float(pts_plus),
+                "penta": penta,
+                "opening_idx": int(opening_idx),
+                "worker_id": int(worker_id),
+                "elapsed_s": round(elapsed_pair, 4),
+            }
+
+            with state_lock:
+                step_record = optimizer.apply_pair_outcome(
+                    probe, pts_plus, match_metadata=match_meta
+                )
+                _append_jsonl(
+                    log_path,
+                    {
+                        "event": "iteration",
+                        "timestamp": time.time(),
+                        "backend": "inprocess",
+                        "async_spsa": True,
+                        "profile": args.profile,
+                        "params": list(param_names),
+                        "games": 2,
+                        "nodes": int(args.nodes),
+                        "concurrency": int(concurrency),
+                        **step_record,
+                    },
+                )
+                completed_this_run["count"] += 1
+                done_now = completed_this_run["count"]
+                recent_scores.append(step_record["score_plus"])
+                if len(recent_scores) > 100:
+                    del recent_scores[0]
+                if done_now % checkpoint_every == 0 or optimizer.iteration >= target_iterations:
+                    _persist_checkpoint(
+                        state_path,
+                        optimizer,
+                        backend="inprocess",
+                        profile=args.profile,
+                        param_names=param_names,
+                        args=args,
+                        log_path=log_path,
+                    )
+                if done_now % log_every == 0 or done_now == pairs_to_run:
+                    elapsed = max(1e-6, time.time() - start_time)
+                    pairs_per_s = done_now / elapsed
+                    eta_s = (pairs_to_run - done_now) / pairs_per_s if pairs_per_s > 0 else 0.0
+                    mean_recent = sum(recent_scores) / len(recent_scores)
+                    diffs = {
+                        n: int(optimizer.current_params[n]) - int(optimizer.specs[n].default)
+                        for n in param_names
+                        if int(optimizer.current_params[n]) != int(optimizer.specs[n].default)
+                    }
+                    top_diffs = dict(
+                        sorted(diffs.items(), key=lambda kv: abs(kv[1]), reverse=True)[:5]
+                    )
+                    print(
+                        f"[async-spsa] pair {optimizer.iteration}/{target_iterations} "
+                        f"(schedule {optimizer.spsa_iteration}/{optimizer.total_pairs}) "
+                        f"rate={pairs_per_s:.2f} pairs/s ({pairs_per_s * 2:.2f} g/s) "
+                        f"ETA={eta_s/60:.1f}m score_plus={step_record['score_plus']:.2f} "
+                        f"recent100={mean_recent:.3f} top_deltas={top_diffs}",
+                        flush=True,
+                    )
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as executor:
+            futures = [executor.submit(_worker_loop, wid) for wid in range(concurrency)]
+            for fut in concurrent.futures.as_completed(futures):
+                fut.result()
+    except KeyboardInterrupt:
+        stop_event.set()
+        print("\n[async-spsa] interrupted; saving checkpoint...", flush=True)
+        raise
+    finally:
+        with state_lock:
+            _persist_checkpoint(
+                state_path,
+                optimizer,
+                backend="inprocess",
+                profile=args.profile,
+                param_names=param_names,
+                args=args,
+                log_path=log_path,
+            )
+
+    if errors:
+        worker_id, pair_idx, exc, tb = errors[0]
+        raise RuntimeError(
+            f"async SPSA worker {worker_id} failed on pair {pair_idx}: {exc}\n{tb}"
+        ) from exc
+
 
 def _print_registry(profile=None, names=None):
     """Print a compact registry view without starting any engine process."""
@@ -804,6 +1100,26 @@ def main():
         type=str,
         default=str(ROOT / "data" / "openings.epd"),
         help="EPD/FEN source for inprocess matches (default: data/openings.epd)",
+    )
+    parser.add_argument(
+        "--async-spsa",
+        action="store_true",
+        help=(
+            "Fishtest-style async SPSA: workers run 1 color-swapped pair (2 games) "
+            "each with independent delta/opening and update theta immediately"
+        ),
+    )
+    parser.add_argument(
+        "--r-scale",
+        type=float,
+        default=1.0,
+        help="multiplier on per-parameter canonical_r_end learning rate (default: 1.0)",
+    )
+    parser.add_argument(
+        "--checkpoint-every",
+        type=int,
+        default=25,
+        help="checkpoint save interval in updates when --async-spsa is enabled (default: 25)",
     )
     parser.add_argument(
         "--openings-limit",
@@ -881,6 +1197,15 @@ def main():
         backend = "inprocess" if runtime_only else "uci"
     if backend == "inprocess" and not runtime_only:
         parser.error("--backend inprocess requires runtime-only parameters")
+    if args.async_spsa:
+        if backend != "inprocess":
+            parser.error("--async-spsa requires the inprocess runtime backend")
+        if int(args.games) != 2:
+            print(
+                f"[async-spsa] overriding --games {args.games} -> 2 (1 color-swapped pair per update)",
+                flush=True,
+            )
+            args.games = 2
 
     state_path = Path(args.state) if args.state else None
     schedule_batches = args.schedule_iterations
@@ -900,6 +1225,8 @@ def main():
         parser.error("--schedule-iterations must be positive")
     if float(args.spsa_a_ratio) < 0.0:
         parser.error("--spsa-a-ratio must be non-negative")
+    if float(args.r_scale) <= 0.0:
+        parser.error("--r-scale must be positive")
 
     initial_params = get_default_params(names=param_names)
     optimizer = SPSAOptimizer(
@@ -909,6 +1236,7 @@ def main():
         A_ratio=float(args.spsa_a_ratio),
         match_games=int(args.games),
         scale_mode=args.scale_mode,
+        r_scale=float(args.r_scale),
     )
     log_path = Path(args.log) if args.log else _default_log_path(state_path, args.resume)
     if args.resume:
@@ -927,10 +1255,72 @@ def main():
                 expected_scale_mode=args.scale_mode,
                 expected_schedule_total_batches=int(schedule_batches),
                 expected_a_ratio=float(args.spsa_a_ratio),
+                expected_r_scale=float(args.r_scale),
+                expected_async_spsa=bool(args.async_spsa),
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(f"cannot resume checkpoint: {exc}")
         print(f"[resume] iteration={optimizer.iteration} from {state_path} ({restored.get('backend', '?')})")
+
+    if args.async_spsa:
+        print(
+            f"Starting async SPSA for {args.iter} pair updates "
+            f"(schedule={optimizer.total_batches}, pairs={optimizer.total_pairs}, r_scale={optimizer.r_scale})."
+        )
+    else:
+        print(
+            f"Starting tuning for {args.iter} batches "
+            f"(schedule={optimizer.total_batches}, pairs={optimizer.total_pairs}, r_scale={optimizer.r_scale})."
+        )
+    print(f"Params to tune ({len(param_names)}): {param_names}")
+    print(
+        f"SPSA schedule={SPSA_UPDATE_MODE} async={bool(args.async_spsa)} "
+        f"scale={optimizer.scale_mode} r_scale={optimizer.r_scale} "
+        f"A_ratio={optimizer.A_ratio} A={optimizer.A} "
+        f"alpha={optimizer.alpha} gamma={optimizer.gamma}"
+    )
+    print(f"Iteration log: {log_path}")
+    _append_jsonl(
+        log_path,
+        {
+            "event": "resume" if args.resume else "start",
+            "timestamp": time.time(),
+            "iteration": int(optimizer.iteration),
+            "backend": backend,
+            "async_spsa": bool(args.async_spsa),
+            "profile": args.profile,
+            "params": list(param_names),
+            "games": int(args.games),
+            "nodes": int(args.nodes),
+            "concurrency": int(args.concurrency),
+            "scale_mode": args.scale_mode,
+            "r_scale": float(optimizer.r_scale),
+            "spsa_update_mode": SPSA_UPDATE_MODE,
+            "spsa_schedule": "fishtest_classic",
+            "schedule_total_batches": int(optimizer.total_batches),
+            "spsa_iteration": int(optimizer.spsa_iteration),
+            "match_pairs": int(optimizer.match_pairs),
+            "total_pairs": int(optimizer.total_pairs),
+            "A_ratio": float(optimizer.A_ratio),
+            "A": float(optimizer.A),
+            "alpha": float(optimizer.alpha),
+            "gamma": float(optimizer.gamma),
+            "tt_mb": int(args.tt_mb),
+            "state": str(state_path) if state_path is not None else None,
+            "log": str(log_path),
+            "current_params": dict(optimizer.current_params),
+        },
+    )
+
+    if args.async_spsa:
+        _run_async_spsa(
+            args,
+            optimizer,
+            param_names,
+            state_path=state_path,
+            log_path=log_path,
+        )
+        return
 
     # Compile-time candidates still use the legacy UCI process adapter.  The
     # runtime profile uses one persistent SearchContext worker pool instead.
@@ -956,47 +1346,6 @@ def main():
                 opening_book=book_path or "tuner/data/pgn/twic1613.pgn",
             )
 
-    print(
-        f"Starting tuning for {args.iter} batches "
-        f"(schedule={optimizer.total_batches}, pairs={optimizer.total_pairs})."
-    )
-    print(f"Params to tune ({len(param_names)}): {param_names}")
-    print(
-        f"SPSA schedule={SPSA_UPDATE_MODE} scale={optimizer.scale_mode} "
-        f"A_ratio={optimizer.A_ratio} A={optimizer.A} "
-        f"alpha={optimizer.alpha} gamma={optimizer.gamma}"
-    )
-    print(f"Iteration log: {log_path}")
-    _append_jsonl(
-        log_path,
-        {
-            "event": "resume" if args.resume else "start",
-            "timestamp": time.time(),
-            "iteration": int(optimizer.iteration),
-            "backend": backend,
-            "profile": args.profile,
-            "params": list(param_names),
-            "games": int(args.games),
-            "nodes": int(args.nodes),
-            "concurrency": int(args.concurrency),
-            "scale_mode": args.scale_mode,
-            "spsa_update_mode": SPSA_UPDATE_MODE,
-            "spsa_schedule": "fishtest_classic",
-            "schedule_total_batches": int(optimizer.total_batches),
-            "spsa_iteration": int(optimizer.spsa_iteration),
-            "match_pairs": int(optimizer.match_pairs),
-            "total_pairs": int(optimizer.total_pairs),
-            "A_ratio": float(optimizer.A_ratio),
-            "A": float(optimizer.A),
-            "alpha": float(optimizer.alpha),
-            "gamma": float(optimizer.gamma),
-            "tt_mb": int(args.tt_mb),
-            "state": str(state_path) if state_path is not None else None,
-            "log": str(log_path),
-            "current_params": dict(optimizer.current_params),
-        },
-    )
-
     target_iterations = optimizer.iteration + max(0, int(args.iter))
     while optimizer.iteration < target_iterations:
         step_record = optimizer.step(match_runner)
@@ -1014,19 +1363,15 @@ def main():
                 **step_record,
             },
         )
-        # Save current best/state
-        with open("tune_search/current_params.txt", "w") as f:
-            f.write(str(optimizer.current_params))
-        if state_path is not None:
-            _save_state(
-                state_path,
-                optimizer,
-                backend=backend,
-                profile=args.profile,
-                param_names=param_names,
-                args=args,
-                log_path=log_path,
-            )
+        _persist_checkpoint(
+            state_path,
+            optimizer,
+            backend=backend,
+            profile=args.profile,
+            param_names=param_names,
+            args=args,
+            log_path=log_path,
+        )
 
 if __name__ == "__main__":
     main()
