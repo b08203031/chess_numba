@@ -1,4 +1,4 @@
-"""Pure 0-ply static-evaluation match & HCE discrepancy audit (MyEngine HCE vs SF11 / Old HCE)."""
+"""Pure 0-ply static-evaluation match & HCE discrepancy audit (MyEngine HCE vs SF11 / Old / External HCE)."""
 from __future__ import annotations
 
 import argparse
@@ -33,6 +33,16 @@ from tune_eval_match import eval_weights as EW
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_EPD = ROOT / "data" / "openings.epd"
 DEFAULT_SF11 = ROOT / "stockfish_11" / "src" / "stockfish11.exe"
+DEFAULT_STASH_EVAL = ROOT / "external" / "stash" / "stash-37.0-eval.exe"
+DEFAULT_ETHEREAL_EVAL = ROOT / "external" / "ethereal" / "Ethereal12.75-eval.exe"
+DEFAULT_WEISS_EVAL = ROOT / "external" / "weiss" / "weiss-2.0-eval.exe"
+
+EVAL_OPPONENTS: dict[str, dict[str, object]] = {
+    "sf11": {"path": DEFAULT_SF11, "label": "SF11_HCE", "has_terms": True},
+    "stash": {"path": DEFAULT_STASH_EVAL, "label": "Stash37_HCE", "has_terms": False},
+    "ethereal": {"path": DEFAULT_ETHEREAL_EVAL, "label": "Ethereal12_HCE", "has_terms": False},
+    "weiss": {"path": DEFAULT_WEISS_EVAL, "label": "Weiss2_HCE", "has_terms": False},
+}
 
 SF11_TERMS = (
     "Material",
@@ -54,6 +64,7 @@ _TERM_RE = re.compile(
     r"\s*([^|]+)\|\s*([^|]+)\|\s*([+-]?\d+\.\d+|----)\s+([+-]?\d+\.\d+|----)"
 )
 _TOTAL_EVAL_RE = re.compile(r"Total evaluation:\s*([+-]?\d+\.\d+)\s*\(white side\)")
+_INT_EVAL_RE = re.compile(r"^[+-]?\d+$")
 _MATE_SCORE = 100_000
 
 _SF11_KS_OVERRIDES: dict[int, int] = {
@@ -98,12 +109,13 @@ def _apply_eval_preset(ctx: object, preset_name: str) -> None:
         ctx.eval_weights[idx] = np.int32(val)
 
 
-class _SF11EvalClient:
-    """Long-lived Stockfish 11 subprocess used exclusively for static `eval` queries."""
+class _ExternalEvalClient:
+    """Long-lived external UCI subprocess used exclusively for static `eval` queries."""
 
-    def __init__(self, sf_path: str) -> None:
+    def __init__(self, engine_path: str, label: str = "External") -> None:
+        self.label = label
         self.proc = subprocess.Popen(
-            [sf_path],
+            [engine_path],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -113,14 +125,14 @@ class _SF11EvalClient:
         while True:
             line = self.proc.stdout.readline()
             if not line:
-                raise RuntimeError("Stockfish 11 terminated during uci handshake")
+                raise RuntimeError(f"{self.label} terminated during uci handshake")
             if line.strip() == "uciok":
                 break
         self._send("isready")
         while True:
             line = self.proc.stdout.readline()
             if not line:
-                raise RuntimeError("Stockfish 11 terminated during isready")
+                raise RuntimeError(f"{self.label} terminated during isready")
             if line.strip() == "readyok":
                 break
 
@@ -139,7 +151,7 @@ class _SF11EvalClient:
         while True:
             line = self.proc.stdout.readline()
             if not line:
-                raise RuntimeError(f"Stockfish 11 EOF on eval for FEN: {fen}")
+                raise RuntimeError(f"{self.label} EOF on eval for FEN: {fen}")
             if parse_terms:
                 m_term = _TERM_RE.match(line)
                 if m_term:
@@ -155,6 +167,10 @@ class _SF11EvalClient:
                     # Fallback if ever invoked in check (`none (in check)`): cannot evaluate statically.
                     white_cp = 0
                 break
+            stripped = line.strip()
+            if _INT_EVAL_RE.match(stripped):
+                white_cp = int(stripped)
+                break
         assert white_cp is not None
         stm_cp = white_cp if turn == chess.WHITE else -white_cp
         return stm_cp, terms
@@ -165,6 +181,14 @@ class _SF11EvalClient:
             self.proc.wait(timeout=3.0)
         except Exception:
             self.proc.kill()
+        finally:
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+            if self.proc.stdout is not None:
+                self.proc.stdout.close()
+
+
+_SF11EvalClient = _ExternalEvalClient
 
 
 def _eval_board(board: chess.Board, ctx: object, eval_jit: Any = _evaluate_position_jit) -> int:
@@ -213,8 +237,8 @@ def _make_board_eval_fn(ctx: object, eval_jit: Any = _evaluate_position_jit) -> 
     return _eval_fn
 
 
-def _make_sf11_eval_fn(sf_client: _SF11EvalClient) -> Callable[[chess.Board], int]:
-    """Build a side-to-move centipawn evaluator callback backed by an SF11 process."""
+def _make_sf11_eval_fn(sf_client: _ExternalEvalClient) -> Callable[[chess.Board], int]:
+    """Build a side-to-move centipawn evaluator callback backed by an external static-eval process."""
     def _eval_fn(board: chess.Board) -> int:
         stm_cp, _ = sf_client.eval_fen(board.fen(), board.turn)
         return stm_cp
@@ -286,7 +310,7 @@ def _get_worker_state(
     preset: str,
     old_module: bool,
     lock: threading.Lock,
-    pool: list[_SF11EvalClient],
+    pool: list[_ExternalEvalClient],
 ) -> tuple[Callable[[chess.Board], int], Callable[[chess.Board], int]]:
     if not hasattr(_WORKER_TLS, "ctx_new") or _WORKER_TLS.preset != preset:
         ctx_new = create_default_search_context(tt_mb=1)
@@ -303,9 +327,11 @@ def _get_worker_state(
             _WORKER_TLS.old_module = old_module
             _WORKER_TLS.opp_eval_fn = _make_board_eval_fn(ctx_old, old_eval_jit)
     else:
-        if not hasattr(_WORKER_TLS, "sf"):
-            client = _SF11EvalClient(sf_path)
+        if not hasattr(_WORKER_TLS, "sf") or _WORKER_TLS.sf_path != sf_path:
+            label = str(EVAL_OPPONENTS.get(opponent, {}).get("label", opponent))
+            client = _ExternalEvalClient(sf_path, label=label)
             _WORKER_TLS.sf = client
+            _WORKER_TLS.sf_path = sf_path
             _WORKER_TLS.opp_eval_fn = _make_sf11_eval_fn(client)
             with lock:
                 pool.append(client)
@@ -325,7 +351,7 @@ def _play_single_game(
     adjudicate_plies: int,
     max_plies: int,
     lock: threading.Lock,
-    pool: list[_SF11EvalClient],
+    pool: list[_ExternalEvalClient],
 ) -> tuple[int, str, chess.pgn.Game, list[str], str]:
     new_eval_fn, opp_eval_fn = _get_worker_state(opponent, sf_path, preset, old_module, lock, pool)
     if opponent == "old":
@@ -333,7 +359,7 @@ def _play_single_game(
         opp_label = "Old_HCE"
     else:
         new_label = "MyEngine_HCE"
-        opp_label = "SF11_HCE"
+        opp_label = str(EVAL_OPPONENTS.get(opponent, {}).get("label", opponent))
 
     board = chess.Board(fen) if fen else chess.Board()
     game = chess.pgn.Game()
@@ -406,13 +432,20 @@ def _play_single_game(
     return game_idx, result, game, sampled_fens, termination
 
 
-def _audit_hce_components(fens: list[str], sf_path: str, preset: str = "ctrl") -> None:
+def _audit_hce_components(
+    fens: list[str],
+    sf_path: str,
+    preset: str = "ctrl",
+    *,
+    opp_label: str = "SF11",
+    parse_terms: bool = True,
+) -> None:
     if not fens:
         print("\n[Audit] No non-check sample FENs collected.")
         return
     ctx = create_default_search_context(tt_mb=1)
     _apply_eval_preset(ctx, preset)
-    sf = _SF11EvalClient(sf_path)
+    sf = _ExternalEvalClient(sf_path, label=opp_label)
     my_vals: list[float] = []
     sf_vals: list[float] = []
     diffs: list[float] = []
@@ -424,16 +457,17 @@ def _audit_hce_components(fens: list[str], sf_path: str, preset: str = "ctrl") -
             if b.is_check():
                 continue
             my_cp = float(_eval_board(b, ctx))
-            sf_cp_stm, terms = sf.eval_fen(fen, b.turn, parse_terms=True)
+            sf_cp_stm, terms = sf.eval_fen(fen, b.turn, parse_terms=parse_terms)
             sign = 1.0 if b.turn == chess.WHITE else -1.0
             my_vals.append(my_cp)
             sf_vals.append(float(sf_cp_stm))
             diffs.append(my_cp - float(sf_cp_stm))
             abs_diffs.append(abs(my_cp - float(sf_cp_stm)))
-            for t in SF11_TERMS:
-                mg, eg = terms.get(t, (0.0, 0.0))
-                # Approximate blended SF11 term impact in mover POV.
-                term_rows[t].append(0.5 * (mg + eg) * sign)
+            if parse_terms:
+                for t in SF11_TERMS:
+                    mg, eg = terms.get(t, (0.0, 0.0))
+                    # Approximate blended SF11 term impact in mover POV.
+                    term_rows[t].append(0.5 * (mg + eg) * sign)
     finally:
         sf.close()
 
@@ -441,25 +475,33 @@ def _audit_hce_components(fens: list[str], sf_path: str, preset: str = "ctrl") -
     if n < 5:
         print(f"\n[Audit] Too few valid samples ({n}).")
         return
-    corr = float(np.corrcoef(my_vals, sf_vals)[0, 1])
-    slope, intercept = np.polyfit(sf_vals, my_vals, 1)
     std_my = statistics.stdev(my_vals)
     std_sf = statistics.stdev(sf_vals)
+    corr = float(np.corrcoef(my_vals, sf_vals)[0, 1]) if std_my > 1e-9 and std_sf > 1e-9 else 0.0
+    slope, intercept = np.polyfit(sf_vals, my_vals, 1) if std_sf > 1e-9 else (1.0, 0.0)
     high_idx = [i for i, ad in enumerate(abs_diffs) if ad >= 100.0]
 
-    print(f"\n=== HCE Component Discrepancy Audit (n={n} non-check positions, |diff|>=100cp: {len(high_idx)}) ===")
-    print(f"  Mean diff (My - SF11): {statistics.mean(diffs):+.1f} cp | MAE: {statistics.mean(abs_diffs):.1f} cp | Median |diff|: {statistics.median(abs_diffs):.1f} cp")
-    print(f"  Std(My)={std_my:.1f} vs Std(SF11)={std_sf:.1f} (ratio={std_my / std_sf:.3f}) | r={corr:.4f} | Fit: My ≈ {slope:.3f} * SF11 + ({intercept:+.1f})")
-    print("  SF11 Term    | Mean|term| All | Mean|term| HighDiff | Corr(term, My-SF11)")
-    print("  -------------+----------------+---------------------+---------------------")
-    diff_arr = np.array(diffs, dtype=np.float64)
-    for t in SF11_TERMS:
-        arr = np.array(term_rows[t], dtype=np.float64)
-        mean_all = float(np.mean(np.abs(arr)))
-        mean_hi = float(np.mean(np.abs(arr[high_idx]))) if high_idx else 0.0
-        t_std = float(np.std(arr))
-        t_corr = float(np.corrcoef(arr, diff_arr)[0, 1]) if t_std > 1e-9 else 0.0
-        print(f"  {t:12s} | {mean_all:11.1f} cp | {mean_hi:16.1f} cp | {t_corr:+.3f}")
+    print(f"\n=== HCE Static-Eval Audit vs {opp_label} (n={n} non-check positions, |diff|>=100cp: {len(high_idx)}) ===")
+    print(
+        f"  Mean diff (My - {opp_label}): {statistics.mean(diffs):+.1f} cp | "
+        f"MAE: {statistics.mean(abs_diffs):.1f} cp | Median |diff|: {statistics.median(abs_diffs):.1f} cp"
+    )
+    ratio_str = f"{std_my / std_sf:.3f}" if std_sf > 1e-9 else "inf"
+    print(
+        f"  Std(My)={std_my:.1f} vs Std({opp_label})={std_sf:.1f} (ratio={ratio_str}) | "
+        f"r={corr:.4f} | Fit: My ≈ {slope:.3f} * {opp_label} + ({intercept:+.1f})"
+    )
+    if parse_terms and any(any(v != 0.0 for v in term_rows[t]) for t in SF11_TERMS):
+        print("  SF11 Term    | Mean|term| All | Mean|term| HighDiff | Corr(term, My-SF11)")
+        print("  -------------+----------------+---------------------+---------------------")
+        diff_arr = np.array(diffs, dtype=np.float64)
+        for t in SF11_TERMS:
+            arr = np.array(term_rows[t], dtype=np.float64)
+            mean_all = float(np.mean(np.abs(arr)))
+            mean_hi = float(np.mean(np.abs(arr[high_idx]))) if high_idx else 0.0
+            t_std = float(np.std(arr))
+            t_corr = float(np.corrcoef(arr, diff_arr)[0, 1]) if t_std > 1e-9 else 0.0
+            print(f"  {t:12s} | {mean_all:11.1f} cp | {mean_hi:16.1f} cp | {t_corr:+.3f}")
 
 
 def _audit_new_vs_old_eval(fens: list[str], preset: str = "ctrl", old_module: bool = False) -> None:
@@ -550,13 +592,20 @@ def _game_score_for_new(res: str, my_white: bool) -> float:
     return 0.5
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="0-ply static-eval match: New/MyEngine HCE vs SF11 or Old HCE.")
-    parser.add_argument("--opponent", type=str, default="sf11", choices=("sf11", "old"))
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="0-ply static-eval match: MyEngine HCE vs SF11, Old HCE, Stash 37.0, Ethereal 12.75, or Weiss 2.0."
+    )
+    parser.add_argument(
+        "--opponent",
+        type=str,
+        default="sf11",
+        choices=("sf11", "old", "stash", "ethereal", "weiss"),
+    )
     parser.add_argument("--games", type=int, default=200)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--epd", type=str, default=str(DEFAULT_EPD))
-    parser.add_argument("--sf-path", type=str, default=str(DEFAULT_SF11))
+    parser.add_argument("--sf-path", "--opponent-path", dest="sf_path", type=str, default=None)
     parser.add_argument("--pgn-out", type=str, default=None)
     parser.add_argument("--adjudicate-cp", type=int, default=800)
     parser.add_argument("--adjudicate-plies", type=int, default=8)
@@ -570,12 +619,20 @@ def main() -> int:
         action="store_true",
         help="Force loading chess_engine.classical_old.evaluation._evaluate_position_jit instead of weights fastpath.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.games < 2 or args.games % 2 != 0:
         raise ValueError("--games must be an even integer >= 2")
 
-    default_pgn = "eval_only_new_vs_old.pgn" if args.opponent == "old" else "eval_only_vs_sf11.pgn"
+    if args.opponent != "old":
+        if args.sf_path is None:
+            args.sf_path = str(EVAL_OPPONENTS[args.opponent]["path"])
+        if not Path(args.sf_path).exists():
+            raise FileNotFoundError(f"Static-eval opponent executable not found: {args.sf_path}")
+    elif args.sf_path is None:
+        args.sf_path = str(DEFAULT_SF11)
+
+    default_pgn = "eval_only_new_vs_old.pgn" if args.opponent == "old" else f"eval_only_vs_{args.opponent}.pgn"
     pgn_path = Path(args.pgn_out) if args.pgn_out else ROOT / "tournament_analysis" / default_pgn
 
     epd_path = args.epd if Path(args.epd).exists() else None
@@ -608,7 +665,7 @@ def main() -> int:
 
     started = time.perf_counter()
     lock = threading.Lock()
-    pool: list[_SF11EvalClient] = []
+    pool: list[_ExternalEvalClient] = []
     outcomes: dict[int, tuple[str, chess.pgn.Game, list[str], str]] = {}
     done = live_w = live_d = live_l = 0
     live_penta = [0, 0, 0, 0, 0]
@@ -703,7 +760,8 @@ def main() -> int:
         print(f"=== Pure Static-Eval (0-ply) Match: {new_label} vs Old_HCE ({args.games} games, {elapsed:.2f}s) ===")
         print(f"{new_label}: {wins}W - {draws}D - {losses}L ({score_pct:.2f}%)")
     else:
-        print(f"=== Pure Static-Eval (0-ply) Match: MyEngine_HCE[{args.preset}] vs SF11_HCE ({args.games} games, {elapsed:.2f}s) ===")
+        opp_label = str(EVAL_OPPONENTS.get(args.opponent, {}).get("label", args.opponent))
+        print(f"=== Pure Static-Eval (0-ply) Match: MyEngine_HCE[{args.preset}] vs {opp_label} ({args.games} games, {elapsed:.2f}s) ===")
         print(f"MyEngine_HCE: {wins}W - {draws}D - {losses}L ({score_pct:.2f}%)")
     if math.isinf(elo):
         print("Elo: beyond finite estimate (perfect/zero score)")
@@ -717,7 +775,14 @@ def main() -> int:
     if args.opponent == "old":
         _audit_new_vs_old_eval(all_samples[: args.component_sample], args.preset, args.old_module)
     else:
-        _audit_hce_components(all_samples[: args.component_sample], args.sf_path, args.preset)
+        opp_meta = EVAL_OPPONENTS.get(args.opponent, {})
+        _audit_hce_components(
+            all_samples[: args.component_sample],
+            args.sf_path,
+            args.preset,
+            opp_label=str(opp_meta.get("label", args.opponent)),
+            parse_terms=bool(opp_meta.get("has_terms", False)),
+        )
     return 0
 
 

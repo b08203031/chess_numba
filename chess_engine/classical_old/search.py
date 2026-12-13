@@ -2765,11 +2765,15 @@ def iterative_deepening_search(piece_bbs, occupancy_bbs, game_state, max_depth, 
                 if verbose: log_info(f"Search stopped at depth {current_depth} due to limit.")
                 break
             if maximum_time_ms > 0:
+                is_fixed_movetime = optimum_time_ms <= 0 or optimum_time_ms >= maximum_time_ms
                 if optimum_time_ms > 0 and elapsed_time_ms > optimum_time_ms:
                     if verbose: log_info(f"Optimum time reached at depth {current_depth}. Stopping.")
                     break
-                if elapsed_time_ms * 2.0 > maximum_time_ms:
+                if not is_fixed_movetime and elapsed_time_ms * 2.0 > maximum_time_ms:
                     if verbose: log_info(f"Predictive termination at depth {current_depth} to avoid timeout.")
+                    break
+                if elapsed_time_ms >= maximum_time_ms:
+                    if verbose: log_info(f"Maximum time reached at depth {current_depth}. Stopping.")
                     break
             if not helpers_started and active_helpers and current_depth < max_depth and not stop_flag[0]:
                 helpers_started = True

@@ -48,6 +48,7 @@
 | **Wave 4-18 (`Non-PV Move-1 cut_node 修復`)** | 2026-12-12 | 補完 E72 與 SF19 Step 19 語意：[`search.py`](search.py#L2124) 首步改傳 `_b_false() if is_pv else (not cut_node)`（修正 Non-PV All-node 首步硬寫 `_b_false()` 中斷 `Cut<->All` 交替、封鎖 NMP 與 TT cut_node 檢查的缺陷） | 相對 `Wave 4-16` 基準：`48×24 D13` `Total=+1.81%`（`Early -4.48%` / `Mid +5.26%` / `Late +5.14%`）；`16×24 300k` `Δd=+0.029 ± 0.139`；D12 戰術 `152→156/240 (+4)`、300k 戰術 `172→175/240 (+3)` | **72 passed**；`warnings=0`；**Colab `2T 500 ms/move, TT 64 MB` 162 局（81 對）`18W-114D-30L`（`46.3%`, `Elo=-25.8 ± 29.0`, `SPRT[0,+5] LLR=-0.73`）**；依使用者指示回退至 `Wave 4-16` 基準準備調參 | ❌ **已回退 (REVERTED)** |
 | **Wave 4-19 (`靜態 HCE 再校準 + Codegen 保護`)** | 2026-12-13 | 基於 `Wave 4-16` 啟動 `STATIC_FEATURES_ONLY=True` + `SF_LAMBDA=0.15` 靜態調參，接納 5 區（`6f_material`, `6a_knight`, `6e_pawn`, `2b_outposts_coordination`, `8_nbrq_joint_polish`，共 11 組常數）；修復 [`generate_tunable_eval.py`](../../tuner/codegen/generate_tunable_eval.py) raw-pointer 保護與超參數收斂 | 累計相對 `Wave 4-16`：Material (`N/B/Q MG`, `N/B/R/Q EG`)、PST (`118/384 MG`, `102/384 EG`)、`BISHOP_PAIR`、`OUTPOST_*`、`MINOR_BEHIND_PAWN`、`ROOK_ON_QUEEN_FILE`、`KING_PROTECTOR`；Block 8+累計 holdout `z=-27.85`、`val_pgn z=-19.67` | `unittest` **91/91 OK**、`pytest` **24 passed**；**Colab `2T 500 ms/move, TT 64 MB` 5,660 局（2,830 對）`898W-3927D-835L`（`50.56%`, Penta `[40,586,1524,631,49]`, `Elo=+3.87 ± 4.77`, `SPRT[-5,0]=+5.38 H1 ✅`, `SPRT[-3,+3]=+3.92 H1 ✅`, `SPRT[0,+5]=+1.15`）**；依指示已同步 [`classical_old/`](../classical_old/) | ✅ **已接納（[-5,0] / [-3,+3] H1）& 已同步基準** |
 | **Wave 4-20 (`Section 10a 拆分靜態補調`)** | 2026-12-13 | 基於 `Wave 4-19` 基準於 Colab 跑 `# 10a` 拆分專調：僅 `block4a_connected_mg`（`CONNECTED_BONUS` 3 格 `-1` cp）與 `block6b_bishop_eg`（`PST_EG[B]` 5 格 `±1` cp）`PASS`（`1a_mild` `CAUTION`、`4a_penalties` 因 `K+P z=+11.95` `REJECT`） | 0-ply vs `Wave 4-19`（4,000 局）：`1791W-421D-1788L (50.04%)`, `+0.3 ± 10.2 Elo`, `MAE=0.08 cp`, `0/200` 分歧率（幾近飽和） | **Colab `2T 500 ms/move, TT 64 MB` 1,696 局（848 對）`222W-1212D-262L`（`48.82%`, Penta `[10,196,476,156,10]`, `Elo=-8.20 ± 8.33`, `nElo=-16.27`, `SPRT[0,+5]=-2.96 H0 ❌`, `[0,+10]=-7.31 H0 ❌`, `[-3,+3]=-2.72`）**；依實戰結果捨棄，維持 `Wave 4-19` 基準（未合入本機） | ❌ **H0 拒絕（未合入）** |
+| **Wave 5-0 (`P0 + W1`)** | 2026-12-13 | 修復 [`search.py`](search.py) 固定 `movetime` 早停（`optimum <= 0` 或 `>= maximum` 停用 `2.0x` 預測早停＋補 `elapsed >= maximum` 保底）並解除 `MAX_QUIESCENCE_DEPTH: 5 → 32` | `16×16 D12`: `+2.66%` (`gm=1.0226`)；`8×16 100k`: `Δd=-0.102±0.179`, `NPS +7.2%`；240 戰術 `159→156/240 (D12)`, `170→172/240 (300k)`；154 要塞 `7→10/154 (D12)` | `parallel_warmup 67.39s` (`warnings=0`)；**Stash 100k 200 局 `121.5/200` (`60.75%`, `+75.88 ± 36.71 Elo`)**；新舊自對弈 `100k` 278 局 `48.02%` (`-13.75±27.04`)、`500ms (QS32 vs QS5)` 602 局 `50.17%` (`+1.15±14.52`, `505.5ms`)；已同步 [`classical_old/`](../classical_old/) | ✅ **無退化驗證 & 已同步基準** |
 
 ---
 
@@ -1854,4 +1855,23 @@
   * **Pentanomial `[0, 0.5, 1, 1.5, 2]`**：`[10, 196, 476, 156, 10]`
   * **多區間 SPRT**：**`[0, +5] = -2.96 H0 ❌`**（@847對）、**`[0, +10] = -7.31 H0 ❌`**（@422對）、`[-3, +3] = -2.72`、`[-5, 0] = -1.58`
 * **處置結論**：❌ **實戰對戰表現不佳且靜態變動僅 `MAE = 0.08 cp` 已無邊際紅利，本波不合入本機倉庫**；[`classical/`](.) 與 [`classical_old/`](../classical_old/) 維持完全一致的 **`Wave 4-19` 基準**。靜態 66 組 Texel 調參階段至此宣告收斂，後續重心轉向 **對局式 Match-SPSA（[`tune_eval_match/`](../../tune_eval_match/README.md)）／搜尋結構改進（[`search.py`](search.py)）／搜尋參數 SPSA（[`tune_search/`](../../tune_search/README.md)）**。
+
+---
+
+## Wave 5-0：固定時間早停修復（P0）與解除 QSearch 5-ply 硬上限（W1）（2026-12-13 — ✅ 無退化驗證 & 已同步基準）
+
+> **背景與設計**：承接 [`SEARCH_ANTI_HOLLOWING_PLAN_20261213.md`](SEARCH_ANTI_HOLLOWING_PLAN_20261213.md) 外部純 HCE 引擎實戰診斷，解決固定 `movetime` 僅耗時 ~334 ms（浪費 ~30% 時間）與 QSearch 5-ply 硬截斷問題。
+
+### 1. 修改明細
+* [`search.py`](search.py)：`iterative_deepening_search()` 區分固定 `movetime`（`is_fixed_movetime = optimum_time_ms <= 0 or optimum_time_ms >= maximum_time_ms`），固定配額下停用 `elapsed_time_ms * 2.0 > maximum_time_ms` 預測早停並補 `elapsed_time_ms >= maximum_time_ms` 保底。
+* [`constants.py`](constants.py)：`MAX_QUIESCENCE_DEPTH: 5 → 32`（`_qs_in_check_raw` 上限隨動為 `64`）；同步放寬 [`tune_search/search_param_registry.py`](../../tune_search/search_param_registry.py) 上限至 `64` 並重產生 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)。
+
+### 2. 驗證、診斷與實戰紀錄
+* **編譯與測試**：`parallel_warmup --workers 8` 耗時 `67.39s`（`Verify 6.75s`, `cache_files=435`, `warnings=0`）；`test_time_limit.py` `103.55 ms` 止搜；`test_search_core_contracts` + `test_search_p0_qs_depth` 全數通過。
+* **`diagnostics.long_warm_bench`**：`16×16 @ D12` `Total = +2.66%`（`gm=1.0226`）；`8×16 @ 100k` 深度 `15.32 → 15.22`（`paired Δd = -0.102 ± 0.179`, `NPS +7.2%`）；240 戰術 EPD `159→156/240 (D12)`, `170→172/240 (300k)`；154 要塞 EPD `7→10/154 (D12)`, `14→13/154 (300k)`。
+* **外部等節點對戰 Stash v37.0（200 局, `100k vs 100k`, `match_stash_p0_qs_100k.pgn`）**：**`121.5 / 200`（`79W 85D 36L`, `60.75%`, Elo `+75.88 ± 36.71`）**，平均深度 `16.43 vs 14.77`。
+* **本機新舊自對弈**：
+  * `new_vs_old_p0_qs_100k.pgn`（278 局 / 139 對, `100k nodes`）：`61W 145D 72L`（`133.5/278`, `48.02%`），Penta `[8, 38, 54, 35, 4]`，Elo `-13.75 ± 27.04`（95% CI `[-40.88, +13.20]`），`SPRT[-5,0]=-0.30`、`[-3,+3]=-0.44`。
+  * `new_vs_old_qs32_vs_qs5_500ms.pgn`（602 局 / 301 對, `500 ms/move`，新舊皆含 P0 修復、純測 `QS 32 vs 5`）：`100W 404D 98L`（`302.0/602`, `50.17%`），Penta `[4, 60, 176, 52, 9]`，Elo `+1.15 ± 14.52`（95% CI `[-13.36, +15.67]`），`SPRT[-5,0]=+0.33`、`[-3,+3]=+0.13`；496 局搜尋統計耗時 `505.5 ms vs 505.5 ms`、深度 `19.89 vs 19.89`、節點 `294.3k vs 293.4k (+0.3%)`。
+* **處置與同步**：✅ 確認無退化並已依使用者指示執行 `python tools/sync_classical_old.py --sync` 同步至 [`classical_old/`](../classical_old/)，作為後續 `Wave 5-1`（RFP / NMP 對齊）對照基準。
 

@@ -206,7 +206,7 @@ _COMPILE_SPECS = [
     _spec("SINGULAR_TT_DEPTH_SLACK", "SINGULAR_TT_DEPTH_SLACK", 1, 6, 1, "extensions", kind="discrete", spsa_r_end=0.4),
     _spec("SINGULAR_DOUBLE_EXT_MIN_DEPTH", "SINGULAR_DOUBLE_EXT_MIN_DEPTH", 7, 14, 1, "extensions", kind="discrete", spsa_r_end=0.4),
     # QSearch and ordering scores
-    _spec("MAX_QUIESCENCE_DEPTH", "MAX_QUIESCENCE_DEPTH", 4, 8, 1, "qsearch", kind="discrete", spsa_r_end=0.4),
+    _spec("MAX_QUIESCENCE_DEPTH", "MAX_QUIESCENCE_DEPTH", 4, 64, 1, "qsearch", kind="discrete", spsa_r_end=0.4),
     _spec("GOOD_QUIET_THRESHOLD", "GOOD_QUIET_THRESHOLD", -3000, 0, 100, "ordering", spsa_r_end=0.5),
     _spec("CHECK_BONUS", "CHECK_BONUS", 10000, 30000, 1000, "ordering", spsa_r_end=0.5),
     # CHECK_SEE_THRESHOLD promoted to runtime slot 42 (TUNE_CHECK_SEE_THR)

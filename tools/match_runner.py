@@ -49,6 +49,42 @@ def _default_stockfish() -> Path:
     return ROOT / "external" / "stockfish" / "src" / "stockfish"
 
 
+OPPONENT_PRESETS: dict[str, dict[str, object]] = {
+    "sf19": {
+        "path": _default_stockfish,
+        "name": "Stockfish",
+        "supports_nodes": True,
+    },
+    "stash": {
+        "path": lambda: ROOT / "external" / "stash" / "stash-37.0-windows-x86_64-bmi2.exe",
+        "name": "Stash-37.0",
+        "supports_nodes": True,
+    },
+    "ethereal": {
+        "path": lambda: ROOT / "external" / "ethereal" / "Ethereal12.75-x64-pext-avx2.exe",
+        "name": "Ethereal-12.75",
+        "supports_nodes": False,
+    },
+    "weiss": {
+        "path": lambda: ROOT / "external" / "weiss" / "weiss-pext.exe",
+        "name": "Weiss-2.0",
+        "supports_nodes": False,
+    },
+}
+
+_NO_NODES_PREFIXES = ("ethereal12", "ethereal-12", "weiss")
+
+
+def _opponent_supports_nodes(sf_path: str) -> bool:
+    resolved = os.path.normcase(os.path.abspath(sf_path))
+    for preset in OPPONENT_PRESETS.values():
+        preset_path = os.path.normcase(os.path.abspath(str(preset["path"]())))
+        if resolved == preset_path:
+            return bool(preset["supports_nodes"])
+    fname = Path(sf_path).name.lower()
+    return not fname.startswith(_NO_NODES_PREFIXES)
+
+
 def _parse_env(items: Sequence[str]) -> dict[str, str]:
     result: dict[str, str] = {}
     for item in items:
@@ -95,7 +131,13 @@ def parse_stages(stages_str: str) -> list[dict[str, object]]:
     return stages
 
 
-def _pgn_path(base: Optional[str], stage_number: int, multi: bool) -> str:
+def _pgn_path(
+    base: Optional[str],
+    stage_number: int,
+    multi: bool,
+    *,
+    default_stem: str = "sf_match",
+) -> str:
     output_dir = ROOT / "tournament_analysis"
     if base:
         path = Path(base)
@@ -107,13 +149,13 @@ def _pgn_path(base: Optional[str], stage_number: int, multi: bool) -> str:
         suffix = path.suffix or ".pgn"
         return str(path.with_name(f"{path.stem}_stage{stage_number}{suffix}"))
     if multi:
-        return str(output_dir / f"sf_match_stage_{stage_number}.pgn")
-    return str(output_dir / "sf_match_results.pgn")
+        return str(output_dir / f"{default_stem}_stage_{stage_number}.pgn")
+    return str(output_dir / f"{default_stem}_results.pgn")
 
 
 def _print_result(result: StageResult, engine_name: str, sf_name: str) -> None:
     elo, error = calculate_elo_statistics(result.wins, result.draws, result.losses)
-    print("\n=== Stockfish Match Stage Finished ===")
+    print(f"\n=== {sf_name} Match Stage Finished ===")
     print(
         f"{engine_name}: {result.points:.1f}/{result.games} "
         f"({result.wins}W {result.draws}D {result.losses}L)"
@@ -214,6 +256,14 @@ def run_match_stages(
         })
     if not normalized:
         raise ValueError("No match stages supplied")
+    if not _opponent_supports_nodes(sf_path) and any(
+        stage["sf_limit"].nodes is not None for stage in normalized  # type: ignore[union-attr]
+    ):
+        raise ValueError(
+            f"{sf_name} ({Path(sf_path).name}) does not support UCI 'go nodes'; "
+            "specify --sf-time / --opponent-time (e.g. --engine-time 500 --opponent-time 500) "
+            "or --sf-depth / --opponent-depth (or --stages with ms/dN limits)."
+        )
 
     selected = _engine_backend(engine_backend, engine_path)
     if selected == "inprocess":
@@ -310,7 +360,7 @@ def run_match_stages(
                 first_name=engine_name,
                 second_name=sf_name,
                 pgn_path=_pgn_path(pgn_base, number, multi),
-                event="Engine vs Stockfish Match",
+                event=f"Engine vs {sf_name} Match",
                 use_sprt=not no_sprt,
                 sprt_elo0=sprt_elo0,
                 sprt_elo1=sprt_elo1,
@@ -366,20 +416,30 @@ def run_match_tournament(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run the local engine against Stockfish.",
+        description="Run the local engine against an external UCI engine (Stockfish or HCE opponents).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Limit tokens: nN=fixed nodes, dN=fixed depth, plain N=movetime ms.\n"
             "Default without limit options: both sides n50000.\n"
+            "Opponent presets (--opponent): sf19, stash, ethereal, weiss.\n"
+            "Note: ethereal (12.75) and weiss (2.0) only support movetime/depth (not 'go nodes').\n"
             "Examples:\n"
-            "  python tools/match_runner.py -c 8 --engine-nodes 50000 --sf-nodes 50000\n"
+            "  python tools/match_runner.py --opponent stash -c 8 --engine-nodes 50000 --opponent-nodes 50000\n"
+            "  python tools/match_runner.py --opponent ethereal -c 4 --engine-time 500 --opponent-time 500\n"
+            "  python tools/match_runner.py --opponent weiss -c 4 --engine-nodes 100000 --opponent-time 100\n"
             "  python tools/match_runner.py --stages 20:n20000:n20000,40:n100000:n100000"
         ),
     )
     parser.add_argument("--engine", default=str(DEFAULT_ENGINE))
-    parser.add_argument("--sf", default=str(_default_stockfish()))
+    parser.add_argument(
+        "--opponent",
+        choices=tuple(OPPONENT_PRESETS),
+        default=None,
+        help="built-in external engine preset (sets default opponent path and display name)",
+    )
+    parser.add_argument("--sf", "--opponent-path", dest="sf", default=str(_default_stockfish()))
     parser.add_argument("--engine-name", "--engine_name", dest="engine_name", default="MyEngine")
-    parser.add_argument("--sf-name", "--sf_name", dest="sf_name", default="Stockfish")
+    parser.add_argument("--sf-name", "--sf_name", "--opponent-name", dest="sf_name", default="Stockfish")
     parser.add_argument("--games", type=int, default=100)
     parser.add_argument("--concurrency", "-c", type=int, default=1)
 
@@ -388,13 +448,13 @@ def build_parser() -> argparse.ArgumentParser:
     engine_limits.add_argument("--engine-depth", "--engine_depth", dest="engine_depth", type=int)
     engine_limits.add_argument("--engine-time", "--engine_time", dest="engine_time", type=int)
     sf_limits = parser.add_mutually_exclusive_group()
-    sf_limits.add_argument("--sf-nodes", "--sf_nodes", dest="sf_nodes", type=int)
-    sf_limits.add_argument("--sf-depth", "--sf_depth", dest="sf_depth", type=int)
-    sf_limits.add_argument("--sf-time", "--sf_time", dest="sf_time", type=int)
+    sf_limits.add_argument("--sf-nodes", "--sf_nodes", "--opponent-nodes", dest="sf_nodes", type=int)
+    sf_limits.add_argument("--sf-depth", "--sf_depth", "--opponent-depth", dest="sf_depth", type=int)
+    sf_limits.add_argument("--sf-time", "--sf_time", "--opponent-time", dest="sf_time", type=int)
     parser.add_argument(
         "--stages",
         metavar="SPEC",
-        help="games:engine_limit:sf_limit list, e.g. 20:n20000:n20000,40:n100000:n100000",
+        help="games:engine_limit:opponent_limit list, e.g. 20:n20000:n20000,40:n100000:n100000",
     )
 
     parser.add_argument("--engine-backend", choices=("auto", "inprocess", "uci"), default="auto")
@@ -402,9 +462,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tt-mb", type=int, default=DEFAULT_TT_MB, help="local TT MB/context (default: 128)")
     parser.add_argument(
         "--sf-hash-mb",
+        "--opponent-hash-mb",
+        dest="sf_hash_mb",
         type=int,
         default=None,
-        help="set Stockfish Hash MB/process (default: keep Stockfish's own default)",
+        help="set opponent Hash MB/process (default: keep opponent's own default)",
     )
     parser.add_argument(
         "--engine-threads",
@@ -412,7 +474,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         help="local engine search threads (default: 1)",
     )
-    parser.add_argument("--sf-threads", type=int, default=1, help="Stockfish threads/process; keep 1 with -c > 1")
+    parser.add_argument(
+        "--sf-threads",
+        "--opponent-threads",
+        dest="sf_threads",
+        type=int,
+        default=1,
+        help="opponent threads/process; keep 1 with -c > 1",
+    )
     parser.add_argument("--engine-env", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--pgn", help="PGN filename/path; multi-stage adds a stage suffix")
     parser.add_argument("--no-openings", action="store_true")
@@ -471,6 +540,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        raw_argv = list(sys.argv[1:] if argv is None else argv)
+        if args.opponent is not None:
+            preset = OPPONENT_PRESETS[args.opponent]
+            explicit_sf = any(
+                tok == flag or tok.startswith(flag + "=")
+                for tok in raw_argv
+                for flag in ("--sf", "--opponent-path")
+            )
+            explicit_sf_name = any(
+                tok == flag or tok.startswith(flag + "=")
+                for tok in raw_argv
+                for flag in ("--sf-name", "--sf_name", "--opponent-name")
+            )
+            if not explicit_sf:
+                args.sf = str(preset["path"]())
+            if not explicit_sf_name:
+                args.sf_name = str(preset["name"])
+            if args.pgn is None:
+                args.pgn = f"{args.opponent}_match_results.pgn"
         if args.clear_cache:
             clear_numba_cache(str(ROOT))
         if args.no_openings and args.openings_pgn:

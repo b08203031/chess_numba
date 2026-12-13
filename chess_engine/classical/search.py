@@ -1688,8 +1688,9 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
             pv_p[ply * MAX_PLY + ply] = NO_MOVE
             razor_score, child_q_nodes = _call_qs_sym(pb_ptr, ob_ptr, gs_ptr, np.int32(alpha), np.int32(beta), np.int32(ply), search_context, _i32(0), _b_false())
             return _preloop_ret(ns, razor_score, NO_MOVE, nodes_searched, quiescence_nodes + child_q_nodes, tt_hits)
-        if depth <= RFP_MAX_DEPTH and not tt_pv and (tt_move == NO_MOVE or tt_capture) and not is_win(tt_refined_eval) and not is_loss(beta):
-            rfp_margin = (RFP_BASE_MULT + (RFP_NO_TT_PENALTY if not tt_hit else 0)) * max(0, depth - (1 if improving else 0))
+        if depth <= RFP_MAX_DEPTH and side_non_pawn_count > 0 and not tt_pv and (tt_move == NO_MOVE or tt_capture) and not is_win(tt_refined_eval) and not is_loss(beta):
+            rfp_unit = RFP_BASE_MULT + (RFP_NO_TT_PENALTY if not tt_hit else 0)
+            rfp_margin = rfp_unit * depth - ((rfp_unit >> 1) if improving else 0)
             if tt_refined_eval - rfp_margin >= beta:
                 w_beta = np.int64(RFP_SCORE_BETA_WEIGHT)
                 rfp_val = np.int32(trunc_div(w_beta * np.int64(beta) + (np.int64(1024) - w_beta) * np.int64(tt_refined_eval), np.int64(1024)))
@@ -1699,7 +1700,7 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
             and not (ply > 0 and ss[ply - 1]['move'] == NO_MOVE) and side_non_pawn_count >= NMP_MIN_SIDE_NON_PAWNS
             and ply >= ptrs[RP_NMP_MIN_PLY] and beta >= NMP_BETA_FLOOR):
         nmp_threshold = beta - NMP_DEPTH_COEF * depth - NMP_IMP_COEF * (1 if improving else 0) + NMP_BASE
-        if max(static_score, tt_refined_eval) >= nmp_threshold and static_score >= nmp_threshold and not is_win(static_score):
+        if tt_refined_eval >= beta and static_score >= nmp_threshold and not is_win(static_score):
             nmp_hit, nmp_val, nmp_n, nmp_qn, nmp_th = _call_nmp_sym(pb_ptr, ob_ptr, gs_ptr, search_context, np.int32(depth), np.int32(beta), np.int32(ply), np.int32(static_score), bool(cut_node))
             nodes_searched += nmp_n
             quiescence_nodes += nmp_qn
@@ -2765,11 +2766,15 @@ def iterative_deepening_search(piece_bbs, occupancy_bbs, game_state, max_depth, 
                 if verbose: log_info(f"Search stopped at depth {current_depth} due to limit.")
                 break
             if maximum_time_ms > 0:
+                is_fixed_movetime = optimum_time_ms <= 0 or optimum_time_ms >= maximum_time_ms
                 if optimum_time_ms > 0 and elapsed_time_ms > optimum_time_ms:
                     if verbose: log_info(f"Optimum time reached at depth {current_depth}. Stopping.")
                     break
-                if elapsed_time_ms * 2.0 > maximum_time_ms:
+                if not is_fixed_movetime and elapsed_time_ms * 2.0 > maximum_time_ms:
                     if verbose: log_info(f"Predictive termination at depth {current_depth} to avoid timeout.")
+                    break
+                if elapsed_time_ms >= maximum_time_ms:
+                    if verbose: log_info(f"Maximum time reached at depth {current_depth}. Stopping.")
                     break
             if not helpers_started and active_helpers and current_depth < max_depth and not stop_flag[0]:
                 helpers_started = True

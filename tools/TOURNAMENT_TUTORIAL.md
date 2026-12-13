@@ -213,32 +213,56 @@ python tools/tournament.py --pgn tournament_analysis/eval_ab.pgn --nodes 100000
 
 多階段會自動加入 `_stageN_limit` 後綴。
 
-## 6. match_runner.py：對 Stockfish
+## 6. match_runner.py：對戰外部 Stockfish 與開源 HCE 引擎
 
 預設架構：
 
 ```text
 單一 Python 行程
 ├─ classical JIT 一次
-├─ worker 1：local context 1 ↔ Stockfish process 1
+├─ worker 1：local context 1 ↔ 外部 UCI 行程 1
 ├─ ...
-└─ worker N：local context N ↔ Stockfish process N
+└─ worker N：local context N ↔ 外部 UCI 行程 N
 ```
 
-Stockfish 是外部 native UCI 引擎，因此每個平行 worker 仍需要一個長駐 Stockfish 行程；我方 Numba 引擎不再因 `-c` 重複編譯。
+Stockfish 與其他外部引擎皆為 native UCI 執行檔，因此每個平行 worker 仍需要一個長駐外部引擎行程；我方 Numba 引擎不再因 `-c` 重複編譯。
 
-等節點對戰：
+### 內建外部對手預設（`--opponent`）
+
+| `--opponent` | 引擎名稱 | 評估類型 | 執行檔路徑 | `go nodes` 支援 |
+| :--- | :--- | :--- | :--- | :--- |
+| `sf19`（預設） | Stockfish 19 | NNUE | `external/stockfish/stockfish-windows-x86-64-avx2.exe` | 支援 |
+| `stash` | Stash v37.0 | 純 HCE | `external/stash/stash-37.0-windows-x86_64-bmi2.exe` | 支援 |
+| `ethereal` | Ethereal 12.75 (PEXT) | 純 HCE | `external/ethereal/Ethereal12.75-x64-pext-avx2.exe` | **不支援**（僅 `movetime`/`depth`） |
+| `weiss` | Weiss 2.0 (PEXT) | 純 HCE | `external/weiss/weiss-pext.exe` | **不支援**（僅 `movetime`/`depth`） |
+
+> **注意**：`Ethereal 12.75` 與 `Weiss 2.0` 的 UCI `go` 未實作 `nodes` 限制，若直接對它們下達 `--sf-nodes` / `--opponent-nodes`（含預設 `n50000`），`match_runner.py` 會立即阻擋並提示改用 `--opponent-time`（或 `--sf-time`）與 `--opponent-depth`。亦可使用 `--opponent-path` / `--opponent-name` / `--opponent-time` / `--opponent-hash-mb` / `--opponent-threads` 作為 `--sf*` 的別名，或傳入自備執行檔（如 Stockfish 11）。
+
+等節點對戰（Stockfish / Stash 37.0）：
 
 ```bash
-python tools/match_runner.py --sf external/stockfish/stockfish-windows-x86-64-avx2.exe \
-  --games 100 --engine-nodes 50000 --sf-nodes 50000 -c 8 --no-sprt
+python tools/match_runner.py --opponent stash \
+  --games 100 --engine-nodes 50000 --opponent-nodes 50000 -c 8 --no-sprt
 ```
 
-不指定限制時，雙方都預設 50,000 nodes。
-
-非對稱校準或混合限制：
+等時間對戰（適用所有 HCE 對手，含 Ethereal 12.75 / Weiss 2.0）：
 
 ```bash
+python tools/match_runner.py --opponent ethereal \
+  --games 100 --engine-time 500 --opponent-time 500 -c 4 --no-sprt
+
+python tools/match_runner.py --opponent weiss \
+  --games 100 --engine-time 500 --opponent-time 500 -c 4 --no-sprt
+```
+
+不指定限制時，雙方都預設 50,000 nodes（僅適用支援 `go nodes` 的對手）。
+
+非對稱校準或混合限制（例如我方固定節點對外部 HCE 固定時間）：
+
+```bash
+python tools/match_runner.py --opponent weiss --games 100 \
+  --engine-nodes 100000 --opponent-time 100 -c 4 --no-sprt
+
 python tools/match_runner.py --stages \
   "20:n50000:n10000,20:n100000:n20000,20:d12:d10" -c 4 --no-sprt
 ```
@@ -262,6 +286,16 @@ python tools/match_runner.py --sf external/stockfish/stockfish-windows-x86-64-av
 ```
 
 Stockfish 校準通常應加 `--no-sprt`，因為測量目標常是完整比分而不是判斷「我方是否比 Stockfish +10 Elo」。`match_runner.py` 的 early trash 預設關閉，需要時才加 `--early-trash`。
+
+### 純 0-ply 靜態評估對戰（`eval_only_match.py`）
+
+若要比較純 HCE 靜態評估棋力（0 搜尋），另已為上述三款外部引擎編譯支援靜態 `eval` 指令的專用執行檔（`external/stash/stash-37.0-eval.exe`、`external/ethereal/Ethereal12.75-eval.exe`、`external/weiss/weiss-2.0-eval.exe`）：
+
+```bash
+python tools/eval_only_match.py --opponent stash --games 200 --workers 8
+python tools/eval_only_match.py --opponent ethereal --games 200 --workers 8
+python tools/eval_only_match.py --opponent weiss --games 200 --workers 8
+```
 
 ## 7. Cache 與 timeout
 
