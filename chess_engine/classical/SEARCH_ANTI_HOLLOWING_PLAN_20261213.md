@@ -58,9 +58,9 @@
 
 | 波次 | 處理項目 | 核心改動目標 | 預期效益與驗證重點 |
 | :--- | :--- | :--- | :--- |
-| **Wave 5-0**（✅ 已同步基準） | **P0 + W1** | ① `search.py`：固定 `movetime`（`optimum <= 0` 或 `optimum >= maximum`）停用 `2.0x` 早停、補 `elapsed >= maximum` 保底；② `constants.py`：`MAX_QUIESCENCE_DEPTH: 5 → 32`；同步 `search_param_registry.py` 與 `tuner/constants_snapshot.py` | 恢復 `500 ms` 完整時間利用率（`~334 → ~505.5 ms`），消除 5-ply QS 硬截斷；Stash 100k 與新舊自對弈無退化後已同步基準 |
-| **Wave 5-1**（本波執行） | **W2**（RFP + NMP） | 收斂 `RFP_MAX_DEPTH` 至 `8`、加入非兵子力與 `d=1` 邊界護欄；將 `NMP_R_BASE` 由 `7` 調降至 `4`、`NMP_R_DIV` 調為 `4`、`NMP_EVAL_MARGIN_MAX` 調為 `3` 並將 `NMP_VERIFICATION_DEPTH` 下修至 `12` | 解決純兵殘局突破被剪、與中深度空著直接墜入 QS 的戰術盲點 |
-| **Wave 5-2** | **W3**（LMR 降重與保護） | 下調 `LMR_TABLE_SCALE_PERCENT`（`113 → 85~95`）、補回 `+ (1 if is_pv else 0)`、收斂 `BAD_CAPTURE` / `CUTNODE` 疊加減深 | 將同深度節點比從 `0.38x–0.45x` 拉回健康區間，顯著降低「對手先見殺」比例 |
+| **Wave 5-0**（✅ 已同步基準） | **P0 + W1** | ① `search.py`：固定 `movetime`（`optimum <= 0` 或 `optimum >= maximum`）停用 `2.0x` 早停、補 `elapsed >= maximum` 保底；② `constants.py`：`MAX_QUIESCENCE_DEPTH: 5 → 32`；同步 `search_param_registry.py` 與 `tuner/constants_snapshot.py` | 恢復 `500 ms` 完整時間利用率（`~334 → ~505.5 ms`），消除 5-ply QS 硬截斷；**外部正式量尺 `MyEngine 500ms vs SF11 250ms`（648 局）：`42.44%（-52.95 ± 15.93 Elo）`, Depth `21.24 vs 18.34`, Nodes `445.5k vs 369.5k`** |
+| **Wave 5-1**（❌ 已回退） | **W2**（RFP + NMP） | 收斂 `RFP_MAX_DEPTH` 至 `8`、加入非兵子力與 `d=1` 邊界護欄；將 `NMP_R_BASE` 由 `7` 調降至 `4`、`NMP_R_DIV` 調為 `4`、`NMP_EVAL_MARGIN_MAX` 調為 `3` 並將 `NMP_VERIFICATION_DEPTH` 下修至 `12` | SF11 `500ms vs 250ms` 實戰 `-30.5 ± 23.6 Elo`（`p=0.011`），Colab 合併 1,046 局 `-14.6 ± 11.2 Elo`（`LLR≈-2.94`）；已回退至 Wave 5-0 |
+| **Wave 5-2**（本波執行） | **W3**（LMR 降重與 PV 保護） | `LMR_TABLE_SCALE_PERCENT: 113 → 105` ＋ 僅 PV 保護（`LMR_TTPV_PV_BONUS: 768 → 1004`、`search.py:1255` `+ (1 if is_pv else 0)`）；嚴守歷史約束（保留 `E50` 無將軍延伸、`E133` `PRUNING_CAPTURE_SEE_MARGIN = -97`、`E137` `LMR_NOT_IMP_NUM = 205`） | `300k` 戰術 `170 → 173/240 (+3)`、冷態前 36 題 `22 → 25/36 (+3)`；待測 SF11 250ms 基準 |
 | **Wave 5-3** | **W4**（Step 15 + IIR） | Step 15 Quiet FP 夾平負 `lmr_d >= 0` 並評估深度上限；`IIR` 收斂至 `not is_pv and cut_node and depth >= 6` | 壓低 `Forgotten Solutions`（目標 `87 → < 45`） |
 | **Wave 5-4** | **W5**（歷史老化 + 將軍延伸） | 為 `continuation_history` 恢復溫和衰減（如 `3/4` 或 `7/8`），並在去虛深後的樹結構上重評逃將／將軍延伸 | 防止中後盤樹寬萎縮，補齊將殺搜尋深度 |
 
@@ -96,7 +96,7 @@
 
 ---
 
-## 五、Wave 5-1（W2：RFP 與 NMP 純 HCE 對齊）實施明細與診斷紀錄
+## 五、Wave 5-1（W2：RFP 與 NMP 純 HCE 對齊）實施明細與診斷紀錄（❌ 已回退至 Wave 5-0）
 
 > **基準保護**：`chess_engine/classical_old/` 嚴格凍結於 **Wave 5-0** 基準；所有 Wave 5-1 改動僅作用於 `chess_engine/classical/`（與對應測試／快照）。
 
@@ -124,3 +124,65 @@
   * 全 48 題：`D12` `24/48 (2,402,678 n)` → **`25/48 (2,564,237 n, +6.7%)`**；`D2→D6` `14` → **`16`**，`Forgotten = 0`。
   * 前 36 題對照組：`D12` `22/36 (1,610,155 n)` → **`24/36 (1,833,447 n, +13.9%, +2 題)`**。
   * *註*：`diagnostics.run_diagnostics` 因倉庫自 2026-12-07 M1 重構後尚未同步 [`diagnostics/eval_breakdown.py`](../../diagnostics/eval_breakdown.py)（引用已移除之 `_DUMMY_EW`）與 [`diagnostics/forgotten_detector.py`](../../diagnostics/forgotten_detector.py)（引用已移除之 `DIAG_*`）而未能直接執行，故本波未改動診斷模組並改以 `long_warm_bench` 與上述 `48` 題 `D12 / D2→D6` 腳本驗證。
+
+### 3. 外部實戰與 Colab 自對弈結果（❌ 已回退）
+* **外部基準（`MyEngine 500ms vs SF11 250ms`）**：
+  * **Wave 5-0**（`tournament_analysis/tournament_analysis/match_sf11_w50_250ms.pgn`, 648 局 / 324 對）：`86W 378D 184L`（**`42.44%`, `-52.95 ± 15.93 Elo`**），Penta `[19, 114, 139, 50, 2]`，Depth `21.24 vs 18.34`（`445.5k vs 369.5k n`），MyEngine vs SF11 將殺著法數 `0 vs 65`。
+  * **Wave 5-1**（`tournament_analysis/tournament_analysis/match_sf11_w51_250ms.pgn`, 700 局 / 350 對）：`81W 373D 246L`（**`38.21%`, `-83.46 ± 17.44 Elo`**），Penta `[44, 126, 137, 37, 6]`，Depth `20.46 vs 18.41`（`434.8k vs 363.9k n`），MyEngine vs SF11 將殺著法數 `0 vs 72`。
+  * **對比**：Wave 5-1 較 Wave 5-0 落後 **`-30.5 ± 23.6 Elo`**（`z = -2.53, p = 0.011`，`LL` 從 `19` 增至 `44`）。
+* **Stash 37.0（`MyEngine 500ms vs Stash 250ms`, `tournament_analysis/tournament_analysis/match_stash_w51_250ms.pgn`, 128 局）**：`41W 70D 17L`（`59.38%`, `+65.92 ± 39.08 Elo`），Depth `20.51 vs 17.63`。
+* **Colab 自對弈（`2T 500 ms/move`, `--sprt-elo0 0 --sprt-elo1 5`）**：
+  * `tournament_colab_runner_se_multicut copy.ipynb`：516 局（258 對）`63W 362D 91L`（`47.29%`, `-18.9 ± 16.3 Elo`, `LLR=-1.77`）。
+  * `tournament_colab_runner_se_multicut.ipynb`：530 局（265 對）`64W 386D 80L`（`48.49%`, `-10.5 ± 15.4 Elo`, `LLR=-1.17`）。
+  * **合併 1,046 局（523 對）**：`127W 748D 171L`（`47.90%`, `-14.6 ± 11.2 Elo`, `LLR ≈ -2.94`）。
+* **回退確認**：已將 `chess_engine/classical/{constants,search}.py`、`tuner/constants_snapshot.py` 與 `tests/test_search_core_contracts.py` 完整還原至 **Wave 5-0**，並移除 `tests/test_search_wave5_1_rfp_nmp.py`。後續維持 `MyEngine 500ms vs SF11 250ms`（Wave 5-0 基準 `42.44%, -52.95 ± 15.93 Elo`）作為外部量尺。
+
+---
+
+## 六、SF11 648 局實戰取證：真正造成「虛深」的三大主因（Wave 5-2 方向重校準）
+
+### 1. 純搜尋品質落差與敗局取證（`match_sf11_w50_250ms.pgn`）
+* **無關 NPS 的搜尋品質鴻溝**：`0-ply` 純 HCE 我方領先 SF11 **`+33.2 Elo`**，且實戰我方 `500 ms`（`445.5k n`）還比 SF11 `250 ms`（`369.5k n`）多搜 **`+20.6%`** 節點、名義深度更深 **`+2.90 ply`**（`21.24 vs 18.34`），結果卻反輸 **`-52.95 Elo`**，顯示純搜尋品質（樹形、延伸與減深精準度）存在顯著落差。
+* **敗局時序統計**：將殺著法數 **`0 vs 65`**；在納入分析的敗局中，SF11 先看到 **`≥ +1.50`** 優勢佔 **`172 / 185（93.0%）`** 且平均領先 **`13.23` 半步**（我方勝局平均領先 `8.17` 半步）；`99 / 185（53.5%）` 發生於 **`≥ 10` 非兵子** 的複雜開中局（`55` 局於 `5–9` 非兵子中局、`31` 局於 `1–4` 非兵子殘局）。
+* **實盤鐵證 Game 4**（FEN: `1k3r2/2p3q1/3p4/1BPP3n/1P2P2P/Q3B2b/2K3p1/5nR1 w - - 2 34`）：
+  * 黑方前一手走錯 `1... Nxd2+`（實戰我方於 `d=20` 仍誤報 `0.0`，漏看 `2. Kc2!` 威脅），而黑方走 `2... Nf1` 後白方有 3 半步反擊戰術 `Bc6! Nxe3+ Kb3!`。
+  * **SF11** 於 **`d=9（9,226 n）`** 即看見 `+728 cp`（`d=10` `9,781 n` 確定 `+1291 cp`），**Wave 5-0** 卻拖到 **`d=14（61,037 n）`** 才首次看穿（`+889 cp`）——晚了整整 **5 層深度**、多耗 **6.6× 節點**。
+
+### 2. 真正導致虛深的三大結構主因（Wave 5-1 誤調 RFP/NMP 未觸及）
+1. **LMR 減深過陡（`!improving` 倍增係數與深層過減）**：[`compute_lmr_reduction_1024`](search_heuristics.py) 使用 `REDUCTIONS[i] = int(24.8 * log(i))` × `LMR_TABLE_SCALE_PERCENT = 113%`，且對 `!improving` 採用乘法加重 `× (1 + 205/512)`（約 `+40%`，而非 SF11 的固定 `+1` 層）。對比（`improving=False`）：`(d=12, mc=16)` 基底 `MyBase = 7.41`（SF11 `5.00`、SF19 `4.39`），疊加 `CutNode + TTCapture` 達 **`10.38` 層**（SF11 `8.00`）；`(d=20, mc=16)` 達 **`11.75` 層**（SF11 `8.00`），並連帶將 Step 15 `lmr_d` 壓低造成 Quiet FP/SEE 連鎖誤剪。
+2. **零將軍延伸 ＋ 逃將全額 LMR ＋ 吃子 SEE 門檻嚴苛近 2 倍**：缺少 SF11 `givesCheck && (discovered_check || see_ge(0)) → extension = 1`；在將軍局面（`is_currently_in_check`）逃將仍接受 LMR；`PRUNING_CAPTURE_SEE_MARGIN = -97`（vs SF11 `-194` / SF19 `-177`）在中層過早剪掉戰術棄子。
+3. **Singular Extension 啟動門檻過深**：[`constants.py`](constants.py) `MIN_SINGULAR_DEPTH = 9`，較 SF11 / SF19 的 `depth >= 6` 晚 3 層，削弱中局唯一解延伸。
+
+### 3. Wave 5-2 單軸手術候選（以 `MyEngine 500ms vs SF11 250ms` 驗證）
+* **Wave 5-2A**：修復 LMR 過陡斜率（`!improving` 改固定加算、下調 `LMR_TABLE_SCALE_PERCENT`）＋ Step 15 負 `lmr_d` 夾平保護。
+* **Wave 5-2B**（❌ 依歷史實驗撤回）：加入將軍延伸與放寬吃子 SEE 至 `-177` — 因歷史實驗 [`SEARCH_EXP_LOG.md`](../../tournament_analysis/SEARCH_EXP_LOG.md) 與 [`SEARCH_PROPOSALS_E47_E50.md`](../../archive/closed_reports_2026/SEARCH_PROPOSALS_E47_E50.md) 已明確證實 **`E50` 廢除將軍延伸獲得 `+22.62 Elo`**（且 SF19 亦無將軍延伸）、**`E133` 放寬吃子 SEE 至 `-107` 退步 `-65.40 Elo`**，故本方案正式撤回，嚴禁重犯。
+* **Wave 5-2C**：Singular Extension 門檻下修 `MIN_SINGULAR_DEPTH: 9 → 6`。
+
+---
+
+## 七、Wave 5-2（LMR 過陡修復與 SF19 PV 保護對齊）實施明細與診斷紀錄
+
+> **基準保護**：`chess_engine/classical_old/` 嚴格凍結於 **Wave 5-0** 基準；所有改動僅作用於 `chess_engine/classical/`（與對應測試／快照），嚴守 `E50`（無將軍延伸）、`E133`（`PRUNING_CAPTURE_SEE_MARGIN = -97`）、`E137`（`LMR_NOT_IMP_NUM = 205`）與 `S-8`（禁止負 `lmr < 0` 延伸）之歷史不變量。
+
+### 1. 調參試誤與最終定版清單
+* **初版（`scale=100` ＋ 全 `ttPv` 對齊 `LMR_TTPV_INCREASE=929`, `LMR_TTPV_DECREASE_BASE=3023`）— 已修正撤換**：
+  * `300k` 戰術 EPD 暴增至 **`170 → 178/240（+8 題）`**，但因 SF19 的 `ttPv -3023` 須搭配 SF19 `cutNode +4026`，套入我方 `LMR_CUTNODE_BONUS = 1833` 造成 `ttPv && cutNode` 負抵消，`48×24 @ D13` 膨脹 **`+81.41%`**（`300k` 深度 `Δd = -1.997`）。
+* **定版（`scale=105` ＋ 僅 `is_pv` 強化保護）**：
+  * [`constants.py`](constants.py#L390-L434)：`LMR_TABLE_SCALE_PERCENT: 113 → 105`、`LMR_TTPV_PV_BONUS: 768 → 1004`（維持 `LMR_TTPV_INCREASE = 768`、`LMR_TTPV_DECREASE_BASE = 2048` 避免非 PV `ttPv` 膨脹）。
+  * [`search.py`](search.py#L1255)（`_compute_lmr_reduction_jit`）：PV 節點補回 SF19 `+ (1 if is_pv else 0)`（保留 `lmr = max(0, min(lmr, search_depth - 1))`）。
+  * [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)：透過 `python -m tuner.sync_constants_snapshot` 同步生成。
+  * [`tests/test_search_wave5_2_lmr.py`](../../tests/test_search_wave5_2_lmr.py)：鎖定 Wave 5-2 常數與歷史不變量、PV 合約、`Game 4`（`d=15` `b5c6`）及 `.nbc` 零 `.numba.unresolved$` 檢查。
+
+### 2. 編譯、測試與診斷紀錄（vs Wave 5-0 `classical_old/`）
+* **編譯與熱重載**：`python -m chess_engine.classical.parallel_warmup --workers 8` — `31.19s` 完成，`Verify (load_and_warmup): 3.45s`，`cache_files=440 (24.23 MiB)`，`warnings=0`，所有 `.nbc` 快取 `0` 個 `.numba.unresolved$`。
+* **單元測試**：
+  * `tests.test_search_core_contracts` + `tests.test_search_p0_qs_depth` + `tests.test_search_wave5_2_lmr`：**30 / 30 OK**（`1.606s`）。
+  * `tests/test_time_limit.py`：`104.71 ms` 準確止搜（`PASS`）。
+* **`diagnostics.long_warm_bench`（`48×24 @ D13`, `16×24 @ 300k`, 240 戰術 / 154 要塞 EPD）**：
+  * `48×24 @ D13`（`prod` vs `Old`）：`46,930,813 n` → **`Total = +46.97%`**（`gm=1.4050`, `Early +49.02%`, `Mid +46.88%`, `Late +44.88%`）。
+  * `16×24 @ 300k` 暖深度：`Old mean_d=18.19 -> New mean_d=16.90`（`paired Δd = -1.289 ± 0.137`, `NPS 1,003,593 -> 1,024,071 (+2.0%)`）。
+  * 240 題戰術 EPD：`D12` **`159 → 166/240（+7 題）`**（`+57.83%` n）；`300k` **`170 → 173/240（+3 題）`**（`mean_d 17.35 → 16.22`）。
+  * 154 題要塞 EPD：`D12` **`7 → 9/154（+2 題）`**（`+47.45%` n）；`300k` `14 → 7/154`（`mean_d 19.03 → 17.78`）。
+* **48 題冷態 `d=12` 與 `Game 4`（`kaufman + bratko-kopec + nolot`）**：
+  * 全 48 題：`D12` `24/48 (2,402,678 n)` → **`25/48 (3,456,113 n)`**；前 36 題：**`22/36 (1,610,155 n)` → `25/36 (2,440,852 n, +3 題)`**。
+  * `Game 4 @ d=14`（`2... Nf1`）：`b5c6`（`748 cp`, `67,625 n` vs Wave 5-0 `889 cp`, `61,037 n`）。

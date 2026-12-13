@@ -535,21 +535,15 @@ class TestSearchCoreContracts(unittest.TestCase):
     def test_track2b5_convective_rfp_alignment(self):
         constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
-        self.assertIn('RFP_MAX_DEPTH = 8', constants)
+        self.assertIn('RFP_MAX_DEPTH = 16', constants)
         self.assertIn('RFP_BASE_MULT = 150', constants)
         self.assertIn('RFP_NO_TT_PENALTY = -20', constants)
         self.assertIn('RFP_SCORE_BETA_WEIGHT = 412', constants)
-        self.assertIn('NMP_R_BASE = 4', constants)
-        self.assertIn('NMP_R_DIV = 4', constants)
-        self.assertIn('NMP_EVAL_MARGIN_MAX = 3', constants)
-        self.assertIn('NMP_VERIFICATION_DEPTH = 12', constants)
 
         preloop_start = search.index('def _search_preloop_prune_raw(')
         preloop_end = search.index('def _search_lmr_research_raw(', preloop_start)
         preloop_src = search[preloop_start:preloop_end]
-        self.assertIn('side_non_pawn_count > 0', preloop_src)
-        self.assertIn('((rfp_unit >> 1) if improving else 0)', preloop_src)
-        self.assertIn('tt_refined_eval >= beta', preloop_src)
+        self.assertIn('max(0, depth - (1 if improving else 0))', preloop_src)
 
     def test_wave4_14_step15_dynamic_lmr_depth(self):
         constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')

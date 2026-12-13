@@ -48,7 +48,8 @@
 | **Wave 4-18 (`Non-PV Move-1 cut_node 修復`)** | 2026-12-12 | 補完 E72 與 SF19 Step 19 語意：[`search.py`](search.py#L2124) 首步改傳 `_b_false() if is_pv else (not cut_node)`（修正 Non-PV All-node 首步硬寫 `_b_false()` 中斷 `Cut<->All` 交替、封鎖 NMP 與 TT cut_node 檢查的缺陷） | 相對 `Wave 4-16` 基準：`48×24 D13` `Total=+1.81%`（`Early -4.48%` / `Mid +5.26%` / `Late +5.14%`）；`16×24 300k` `Δd=+0.029 ± 0.139`；D12 戰術 `152→156/240 (+4)`、300k 戰術 `172→175/240 (+3)` | **72 passed**；`warnings=0`；**Colab `2T 500 ms/move, TT 64 MB` 162 局（81 對）`18W-114D-30L`（`46.3%`, `Elo=-25.8 ± 29.0`, `SPRT[0,+5] LLR=-0.73`）**；依使用者指示回退至 `Wave 4-16` 基準準備調參 | ❌ **已回退 (REVERTED)** |
 | **Wave 4-19 (`靜態 HCE 再校準 + Codegen 保護`)** | 2026-12-13 | 基於 `Wave 4-16` 啟動 `STATIC_FEATURES_ONLY=True` + `SF_LAMBDA=0.15` 靜態調參，接納 5 區（`6f_material`, `6a_knight`, `6e_pawn`, `2b_outposts_coordination`, `8_nbrq_joint_polish`，共 11 組常數）；修復 [`generate_tunable_eval.py`](../../tuner/codegen/generate_tunable_eval.py) raw-pointer 保護與超參數收斂 | 累計相對 `Wave 4-16`：Material (`N/B/Q MG`, `N/B/R/Q EG`)、PST (`118/384 MG`, `102/384 EG`)、`BISHOP_PAIR`、`OUTPOST_*`、`MINOR_BEHIND_PAWN`、`ROOK_ON_QUEEN_FILE`、`KING_PROTECTOR`；Block 8+累計 holdout `z=-27.85`、`val_pgn z=-19.67` | `unittest` **91/91 OK**、`pytest` **24 passed**；**Colab `2T 500 ms/move, TT 64 MB` 5,660 局（2,830 對）`898W-3927D-835L`（`50.56%`, Penta `[40,586,1524,631,49]`, `Elo=+3.87 ± 4.77`, `SPRT[-5,0]=+5.38 H1 ✅`, `SPRT[-3,+3]=+3.92 H1 ✅`, `SPRT[0,+5]=+1.15`）**；依指示已同步 [`classical_old/`](../classical_old/) | ✅ **已接納（[-5,0] / [-3,+3] H1）& 已同步基準** |
 | **Wave 4-20 (`Section 10a 拆分靜態補調`)** | 2026-12-13 | 基於 `Wave 4-19` 基準於 Colab 跑 `# 10a` 拆分專調：僅 `block4a_connected_mg`（`CONNECTED_BONUS` 3 格 `-1` cp）與 `block6b_bishop_eg`（`PST_EG[B]` 5 格 `±1` cp）`PASS`（`1a_mild` `CAUTION`、`4a_penalties` 因 `K+P z=+11.95` `REJECT`） | 0-ply vs `Wave 4-19`（4,000 局）：`1791W-421D-1788L (50.04%)`, `+0.3 ± 10.2 Elo`, `MAE=0.08 cp`, `0/200` 分歧率（幾近飽和） | **Colab `2T 500 ms/move, TT 64 MB` 1,696 局（848 對）`222W-1212D-262L`（`48.82%`, Penta `[10,196,476,156,10]`, `Elo=-8.20 ± 8.33`, `nElo=-16.27`, `SPRT[0,+5]=-2.96 H0 ❌`, `[0,+10]=-7.31 H0 ❌`, `[-3,+3]=-2.72`）**；依實戰結果捨棄，維持 `Wave 4-19` 基準（未合入本機） | ❌ **H0 拒絕（未合入）** |
-| **Wave 5-0 (`P0 + W1`)** | 2026-12-13 | 修復 [`search.py`](search.py) 固定 `movetime` 早停（`optimum <= 0` 或 `>= maximum` 停用 `2.0x` 預測早停＋補 `elapsed >= maximum` 保底）並解除 `MAX_QUIESCENCE_DEPTH: 5 → 32` | `16×16 D12`: `+2.66%` (`gm=1.0226`)；`8×16 100k`: `Δd=-0.102±0.179`, `NPS +7.2%`；240 戰術 `159→156/240 (D12)`, `170→172/240 (300k)`；154 要塞 `7→10/154 (D12)` | `parallel_warmup 67.39s` (`warnings=0`)；**Stash 100k 200 局 `121.5/200` (`60.75%`, `+75.88 ± 36.71 Elo`)**；新舊自對弈 `100k` 278 局 `48.02%` (`-13.75±27.04`)、`500ms (QS32 vs QS5)` 602 局 `50.17%` (`+1.15±14.52`, `505.5ms`)；已同步 [`classical_old/`](../classical_old/) | ✅ **無退化驗證 & 已同步基準** |
+| **Wave 5-0 (`P0 + W1`)** | 2026-12-13 | 修復 [`search.py`](search.py) 固定 `movetime` 早停（`optimum <= 0` 或 `>= maximum` 停用 `2.0x` 預測早停＋補 `elapsed >= maximum` 保底）並解除 `MAX_QUIESCENCE_DEPTH: 5 → 32` | `16×16 D12`: `+2.66%` (`gm=1.0226`)；`8×16 100k`: `Δd=-0.102±0.179`, `NPS +7.2%`；240 戰術 `159→156/240 (D12)`, `170→172/240 (300k)`；154 要塞 `7→10/154 (D12)` | `parallel_warmup 67.39s` (`warnings=0`)；**Stash 100k 200 局 `121.5/200` (`60.75%`, `+75.88 ± 36.71 Elo`)**；新舊自對弈 `100k` 278 局 `48.02%` (`-13.75±27.04`)、`500ms (QS32 vs QS5)` 602 局 `50.17%` (`+1.15±14.52`, `505.5ms`)；**SF11 基準（`500ms vs 250ms` 648 局）：`86W-378D-184L (42.44%, -52.95 ± 15.93 Elo)`**；已同步 [`classical_old/`](../classical_old/) | ✅ **無退化驗證 & 已同步基準** |
+| **Wave 5-1 (`W2: RFP + NMP`)** | 2026-12-13 | 純 HCE 對齊：`RFP_MAX_DEPTH: 16→8`、加非兵子力護欄與正 `d=1` 邊界；`NMP_R_BASE: 7→4`, `NMP_R_DIV: 3→4`, `NMP_EVAL_MARGIN_MAX: 4→3`, `NMP_VERIFICATION_DEPTH: 16→12`、`tt_refined_eval >= beta` | `48×24 D13`: **`+19.74%`** (`gm=1.1739`)；`16×24 300k`: **`Δd=-0.810 ± 0.136`**；240 戰術 `170→171/240 (300k)`；48 題冷 `D12` `24→25/48 (+6.7% n)` | **SF11 `500ms vs 250ms` 700 局：`81W-373D-246L`（`38.21%`, `-83.46 ± 17.44 Elo`, Penta `[44,126,137,37,6]`，較 Wave 5-0 `-30.5 ± 23.6 Elo`, `p=0.011`）**；**Colab `2T 500ms` 合併 1,046 局：`127W-748D-171L`（`47.90%`, `-14.6 ± 11.2 Elo`, `LLR ≈ -2.94`）**；已回退至 Wave 5-0 | ❌ **已回退 (REVERTED)** |
 
 ---
 
@@ -1874,4 +1875,27 @@
   * `new_vs_old_p0_qs_100k.pgn`（278 局 / 139 對, `100k nodes`）：`61W 145D 72L`（`133.5/278`, `48.02%`），Penta `[8, 38, 54, 35, 4]`，Elo `-13.75 ± 27.04`（95% CI `[-40.88, +13.20]`），`SPRT[-5,0]=-0.30`、`[-3,+3]=-0.44`。
   * `new_vs_old_qs32_vs_qs5_500ms.pgn`（602 局 / 301 對, `500 ms/move`，新舊皆含 P0 修復、純測 `QS 32 vs 5`）：`100W 404D 98L`（`302.0/602`, `50.17%`），Penta `[4, 60, 176, 52, 9]`，Elo `+1.15 ± 14.52`（95% CI `[-13.36, +15.67]`），`SPRT[-5,0]=+0.33`、`[-3,+3]=+0.13`；496 局搜尋統計耗時 `505.5 ms vs 505.5 ms`、深度 `19.89 vs 19.89`、節點 `294.3k vs 293.4k (+0.3%)`。
 * **處置與同步**：✅ 確認無退化並已依使用者指示執行 `python tools/sync_classical_old.py --sync` 同步至 [`classical_old/`](../classical_old/)，作為後續 `Wave 5-1`（RFP / NMP 對齊）對照基準。
+
+---
+
+## Wave 5-1：W2 — RFP 與 NMP 純 HCE 對齊（2026-12-13 — ❌ 已回退至 Wave 5-0）
+
+> **對照基準**：`Wave 5-0` [`classical_old/`](../classical_old/)。完整診斷與分析同步紀錄於 [`SEARCH_ANTI_HOLLOWING_PLAN_20261213.md`](SEARCH_ANTI_HOLLOWING_PLAN_20261213.md) §五。
+
+### 1. 改動摘要
+* [`constants.py`](constants.py)：`RFP_MAX_DEPTH: 16→8`、`NMP_VERIFICATION_DEPTH: 16→12`、`NMP_EVAL_MARGIN_MAX: 4→3`、`NMP_R_BASE: 7→4`、`NMP_R_DIV: 3→4`。
+* [`search.py`](search.py)：RFP 新增 `side_non_pawn_count > 0` 護欄並修正 `d=1, improving=True` 零邊界；NMP 入口改為 `tt_refined_eval >= beta and static_score >= nmp_threshold`。
+
+### 2. 診斷與實戰結果（雙軌一致否定）
+* **`diagnostics.long_warm_bench`**：`48×24 @ D13` `Total = +19.74%`（`gm=1.1739`）；`16×24 @ 300k` 深度 `18.19 → 17.38`（`paired Δd = -0.810 ± 0.136`, `NPS +0.2%`）；240 戰術 EPD `159→158/240 (D12)`, `170→171/240 (300k)`；154 要塞 EPD `7→8/154 (D12)`, `14→8/154 (300k)`；冷態 48 題 `D12` `24→25/48 (+6.7% n)`（前 36 題 `22→24/36, +13.9% n`）。
+* **外部基準（`MyEngine 500ms vs SF11 250ms`）**：
+  * **Wave 5-0**（`match_sf11_w50_250ms.pgn`, 648 局 / 324 對）：`86W 378D 184L`（**`42.44%`, `-52.95 ± 15.93 Elo`**），Penta `[19, 114, 139, 50, 2]`，Depth `21.24 vs 18.34`（`445.5k vs 369.5k n`），敗局中 SF11 先見 `≥+1.50` 為 `172/185`（lag `13.23` plies）。
+  * **Wave 5-1**（`match_sf11_w51_250ms.pgn`, 700 局 / 350 對）：`81W 373D 246L`（**`38.21%`, `-83.46 ± 17.44 Elo`**），Penta `[44, 126, 137, 37, 6]`，Depth `20.46 vs 18.41`（`434.8k vs 363.9k n`），敗局中 SF11 先見 `≥+1.50` 為 `233/246`（lag `12.80` plies）。
+  * **差值**：**`-30.5 ± 23.6 Elo`**（`z = -2.53, p = 0.011`；`LL` 由 `19` 升至 `44`）。
+* **Stash 37.0（`MyEngine 500ms vs Stash 250ms`, `match_stash_w51_250ms.pgn`, 128 局）**：`41W 70D 17L`（`59.38%`, `+65.92 ± 39.08 Elo`），Depth `20.51 vs 17.63`。
+* **Colab 新舊自對弈（`2T 500 ms/move`, `--sprt-elo0 0 --sprt-elo1 5`）**：
+  * `copy.ipynb`：516 局（258 對）`63W 362D 91L`（`47.29%`, **`-18.9 ± 16.3 Elo`**, `LLR = -1.77`）。
+  * `main.ipynb`：530 局（265 對）`64W 386D 80L`（`48.49%`, **`-10.5 ± 15.4 Elo`**, `LLR = -1.17`）。
+  * **合併 1,046 局（523 對）**：`127W 748D 171L`（`47.90%`, **`-14.6 ± 11.2 Elo`**, `LLR ≈ -2.94` 達 H0 拒絕水準）。
+* **處置結論**：❌ **已完整回退至 `Wave 5-0` 基準**（還原 `constants.py`、`search.py`、`tuner/constants_snapshot.py` 與 `tests/test_search_core_contracts.py`，移除 `tests/test_search_wave5_1_rfp_nmp.py`），確認 `classical/` 與 `classical_old/` 邏輯完全一致；後續聚焦於「虛深 / 戰術漏算」取證（如 Game 4 / Game 39 的 LMR 過度減深與 `mate=0 vs 65`），而非粗放放寬 RFP/NMP 付出 `-0.8 ply` 深度代價。
 
