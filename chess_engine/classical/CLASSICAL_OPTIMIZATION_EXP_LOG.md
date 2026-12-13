@@ -46,6 +46,7 @@
 | **Wave 4-16 (`SF11 Threats 對齊`)** | 2026-12-11 | 單軸對齊 SF11 `÷ 2.08` 威脅權重：`THREAT_SAFE_PAWN [83,45]`、`THREAT_HANGING [33,17]`、`THREAT_PAWN_PUSH [23,19]`、`THREAT_RESTRICTED_PIECE [3,3]`、`THREAT_SLIDER_ON_QUEEN [28,9]`、`THREAT_KNIGHT_ON_QUEEN [8,6]` | 0-ply vs SF11 HCE（200 局）：`ctrl 52.75%` → **`56.00% (+41.9 Elo)`**；0-ply vs `Old_HCE`（1,000 局）：`502W-97D-401L (55.05%)`, `+35.2 ± 20.6 Elo`, Penta `[53,39,264,42,102]` | `unittest` **55/55 OK**；`pytest` **59 passed**；**Colab `2T 300k n, TT 64 MB` 4,562 局（2,281 對）`833W-2992D-737L`（`51.05%`, `Elo=+7.31 ± 5.91`, CI `[+1.71,+12.92]`, `SPRT[0,+5]=+2.95 H1 ✅`）；已同步 [`classical_old/`](../classical_old/)** | ✅ **SPRT H1 通過 & 已同步基準** |
 | **Wave 4-17 (`SF11 King Safety` + Notebook 規範對齊)** | 2026-12-12 | 單軸對齊 SF11 王安全係數（`KING_ATTACK_WEIGHTS[B/Q]`、`SAFE_CHECK_*`、`KING_DANGER_{UNSAFE_CHECK,BLOCKERS,OFFSET}`、`FLANK_ATTACKS`）；同步升級 `texel_tuner_runner.ipynb`（強制 `STATIC_FEATURES_ONLY=True`、`USE_SF_LABELS="auto"`） | **0-ply vs Wave 4-16 `Old_HCE`（2,000 局）**：`853W-192D-955L (47.45%)`, **`-17.7 ± 14.5 Elo`**（CI `[-32.2, -3.2]`）, Penta `[127,79,653,51,90]`；差異 `84.2%`, `MAE=17.16 cp`, `r=0.99873`, 分歧率 `5.0%` | `unittest` **90/90 OK**；`pytest` **24 passed**；**依使用者指示回退 9 組王安全常數至 Wave 4-16，僅保留 `texel_tuner_runner.ipynb` 升級** | ❌ **已回退 (REVERTED，保留 Notebook 升級)** |
 | **Wave 4-18 (`Non-PV Move-1 cut_node 修復`)** | 2026-12-12 | 補完 E72 與 SF19 Step 19 語意：[`search.py`](search.py#L2124) 首步改傳 `_b_false() if is_pv else (not cut_node)`（修正 Non-PV All-node 首步硬寫 `_b_false()` 中斷 `Cut<->All` 交替、封鎖 NMP 與 TT cut_node 檢查的缺陷） | 相對 `Wave 4-16` 基準：`48×24 D13` `Total=+1.81%`（`Early -4.48%` / `Mid +5.26%` / `Late +5.14%`）；`16×24 300k` `Δd=+0.029 ± 0.139`；D12 戰術 `152→156/240 (+4)`、300k 戰術 `172→175/240 (+3)` | **72 passed**；`warnings=0`；**Colab `2T 500 ms/move, TT 64 MB` 162 局（81 對）`18W-114D-30L`（`46.3%`, `Elo=-25.8 ± 29.0`, `SPRT[0,+5] LLR=-0.73`）**；依使用者指示回退至 `Wave 4-16` 基準準備調參 | ❌ **已回退 (REVERTED)** |
+| **Wave 4-19 (`靜態 HCE 再校準 + Codegen 保護`)** | 2026-12-13 | 基於 `Wave 4-16` 啟動 `STATIC_FEATURES_ONLY=True` + `SF_LAMBDA=0.15` 靜態調參，接納 5 區（`6f_material`, `6a_knight`, `6e_pawn`, `2b_outposts_coordination`, `8_nbrq_joint_polish`，共 11 組常數）；修復 [`generate_tunable_eval.py`](../../tuner/codegen/generate_tunable_eval.py) raw-pointer 保護與超參數收斂 | 累計相對 `Wave 4-16`：Material (`N/B/Q MG`, `N/B/R/Q EG`)、PST (`118/384 MG`, `102/384 EG`)、`BISHOP_PAIR`、`OUTPOST_*`、`MINOR_BEHIND_PAWN`、`ROOK_ON_QUEEN_FILE`、`KING_PROTECTOR`；Block 8+累計 holdout `z=-27.85`、`val_pgn z=-19.67` | `unittest` **91/91 OK**、`pytest` **24 passed**；**Colab `2T 500 ms/move, TT 64 MB` 5,660 局（2,830 對）`898W-3927D-835L`（`50.56%`, Penta `[40,586,1524,631,49]`, `Elo=+3.87 ± 4.77`, `SPRT[-5,0]=+5.38 H1 ✅`, `SPRT[-3,+3]=+3.92 H1 ✅`, `SPRT[0,+5]=+1.15`）**；依指示已同步 [`classical_old/`](../classical_old/) | ✅ **已接納（[-5,0] / [-3,+3] H1）& 已同步基準** |
 
 ---
 
@@ -1794,4 +1795,41 @@
   * 跑至 **162 局（81 對）**：**`New 75.0 - 87.0 Old`（`18W - 114D - 30L`，勝率 `46.3%`）**
   * **Elo 差距**：**`-25.8 ± 29.0`**、**`SPRT[0, +5] LLR = -0.73`**
 * **處置結論**：❌ **初期實戰表現明顯偏弱，依使用者指示完整回退 [`search.py`](search.py#L2124) 與測試合約至 `Wave 4-16` 基準**（[`classical/`](.) 與 [`classical_old/`](../classical_old/) 保持完全一致），並進入靜態／對局 HCE 調參階段。
+
+---
+
+## Wave 4-19：靜態 HCE 再校準（`6f+6a+6e+2b+8`）、`generate_tunable_eval` 修復與基準同步（2026-12-13 — ✅ 已同步基準）
+
+> **對照基準**：`Wave 4-16` [`classical_old/`](../classical_old/)。在對齊 SF11 威脅權重（`THREAT_*`）後，於 [`tuner/texel_tuner_runner.ipynb`](../../tuner/texel_tuner_runner.ipynb) 以 `STATIC_FEATURES_ONLY = True`、`USE_SF_LABELS = "auto"`（`SF_LAMBDA = 0.15`, `K_sf = 0.747`）對 66 組純靜態特徵實施第一輪再校準，接納 5 區候選並經 5,660 局對戰驗證無退化微升後同步基準。
+
+### 1. 本輪接納區塊與 11 組常數變化（vs `Wave 4-16`）
+* **已套用 5 個區塊**：
+  1. `block6f_material`（`PASS` ✅）
+  2. `block6a_knight`（`PASS` ✅）
+  3. `block6e_pawn`（`PASS` ✅）
+  4. `block2b_outposts_coordination`（`PASS` ✅）
+  5. `block8_nbrq_joint_polish`（`CAUTION`：holdout `z=-27.85`、`val_pgn z=-19.67` 且 `castling!=0 z=-2.91` 雙向大勝，僅 `val_zurichess z=+3.62` / `castling!=0 z=+12.20`；手動確認套用）
+* **11 組變動明細（[`constants.py`](constants.py) & [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)）**：
+  * `MG_MATERIAL_VALUES`：`[100, 358, 366, 562, 1179, 0] → [100, 359, 365, 562, 1182, 0]`
+  * `EG_MATERIAL_VALUES`：`[117, 419, 435, 695, 1315, 0] → [117, 416, 437, 702, 1322, 0]`
+  * `PST_MG`：`118/384`（`L1=170`, 範圍 `[-5, +5]`）、`PST_EG`：`102/384`（`L1=112`, 範圍 `[-2, +2]`）
+  * `BISHOP_PAIR_BONUS`：`[9, 14] → [10, 13]`、`REACHABLE_OUTPOST_BONUS`：`[13, 6] → [12, 6]`
+  * `OUTPOST_BONUS_KNIGHT`（4 格微調：`+1/-1/-1/-1`）、`OUTPOST_BONUS_BISHOP`（`[2,1]: 6→5`）
+  * `MINOR_BEHIND_PAWN`：`[6, 19] → [5, 18]`、`ROOK_ON_QUEEN_FILE`：`[4, 3] → [3, 3]`、`KING_PROTECTOR`：`[1, 1] → [2, 1]`
+* **本輪未接納區塊診斷（作為 Wave 4-20 第二輪超參數修正依據）**：
+  * `4a` 兵型（`REJECT`）：三驗證集全體大勝（holdout `z=-10.15`, `val_pgn z=-10.46`, `val_zurichess z=-17.58`），唯一崩潰為 `CONNECTED_BONUS_EG` 拖垮三邊 `pure king+pawns`（`+15.24 / +7.90 / +13.39`）→ 須改用 Section 10 拆分跑 `block4a_pawn_penalties` + `block4a_connected_mg`。
+  * `1a` 通路兵（`CAUTION`：holdout `-4.38`、`val_pgn -5.67`，但 `zurichess +16.52`）、`6b_bishop`（`holdout -11.21, val_pgn -8.72, zurichess +8.18`）、`6c_rook`（`-14.88 / -3.36 / -7.54`，`val_pgn castling +4.42`）、`6d_queen`（`-25.94 / -20.49 / -3.94`，`zurichess castling +5.44`）。
+  * 真退步拒絕：`3` 機動性（`val_pgn +3.89`, `zurichess +4.33`）、`5b` 兵盾/王PST（`val_pgn +3.38`, `castling +5.84`）、`7b` 主動權（`val_pgn +0.33`, `phase=0 +11.53`）；無操作：`1d`/`1e`（`NO-OP`）。
+
+### 2. 工具修復、本地測試與 Colab 對戰驗收
+* **Codegen 修復（`1bece1d`）**：修復 [`tuner/codegen/generate_tunable_eval.py`](../../tuner/codegen/generate_tunable_eval.py) 於 M5/M6 raw-pointer `@njit_sig` 下重建 `tunable_eval.py` 會產生 `eval_weights=None, theta` `SyntaxError` 的問題，補上 raw-pointer eval 保護與寫前 `ast.parse` 檢查；[`tests/test_tunable_eval_parity.py`](../../tests/test_tunable_eval_parity.py) 新增 `test_codegen_build_produces_valid_python_and_preserves_mirror`。
+* **單元測試**：
+  * `unittest`（`test_texel_parameterization`, `test_endgame_conformance`, `test_tunable_eval_parity`, `test_runtime_eval_weights`, `test_phase4_sf11_alignment`）：**91 / 91 OK（`48.459s`）**
+  * `pytest tests/test_search_core_contracts.py -q`：**24 passed（`85.78s`）**
+* **Colab 實戰對戰（`2T 500 ms/move, TT 64 MB`, `--sprt-elo0 0 --sprt-elo1 5`）**：
+  * **5,660 局（2,830 對換先）**：**`New 2861.5 - 2800.5 Old`**（**`898W - 3927D - 835L`**，勝率 **`50.56%`**，淨勝 `+63` 局）
+  * **Pentanomial `[LL, LD, DD/WL, WD, WW]`**：**`[40, 586, 1524, 631, 49]`**（`WW=49 > LL=40`、`WD=631 > LD=586`）
+  * **Elo 差距**：Penta **`+3.87 ± 4.77`**（95% CI **`[-0.90, +8.64]`**）；WDL `+3.87 ± 5.01`（前半 `51.31%`、後半 `49.81%`）
+  * **多區間 SPRT LLR**（`tools.match_core.SPRTTest`）：**`[-5, 0] = +5.38 H1 ✅`**、**`[-3, +3] = +3.92 H1 ✅`**、`[-2, +2] = +2.61`、`[-1, +3] = +1.94`、`[0, +5] = +1.15`、`[0, +10] = -1.91`
+* **處置與同步**：✅ **依使用者明確指示將 Wave 4-19 成果同步至 [`classical_old/`](../classical_old/)**（`--sync` 更新 `constants.py`、清除 `291` 個過時快取檔，`--diff` 完全一致），並微調 [`tuner/texel_tuner_runner.ipynb`](../../tuner/texel_tuner_runner.ipynb) 第二輪超參數作為後續 Wave 4-20 起點。
 
