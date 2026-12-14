@@ -52,9 +52,9 @@ def _load_params_json(path: Path) -> dict[str, int]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(data, dict):
         keys = (
-            ("theta_int", "theta", "best_theta_int", "best_theta")
+            ("theta_int", "averaged_params", "significant_params", "theta", "best_theta_int", "best_theta")
             if path.name.startswith("latest")
-            else ("best_theta_int", "theta_int", "theta", "best_theta")
+            else ("best_theta_int", "averaged_params", "significant_params", "theta_int", "theta", "best_theta")
         )
         for key in keys:
             if isinstance(data.get(key), dict):

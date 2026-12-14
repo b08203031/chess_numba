@@ -8,6 +8,7 @@ step_c, spsa_r_end)``.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Dict, Sequence, Tuple
 
 from tune_eval_match.eval_weights import (
@@ -17,6 +18,21 @@ from tune_eval_match.eval_weights import (
 )
 
 ParamSpec = Tuple[float, float, float, float, float]  # fallback, lo, hi, c, r_end
+ASYNC_CANONICAL_R_END = 0.002
+
+
+@dataclass(frozen=True)
+class EvalParamSpec:
+    """Metadata view compatible with tune_search's registry specs."""
+
+    name: str
+    default: int
+    minimum: float
+    maximum: float
+    step: float
+    batch_r_end: float
+    canonical_r_end: float
+    runtime_index: int
 
 # ---------------------------------------------------------------------------
 # Master parameter specification registry (covers all EW indices 0..98)
@@ -130,6 +146,36 @@ ALL_PARAM_SPECS: Dict[str, ParamSpec] = {
     "PASSED_RANK5_EG": (102, 20, 180, 6, 2.0),
     "PASSED_RANK6_MG": (126, 40, 250, 10, 2.0),
     "PASSED_RANK6_EG": (95, 30, 220, 8, 2.0),
+    # --- Pieces & Coordination & Initiative (99..127) ---
+    "KING_PROTECTOR_MG": (2, 0, 12, 1, 2.0),
+    "KING_PROTECTOR_EG": (1, 0, 12, 1, 2.0),
+    "MINOR_BEHIND_PAWN_MG": (5, 0, 30, 2, 1.5),
+    "MINOR_BEHIND_PAWN_EG": (18, -5, 35, 2, 1.5),
+    "BISHOP_PAWNS_PENALTY_MG": (0, 0, 15, 1, 2.0),
+    "BISHOP_PAWNS_PENALTY_EG": (3, 0, 15, 1, 2.0),
+    "LONG_DIAGONAL_BISHOP_MG": (22, 0, 50, 3, 1.5),
+    "LONG_DIAGONAL_BISHOP_EG": (8, -5, 35, 2, 1.5),
+    "TRAPPED_ROOK_MG": (13, 0, 50, 3, 1.5),
+    "TRAPPED_ROOK_EG": (1, -5, 30, 2, 1.5),
+    "ROOK_ON_QUEEN_FILE_MG": (3, 0, 20, 1, 2.0),
+    "ROOK_ON_QUEEN_FILE_EG": (3, 0, 20, 1, 2.0),
+    "WEAK_QUEEN_MG": (21, 0, 55, 3, 1.5),
+    "WEAK_QUEEN_EG": (2, 0, 30, 2, 1.5),
+    "REACHABLE_OUTPOST_MG": (12, 0, 35, 2, 1.5),
+    "REACHABLE_OUTPOST_EG": (6, 0, 25, 2, 1.5),
+    "BISHOP_PAIR_BONUS_MG": (10, 0, 60, 3, 1.5),
+    "BISHOP_PAIR_BONUS_EG": (13, 0, 70, 4, 1.5),
+    "BISHOP_PAIR_PAWN_SCALE_MG": (17, 0, 60, 3, 1.5),
+    "BISHOP_PAIR_PAWN_SCALE_EG": (32, 0, 80, 4, 1.5),
+    "ROOK_ON_SEMI_OPEN_MG": (16, 0, 40, 2, 1.5),
+    "ROOK_ON_SEMI_OPEN_EG": (2, 0, 30, 2, 1.5),
+    "ROOK_ON_OPEN_MG": (30, 5, 65, 3, 1.5),
+    "ROOK_ON_OPEN_EG": (18, 0, 45, 2, 1.5),
+    "KING_PAWN_DIST_PENALTY_EG": (-5, -20, 0, 1, 2.0),
+    "INITIATIVE_OFFSET_MG": (-76, -150, 0, 8, 1.5),
+    "INITIATIVE_OFFSET_EG": (-48, -120, 0, 6, 1.5),
+    "INITIATIVE_PASSED_WEIGHT_EG": (7, 0, 30, 2, 1.5),
+    "INITIATIVE_PAWN_WEIGHT_EG": (4, 0, 25, 2, 1.5),
 }
 
 
@@ -276,6 +322,106 @@ BLOCK_PASSED_RANK = _block([
     "PASSED_RANK6_EG",
 ])
 
+BLOCK_PIECES = _block([
+    "KING_PROTECTOR_MG",
+    "KING_PROTECTOR_EG",
+    "MINOR_BEHIND_PAWN_MG",
+    "MINOR_BEHIND_PAWN_EG",
+    "BISHOP_PAWNS_PENALTY_MG",
+    "BISHOP_PAWNS_PENALTY_EG",
+    "LONG_DIAGONAL_BISHOP_MG",
+    "LONG_DIAGONAL_BISHOP_EG",
+    "TRAPPED_ROOK_MG",
+    "TRAPPED_ROOK_EG",
+    "ROOK_ON_QUEEN_FILE_MG",
+    "ROOK_ON_QUEEN_FILE_EG",
+    "WEAK_QUEEN_MG",
+    "WEAK_QUEEN_EG",
+    "REACHABLE_OUTPOST_MG",
+    "REACHABLE_OUTPOST_EG",
+    "BISHOP_PAIR_BONUS_MG",
+    "BISHOP_PAIR_BONUS_EG",
+    "BISHOP_PAIR_PAWN_SCALE_MG",
+    "BISHOP_PAIR_PAWN_SCALE_EG",
+    "ROOK_ON_SEMI_OPEN_MG",
+    "ROOK_ON_SEMI_OPEN_EG",
+    "ROOK_ON_OPEN_MG",
+    "ROOK_ON_OPEN_EG",
+])
+
+BLOCK_INITIATIVE = _block([
+    "KING_PAWN_DIST_PENALTY_EG",
+    "INITIATIVE_OFFSET_MG",
+    "INITIATIVE_OFFSET_EG",
+    "INITIATIVE_PASSED_WEIGHT_EG",
+    "INITIATIVE_PAWN_WEIGHT_EG",
+])
+
+BLOCK_HCE_KS_SPACE = _block([
+    "KING_ATTACK_WEIGHT_N",
+    "KING_ATTACK_WEIGHT_B",
+    "KING_ATTACK_WEIGHT_R",
+    "KING_ATTACK_WEIGHT_Q",
+    "SAFE_CHECK_QUEEN",
+    "SAFE_CHECK_ROOK",
+    "SAFE_CHECK_BISHOP",
+    "SAFE_CHECK_KNIGHT",
+    "KING_DANGER_WEAK_SQ",
+    "KING_DANGER_UNSAFE_CHECK",
+    "KING_DANGER_BLOCKERS",
+    "KING_DANGER_ATTACK_ON_KING_SQ",
+    "KING_DANGER_NO_QUEEN",
+    "KING_DANGER_NO_QUEEN_ROOKLESS",
+    "KING_DANGER_KNIGHT_DEF",
+    "KING_DANGER_OFFSET",
+    "KING_DANGER_THRESHOLD",
+    "KING_DANGER_OUT_MG_NUM",
+    "KING_DANGER_OUT_EG_NUM",
+    "SPACE_THRESHOLD",
+    "SPACE_BONUS_DIVISOR",
+    "SPACE_SCALE_DIVISOR",
+])
+
+BLOCK_HCE_ENDGAME_PASSED = {
+    **BLOCK_PASSED,
+    **BLOCK_PASSED_RANK,
+    **BLOCK_INITIATIVE,
+}
+
+BLOCK_HCE_MATERIAL_IMB = {
+    **BLOCK_MATERIAL,
+    **_block(["IMBALANCE_DIVISOR", "TEMPO_BONUS"]),
+}
+
+BLOCK_HCE_CORE_ASYNC = _block([
+    "KING_ATTACK_WEIGHT_N",
+    "KING_ATTACK_WEIGHT_B",
+    "KING_ATTACK_WEIGHT_R",
+    "KING_ATTACK_WEIGHT_Q",
+    "SAFE_CHECK_QUEEN",
+    "SAFE_CHECK_ROOK",
+    "SAFE_CHECK_BISHOP",
+    "SAFE_CHECK_KNIGHT",
+    "KING_DANGER_OUT_MG_NUM",
+    "KING_DANGER_OUT_EG_NUM",
+    "KING_DANGER_THRESHOLD",
+    "SPACE_BONUS_DIVISOR",
+    "SPACE_SCALE_DIVISOR",
+    "MINOR_BEHIND_PAWN_MG",
+    "MINOR_BEHIND_PAWN_EG",
+    "TRAPPED_ROOK_MG",
+    "TRAPPED_ROOK_EG",
+    "KING_PROTECTOR_MG",
+    "KING_PROTECTOR_EG",
+    "BISHOP_PAIR_BONUS_MG",
+    "BISHOP_PAIR_BONUS_EG",
+    "WEAK_QUEEN_MG",
+    "PASSED_PATH_SAFE_NONE_ATTACK",
+    "PASSED_DYNAMICS_MULT",
+    "IMBALANCE_SCALE_MG",
+    "THREAT_SAFE_PAWN_MG",
+])
+
 BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
     "threats_mg": BLOCK_THREATS_MG,
     "threats_eg": BLOCK_THREATS_EG,
@@ -288,9 +434,21 @@ BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
     "passed_rank": BLOCK_PASSED_RANK,
     "material": BLOCK_MATERIAL,
     "imbalance": BLOCK_IMBALANCE,
+    "pieces": BLOCK_PIECES,
+    "initiative": BLOCK_INITIATIVE,
+    "hce_ks_space": BLOCK_HCE_KS_SPACE,
+    "hce_pieces": BLOCK_PIECES,
+    "hce_endgame_passed": BLOCK_HCE_ENDGAME_PASSED,
+    "hce_material_imb": BLOCK_HCE_MATERIAL_IMB,
+    "hce_core_async": BLOCK_HCE_CORE_ASYNC,
 }
 
 BLOCK_ORDER = (
+    "hce_core_async",
+    "hce_ks_space",
+    "hce_pieces",
+    "hce_endgame_passed",
+    "hce_material_imb",
     "threats_mg",
     "threats_eg",
     "king_weights",
@@ -301,6 +459,8 @@ BLOCK_ORDER = (
     "imbalance",
     "passed_rank",
     "material",
+    "pieces",
+    "initiative",
 )
 
 # Active block for SPSA (mutated by set_active_block / select_custom_params)
@@ -360,6 +520,36 @@ def step_c(name: str) -> float:
 
 def r_end(name: str) -> float:
     return float(EVAL_MATCH_PARAMS[name][4])
+
+
+def async_c_end(name: str) -> float:
+    """Fishtest async SPSA terminal perturbation amplitude ``c_end``."""
+    return float(ALL_PARAM_SPECS[name][3])
+
+
+def async_r_end(name: str) -> float:
+    """Fishtest async SPSA canonical step ratio ``r_end`` (0.002)."""
+    if name not in ALL_PARAM_SPECS:
+        raise KeyError(f"Unknown eval param: {name}")
+    return float(ASYNC_CANONICAL_R_END)
+
+
+def get_spec(name: str, constants_module=None) -> EvalParamSpec:
+    """Return full parameter spec with live default read from ``constants_module``."""
+    if name not in ALL_PARAM_SPECS or name not in EVAL_PARAM_INDEX:
+        raise KeyError(f"Unknown eval param: {name}")
+    _d, lo, hi, c, batch_r = ALL_PARAM_SPECS[name]
+    live = params_from_weights(default_eval_weights(constants_module), [name])[name]
+    return EvalParamSpec(
+        name=name,
+        default=int(live),
+        minimum=float(lo),
+        maximum=float(hi),
+        step=float(c),
+        batch_r_end=float(batch_r),
+        canonical_r_end=float(ASYNC_CANONICAL_R_END),
+        runtime_index=int(EVAL_PARAM_INDEX[name]),
+    )
 
 
 def clip_params_float(params: dict) -> dict:

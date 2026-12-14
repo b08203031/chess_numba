@@ -1,46 +1,57 @@
 # 對局式 HCE 評估權重 SPSA (`tune_eval_match/`)
 
 本目錄負責 **Classical HCE 非靜態／搜尋耦合評估權重的單進程共享 JIT 對局式 SPSA**。
-靜態 Texel 調參難以避免 qsearch 視界偏差的項目（威脅 `THREAT_*`、王安全 `KING_DANGER_*`/`SAFE_CHECK_*`/`KING_ATTACK_WEIGHTS`、空間 `SPACE_*`、不平衡 `IMBALANCE_*`、通路兵動態項等）統一透過 `SearchContext.eval_weights` 進行實戰對局調優。
+靜態 Texel 調參難以避免 qsearch 視界偏差與殘局交互影響的項目（威脅 `THREAT_*`、王安全 `KING_DANGER_*`/`SAFE_CHECK_*`/`KING_ATTACK_WEIGHTS`、空間 `SPACE_*`、子力協調 `Pieces`、不平衡 `IMBALANCE_*`、通路兵動態項與 `Initiative` 等）統一透過 `SearchContext.eval_weights` 進行實戰對局調優。
 
 ---
 
 ## 1. 為什麼使用單進程共享 JIT？
 
 * Numba `@njit` 會凍結模組層級的全域常數，若每回合重開 UCI 子進程將重新編譯或產生跨進程負擔。
-* `SearchContext.eval_weights`（長度 `128` 的 `np.int32[::1]` StructRef 欄位）在 `nopython` 下為**即時可變陣列**；整個 SPSA 僅編譯一次機器碼，透過 `ThreadPoolExecutor` 平行進行多對換先對局（Numba 釋放 GIL），回合間僅更新 `eval_weights` 並重置 TT/歷史表。
+* `SearchContext.eval_weights`（長度 **`128`** 的 `np.int32[::1]` StructRef 欄位，`0..127` 全滿掛載）在 `nopython` 下為**即時可變陣列**；整個 SPSA 僅編譯一次機器碼，透過 `ThreadPoolExecutor` 平行進行換先對局（Numba 釋放 GIL），更新權重時同步使 `material_table` 與 `pawn_table` 失效（無過期快取殘留）。
 
 ---
 
-## 2. 可調參數區塊 (`--block`) 與 `EVAL_PARAM_INDEX`（0..98）
+## 2. Fishtest Async HCE SPSA（`--async-spsa`，預設推薦） vs 批次 L1/L2
 
-所有參數預設值一律從現行 `chess_engine/classical/constants.py` **即時讀取**（不再寫死過時快照），並支援 `--params P1,P2,...` 自訂任意子集。
+| 模式 | 每次更新局數 | 學習率尺度 (`r_end`) | 適用場景 |
+| :--- | :---: | :---: | :--- |
+| **`--async-spsa`（推薦）** | **2 局（1 對換先）** | **Fishtest `0.002 × r_scale`** | 8 核心長程 `20k–50k` 對優化（無 Winner's Curse、ThreadPool 零等待滿載、可隨時 `--resume`） |
+| **傳統批次 L1/L2** | `300–500` 局 | `1.5–2.0` | 小規模快速掃描＋保留開局集 SPRT 門檻驗證 |
+
+---
+
+## 3. 可調參數區塊 (`--block`) 與 `EVAL_PARAM_INDEX`（0..127 全滿）
+
+所有參數預設值一律從現行 `chess_engine/classical/constants.py` **即時讀取**，並支援 `--params P1,P2,...` 自訂任意子集。
+
+### Async HCE 策展組合包（推薦）
 
 | `--block` | 維度 | 內容說明 |
 | :--- | ---: | :--- |
-| `threats_mg` *(預設)* | 17 | 全中局威脅權重（`THREAT_SAFE_PAWN_MG`、`BY_MINOR_*_MG`、`BY_ROOK_*_MG`、`BY_KING_MG`、`HANGING_MG`、`PAWN_PUSH_MG`、`*_ON_QUEEN_MG`、`RESTRICTED_PIECE_MG`） |
+| **`hce_core_async`** | 26 | **核心交叉組合包（首選）**：高槓桿 `KING_ATTACK_WEIGHT_*`、`SAFE_CHECK_*`、`KING_DANGER_OUT_{MG,EG}_NUM`、`SPACE_*`、`MINOR_BEHIND_PAWN`、`TRAPPED_ROOK`、`KING_PROTECTOR`、`BISHOP_PAIR_BONUS`、`WEAK_QUEEN_MG`、通路兵與 `IMBALANCE_SCALE_MG`、`THREAT_SAFE_PAWN_MG` |
+| `hce_ks_space` | 22 | 完整王安全（攻擊權重、安全將軍、danger 係數與二次輸出尺度）＋空間（`SPACE_THRESHOLD/BONUS/SCALE`） |
+| `hce_pieces` / `pieces` | 24 | 12 組棋子與協調特徵（`KING_PROTECTOR`、`MINOR_BEHIND_PAWN`、`BISHOP_PAWNS_PENALTY`、`LONG_DIAGONAL_BISHOP`、`TRAPPED_ROOK`、`ROOK_ON_QUEEN_FILE`、`WEAK_QUEEN`、`REACHABLE_OUTPOST`、`BISHOP_PAIR_BONUS/PAWN_SCALE`、`ROOK_ON_SEMI_OPEN/OPEN`） |
+| `hce_endgame_passed` | 23 | `passed` (10) ＋ `passed_rank` (8) ＋ `initiative` (5：`KING_PAWN_DIST_PENALTY_EG` 與 `INITIATIVE_*`) |
+| `hce_material_imb` | 12 | `MAT_{N,B,R,Q}_{MG,EG}` ＋ `IMBALANCE_{DIVISOR,SCALE_MG,SCALE_EG}` ＋ `TEMPO_BONUS` |
+
+### 單模組細分區塊
+
+| `--block` | 維度 | 內容說明 |
+| :--- | ---: | :--- |
+| `threats_mg` *(預設)* | 17 | 全中局威脅權重 |
 | `threats_eg` | 17 | 全殘局威脅權重 |
 | `threats` | 34 | 完整威脅表（`threats_mg` + `threats_eg`） |
-| `king_weights` | 11 | 高槓桿王安全權重與輸出尺度（`KING_ATTACK_WEIGHT_{N,B,R,Q}`、`NO_QUEEN`、`NO_QUEEN_ROOKLESS`、`OUT_MG/EG_NUM`、`THRESHOLD`、`EG_SAFETY_SCALE`、`FLANK_ATTACK_NUM`） |
+| `king_weights` | 11 | 高槓桿王安全權重與輸出尺度 |
 | `g4` | 14 | `TEMPO_BONUS`、`SAFE_CHECK_*`、`KING_DANGER_*`（含 `NO_QUEEN_ROOKLESS`） |
 | `a` | 14 | 王翼攻防、盾回授、`PAWNLESS_FLANK`、`FLANK_ATTACKS`、`KING_DANGER_OUT_*`、`SHELTER_BASE_*`、`BLOCKED_STORM*` |
 | `space` | 3 | `SPACE_THRESHOLD`、`SPACE_BONUS_DIVISOR`、`SPACE_SCALE_DIVISOR` |
 | `passed` | 10 | 通路兵路徑安全、動態乘數/偏置、王距與邊線加成 |
 | `passed_rank` | 8 | 通路兵第 3–6 線 MG/EG 獎勵 |
-| `material` | 10 | `MAT_{N,B,R,Q}_{MG,EG}` + `IMBALANCE_SCALE_{MG,EG}` |
-| `imbalance` | 3 | `IMBALANCE_DIVISOR`、`IMBALANCE_SCALE_MG`、`IMBALANCE_SCALE_EG` |
+| `pieces` / `initiative` | 24 / 5 | 棋子協調（`99..122`）與王兵距離／Initiative（`123..127`） |
+| `material` / `imbalance` | 10 / 3 | `MAT_{N,B,R,Q}_{MG,EG}` ＋不平衡多項式尺度與除數 |
 
-執行 `python tune_eval_match/spsa_match.py --list-blocks` 可列出全部區塊與現行即時預設值。
-
----
-
-## 3. 預設三階段協同協議（L1 → L2 → 400k 最終確認）
-
-| 階段 | 預設設定 | 關鍵設計 |
-| :--- | :--- | :--- |
-| **L1 擾動搜尋** | `500` games @ `80,000` nodes (`-c 8`, `--adjudicate`) | 固定獨立 `opening_seed` 洗牌 `data/openings.epd`（34,700 局），每輪依序推進 `opening_offset` 不重複開局 |
-| **L2 階段驗收** | 每 `10` iter，對上 `best` 至多 `500` games @ `200,000` nodes | 使用獨立 **25% 保留開局集 (`l2_holdout`)** 與窗口後半平均候選 (`--l2-candidate tail`)；支援分批輸出 Elo±95% CI、`--l2-early-trash`（150 局 `<0.45` 早退）、可選 `--l2-sprt`，預設門檻 `score >= 0.510` |
-| **最終確認** | `400,000` nodes 雙線 SPRT | 使用 [`tools/run_eval_param_match.py`](../tools/run_eval_param_match.py)（或將候選寫入 `constants.py` 後跑 [`tools/tournament.py`](../tools/tournament.py)）對戰基準 `classical_old`，檢驗 `SPRT[0, 10]` 與 `SPRT[-3, 3]` |
+執行 `python -m tune_eval_match.spsa_match --list-blocks` 可列出全部區塊與現行即時預設值。
 
 ---
 
@@ -48,38 +59,42 @@
 
 ```bash
 # 0. 查看區塊與即時預設值（無需等待 JIT）
-python tune_eval_match/spsa_match.py --list-blocks
+python -m tune_eval_match.spsa_match --list-blocks
 
-# 1. 啟動 L1 + L2 Match-SPSA（範例：threats_mg）
-python -u tune_eval_match/spsa_match.py --block threats_mg \
-  --nodes 80000 --games 500 --l2-every 10 --l2-nodes 200000 --l2-games 500 \
-  --out-dir tournament_analysis/spsa_eval_threats_mg
+# 1. Fishtest Async HCE SPSA（8 核心對戰，推薦）
+python -u -m tune_eval_match.spsa_match --async-spsa --block hce_core_async \
+  --iters 40000 --schedule-iterations 40000 --nodes 80000 -c 8 --tt-mb 16 \
+  --r-scale 1.5 --spsa-a-ratio 0.1 --adjudicate \
+  --out-dir tournament_analysis/hce_core_v1
 
-# 中斷接續
-python -u tune_eval_match/spsa_match.py --block threats_mg \
-  --resume tournament_analysis/spsa_eval_threats_mg/checkpoint.json \
-  --out-dir tournament_analysis/spsa_eval_threats_mg
+# 中斷無縫續跑
+python -u -m tune_eval_match.spsa_match --async-spsa --block hce_core_async \
+  --iters 40000 --nodes 80000 -c 8 --r-scale 1.5 --adjudicate \
+  --out-dir tournament_analysis/hce_core_v1 --resume
 
-# 2. 最終 400k nodes 獨立 SPRT 確認（對戰現行或 classical_old 基準）
+# 2. 診斷與顯著門檻過濾候選產出（純 Python、免編譯、支援 Drive FUSE 斷行自動恢復與多路 Stouffer meta_z）
+python -m tune_eval_match.summarize_run tournament_analysis/hce_core_v1/spsa_log.jsonl \
+  --weight-mode linear --z-threshold 2.0 \
+  --out tournament_analysis/hce_core_v1/spsa_summary.json \
+  --out-candidate tournament_analysis/hce_core_v1/averaged_candidate.json \
+  --out-sig tournament_analysis/hce_core_v1/significant_candidate.json
+
+# 3. 獨立 SPRT 驗證（對戰現行或 classical_old 基準，0 重編譯）
 python -u tools/run_eval_param_match.py \
-  --params-json tournament_analysis/spsa_eval_threats_mg/best_params.json \
-  --baseline-old --nodes 400000 --games 2000 --sprt 0,10 --batch-games 50 \
-  --out tournament_analysis/verify_threats_mg_400k.json
+  --params-json tournament_analysis/hce_core_v1/significant_candidate.json \
+  --baseline-old --nodes 200000 --games 1000 --sprt 0,5 --batch-games 50 \
+  --out tournament_analysis/verify_hce_core_200k.json
 ```
 
 ---
 
-## 5. 輸出產物與回寫規範
+## 5. Colab 8 核心工作台、診斷 (`summarize_run.py`) 與回寫規範
 
-`--out-dir` 產出：
-* `spsa_log.jsonl`：每輪 L1（含 `drift_z`、`penta_plus`）與每次 L2 驗收紀錄。
-* `checkpoint.json` / `latest_params.json`：含浮點 `theta`、開局偏移量與 `rng_state`（擾動 ±1 序列的 RNG 狀態）以便無縫 `--resume`；`iter` 為「續跑時的下一輪」（已完成輪數），每次 L2 閘門結束後會立即強制存檔。舊版缺 `rng_state` 的 checkpoint 續跑時會以 `seed+iter` 重設 RNG 並印出警告，避免重播前幾輪擾動。
-* `run_match` 平行路徑若有對局拋例外，預設（`strict=True`）會印 traceback 並 `RuntimeError` 中止，不再靜默丟棄（否則會讓導致崩潰的 θ 逃過懲罰）；`strict=False` 僅警告並回報 `failed_pairs`。
-* `best_params.json` / `best_constants_diff.txt`：L2 驗收通過之整數配置與與現行常數差異摘要。
-
-### Colab 執行與匯出至 `constants.py`
-* **Colab 工作台**：[`tune_colab_runner_eval_match.ipynb`](../tune_colab_runner_eval_match.ipynb) 會將紀錄（`spsa_log.jsonl`、`spsa_stdout.log`、`checkpoint.json`）與自動匯出的 `constants.py`（`constants_exports/constants_{best,latest,final}.py`）即時同步至 Google Drive `MyDrive/chess_numba_data/eval_match_spsa/<RUN_TAG>/`。
-* **匯出 / 套用 CLI**：`python -m tune_eval_match.export_constants --params-json <best_params.json> --out-constants <path>`（加 `--apply` 才會直接寫入 `chess_engine/classical/constants.py`）。
+* **Colab 工作台**：[`fishtest_hce_spsa_colab_runner.ipynb`](fishtest_hce_spsa_colab_runner.ipynb) 提供 8 核心一鍵暖機、Async HCE SPSA 啟動／`--resume`、Cell 5 診斷（含 `drift_z`、`RW1s%`、邊界警示、`scale_drift_summary` 與多路 **Stouffer `meta_z`** 共識）、Cell 6 零重編譯 SPRT 驗證與 Cell 7 `constants.py` 補丁匯出。
+* **`summarize_run.py` 特色**：
+  * 容錯 JSONL 解析器（`json.JSONDecoder().raw_decode`），可從 Google Drive FUSE 黏連行與半殘行自動搶救完整紀錄。
+  * 除 `averaged_params`（Polyak-Ruppert 線性尾部平均）外，額外產出 `significant_params`（僅將 `|drift_z| >= z_threshold` 的顯著軸套用尾部平均，其餘噪音軸維持原預設，大幅降低高維隨機漫步退化風險）。
+* **匯出 / 套用 CLI**：`python -m tune_eval_match.export_constants --params-json <significant_candidate.json> --out-constants <path>`（支持直接讀入 `spsa_summary.json`、`best_params.json`、`latest_params.json` 或平坦 JSON；加 `--apply` 才會直接寫入 `chess_engine/classical/constants.py`）。
 
 400k SPRT 通過後方可將變動寫入 `chess_engine/classical/constants.py`，依序執行 `python -m tuner.sync_constants_snapshot`、`python -m tuner.codegen.generate_tunable_eval`，並在明確確認後執行 `python tools/sync_classical_old.py --sync`。
 

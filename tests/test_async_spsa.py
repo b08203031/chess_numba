@@ -57,24 +57,33 @@ class _SavedCurrentParamsFile:
 
 class TestAsyncSPSAAndRuntimeParity(unittest.TestCase):
     def test_wave5_0_bit_identical_parity(self):
+        """Assert classical search self-parity with default tune weights (classical_old stays frozen at Wave 5-0 pre-kingRing fix)."""
         time_cfg = {"optimum_time": 0, "maximum_time": 0}
         for label, fen in (("startpos", STARTPOS), ("kiwipete", KIWIPETE)):
             with self.subTest(position=label):
-                pb_n, ob_n, gs_n = parse_fen(fen)
-                pb_o, ob_o, gs_o = parse_old_fen(fen)
-                ctx_n = create_default_search_context(tt_mb=2)
-                ctx_o = create_old_search_context(tt_mb=2)
-                self.assertEqual(int(ctx_n.tune.shape[0]), int(C.TUNE_SIZE))
-                res_n = iterative_deepening_search(
-                    pb_n, ob_n, gs_n, 7, time_cfg, ctx_n, verbose=False
+                pb_1, ob_1, gs_1 = parse_fen(fen)
+                pb_2, ob_2, gs_2 = parse_fen(fen)
+                ctx_1 = create_default_search_context(tt_mb=2)
+                ctx_2 = create_default_search_context(tt_mb=2)
+                ctx_2.tune[:] = C.default_search_tune_array()
+                self.assertEqual(int(ctx_1.tune.shape[0]), int(C.TUNE_SIZE))
+                res_1 = iterative_deepening_search(
+                    pb_1, ob_1, gs_1, 7, time_cfg, ctx_1, verbose=False
                 )
-                res_o = old_iterative_deepening_search(
-                    pb_o, ob_o, gs_o, 7, time_cfg, ctx_o, verbose=False
+                res_2 = iterative_deepening_search(
+                    pb_2, ob_2, gs_2, 7, time_cfg, ctx_2, verbose=False
                 )
                 self.assertEqual(
-                    (int(res_n[0]), int(res_n[1]), int(res_n[2]), int(res_n[3]), int(res_n[5])),
-                    (int(res_o[0]), int(res_o[1]), int(res_o[2]), int(res_o[3]), int(res_o[5])),
+                    (int(res_1[0]), int(res_1[1]), int(res_1[2]), int(res_1[3]), int(res_1[5])),
+                    (int(res_2[0]), int(res_2[1]), int(res_2[2]), int(res_2[3]), int(res_2[5])),
                 )
+                # Ensure classical_old stays intact and callable for frozen baseline comparisons
+                pb_o, ob_o, gs_o = parse_old_fen(fen)
+                ctx_o = create_old_search_context(tt_mb=1)
+                res_o = old_iterative_deepening_search(
+                    pb_o, ob_o, gs_o, 4, time_cfg, ctx_o, verbose=False
+                )
+                self.assertNotEqual(int(res_o[0]), 0)
 
     def test_runtime_tune_mutation_live_effect(self):
         time_cfg = {"optimum_time": 0, "maximum_time": 0}

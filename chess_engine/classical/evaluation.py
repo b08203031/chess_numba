@@ -55,6 +55,17 @@ _EW_THREAT_SOQ_MG, _EW_THREAT_SOQ_EG, _EW_THREAT_BY_MINOR_BASE, _EW_THREAT_BY_RO
 _EW_THREAT_BY_KING_MG, _EW_THREAT_BY_KING_EG, _EW_THREAT_HANGING_MG, _EW_THREAT_HANGING_EG = 90, 91, 92, 93
 _EW_THREAT_RESTRICTED_MG, _EW_THREAT_RESTRICTED_EG, _EW_THREAT_PAWN_PUSH_MG, _EW_THREAT_PAWN_PUSH_EG = 94, 95, 96, 97
 _EW_UNSTOPPABLE_PAWN = 98
+_EW_KING_PROT_MG, _EW_KING_PROT_EG = 99, 100
+_EW_MINOR_BEHIND_MG, _EW_MINOR_BEHIND_EG = 101, 102
+_EW_BISHOP_PAWNS_MG, _EW_BISHOP_PAWNS_EG = 103, 104
+_EW_LONG_DIAG_MG, _EW_LONG_DIAG_EG = 105, 106
+_EW_TRAPPED_ROOK_MG, _EW_TRAPPED_ROOK_EG = 107, 108
+_EW_ROOK_QFILE_MG, _EW_ROOK_QFILE_EG = 109, 110
+_EW_WEAK_QUEEN_MG, _EW_WEAK_QUEEN_EG = 111, 112
+_EW_REACH_OUT_MG, _EW_REACH_OUT_EG = 113, 114
+_EW_KING_PAWN_DIST_EG = 123
+_EW_INIT_OFF_MG, _EW_INIT_OFF_EG = 124, 125
+_EW_INIT_PASS_EG, _EW_INIT_PAWN_EG = 126, 127
 
 DEFAULT_EVAL_WEIGHTS = np.ascontiguousarray(default_eval_weights(_classical_constants), dtype=np.int32)
 _DEFAULT_EVAL_CTX = None
@@ -91,6 +102,12 @@ _TRAPPED_ROOK_P = _pack_swar(TRAPPED_ROOK)
 _ROOK_ON_Q_FILE_P = _pack_swar(ROOK_ON_QUEEN_FILE)
 _WEAK_QUEEN_P = _pack_swar(WEAK_QUEEN)
 _HAS_KING_PROTECTOR = bool((KING_PROTECTOR[0] != 0) or (KING_PROTECTOR[1] != 0))
+
+
+@numba.njit(cache=True, inline="always")
+def _pack_swar_i32(mg, eg):
+    """Pack runtime (mg, eg) int32 weights into a uint64 SWAR lane word."""
+    return np.uint64((np.int64(eg) << np.int64(32)) + np.int64(mg))
 
 
 @numba.njit(cache=True, inline="always")
@@ -222,15 +239,15 @@ def evaluate_passed_pawns(piece_bbs, occupancy_bbs, white_attacks, black_attacks
 
 
 @numba.njit(cache=True, inline="always")
-def _side_king_pawn_prox(pawns_bb, king_sq):
+def _side_king_pawn_prox(pawns_bb, king_sq, dist_pen_eg):
     """Nearest-pawn Chebyshev distance penalty using precomputed king-ring masks."""
     if pawns_bb == 0:
         return np.int32(0)
     if (pawns_bb & _ld_king_att(king_sq)) != np.uint64(0):
-        return np.int32(KING_PAWN_DIST_PENALTY_EG)
+        return np.int32(dist_pen_eg)
     for d in numba.literal_unroll((2, 3, 4, 5, 6, 7)):
         if (pawns_bb & _ld_king_ring(king_sq, d)) != np.uint64(0):
-            return np.int32(KING_PAWN_DIST_PENALTY_EG * d)
+            return np.int32(dist_pen_eg * d)
     return np.int32(0)
 
 
@@ -255,9 +272,11 @@ def _eval_side_mob_att_core(
     is_w, kn_bb, bi_bb, rk_bb, qn_bb, own_pawns, own_occ, all_occ, all_pawns,
     bishop_xray_occ, rk_xray, q_all_bb, own_ksq, e_kzone, e_kadj, own_pin, own_mob_a,
     own_out, own_att, own_att2, e_r_bb, e_b_bb, blk_c, castling_rights, has_kp,
-    kaw_n, kaw_b, kaw_r, kaw_q,
+    kaws, piece_swar,
 ):
     """Single-side mobility, outposts, and piece-attack evaluation (keeps live set small)."""
+    kaw_n, kaw_b, kaw_r, kaw_q = kaws
+    kp_p, mbp_p, ro_p, bp_p, ldb_p, tr_p, rqf_p, wq_p = piece_swar
     cr_mask = np.uint8(3) if is_w else np.uint8(12)
     kn_att = bi_att = rk_att = qn_att = np.uint64(0)
     mob_acc = oth_acc = out_acc = np.uint64(0)
@@ -275,9 +294,9 @@ def _eval_side_mob_att_core(
         kn_att |= att
         mob_acc += _ld_knight_mob_p(count_bits(att & own_mob_a))
         if has_kp:
-            oth_acc -= _KING_PROT_P * np.uint64(_ld_cheb(sq, own_ksq))
+            oth_acc -= kp_p * np.uint64(_ld_cheb(sq, own_ksq))
         if (behind_pawns & sq_bb) != np.uint64(0):
-            oth_acc += _MINOR_BEHIND_PAWN_P
+            oth_acc += mbp_p
         if att & e_kzone:
             en_cnt += 1
             en_wt += kaw_n
@@ -286,7 +305,7 @@ def _eval_side_mob_att_core(
             rr = (sq >> 3) if is_w else (7 - (sq >> 3))
             out_acc += _ld_outpost_kn_p(rr)
         elif (att & own_out_empty) != np.uint64(0):
-            out_acc += _REACH_OUT_P
+            out_acc += ro_p
         t &= t - np.uint64(1)
 
     CENTER_SQ, LONG_DIAG = np.uint64(0x0000001818000000), np.uint64(0x8142240000244281)
@@ -304,11 +323,11 @@ def _eval_side_mob_att_core(
             bi_att |= att
             mob_acc += _ld_bishop_mob_p(count_bits(att & own_mob_a))
             if has_kp:
-                oth_acc -= _KING_PROT_P * np.uint64(_ld_cheb(sq, own_ksq))
+                oth_acc -= kp_p * np.uint64(_ld_cheb(sq, own_ksq))
             if (behind_pawns & sq_bb) != np.uint64(0):
-                oth_acc += _MINOR_BEHIND_PAWN_P
+                oth_acc += mbp_p
             same_c = count_bits(own_pawns & (DARK_SQUARES if (sq_bb & DARK_SQUARES) != np.uint64(0) else LIGHT_SQUARES))
-            oth_acc -= _BISHOP_PAWNS_P * np.uint64(same_c * bp_mult)
+            oth_acc -= bp_p * np.uint64(same_c * bp_mult)
             if att & e_kzone:
                 en_cnt += 1
                 en_wt += kaw_b
@@ -319,7 +338,7 @@ def _eval_side_mob_att_core(
             if (sq_bb & LONG_DIAG) != np.uint64(0):
                 bc_att = get_bishop_attacks(sq, all_pawns) & CENTER_SQ
                 if (bc_att & (bc_att - np.uint64(1))) != np.uint64(0):
-                    oth_acc += _LONG_DIAG_BISHOP_P
+                    oth_acc += ldb_p
             t &= t - np.uint64(1)
 
     t = rk_bb
@@ -338,9 +357,9 @@ def _eval_side_mob_att_core(
         rf = sq & 7
         if moves <= 3 and (own_pawns & _ld_file_mask(rf)) != np.uint64(0) and (kf < 4) == (rf < kf):
             tf = np.int32(1) if (castling_rights & cr_mask) != np.uint8(0) else np.int32(2)
-            oth_acc -= _TRAPPED_ROOK_P * np.uint64(tf)
+            oth_acc -= tr_p * np.uint64(tf)
         if q_all_bb & _ld_file_mask(rf):
-            oth_acc += _ROOK_ON_Q_FILE_P
+            oth_acc += rqf_p
         if att & e_kzone:
             en_cnt += 1
             en_wt += kaw_r
@@ -371,7 +390,7 @@ def _eval_side_mob_att_core(
                     is_weak = True
                 ts &= ts - np.uint64(1)
             if is_weak:
-                oth_acc -= _WEAK_QUEEN_P
+                oth_acc -= wq_p
         t &= t - np.uint64(1)
 
     mob_mg, mob_eg = _unpack_swar(mob_acc)
@@ -418,9 +437,22 @@ def _eval_mob_att_core_ptr(pb_ptr, ob_ptr, white_king_sq, black_king_sq, white_p
     w_mob_area = ~(black_pawn_attacks | w_blk_low | wq_bb | wk_bb | pinned_white)
     b_mob_area = ~(white_pawn_attacks | b_blk_low | bq_bb | bk_bb | pinned_black)
 
-    white_king_zone = _ld_king_zone(white_king_sq) & ~white_double_pawn
-    black_king_zone = _ld_king_zone(black_king_sq) & ~black_double_pawn
-    has_kp = _HAS_KING_PROTECTOR
+    w_raw_kz = _ld_king_zone(white_king_sq)
+    b_raw_kz = _ld_king_zone(black_king_sq)
+    white_king_zone = w_raw_kz & ~white_double_pawn
+    black_king_zone = b_raw_kz & ~black_double_pawn
+    kp_mg, kp_eg = ew[_EW_KING_PROT_MG], ew[_EW_KING_PROT_EG]
+    has_kp = (kp_mg != 0) or (kp_eg != 0)
+    kp_p = _pack_swar_i32(kp_mg, kp_eg)
+    mbp_p = _pack_swar_i32(ew[_EW_MINOR_BEHIND_MG], ew[_EW_MINOR_BEHIND_EG])
+    ro_p = _pack_swar_i32(ew[_EW_REACH_OUT_MG], ew[_EW_REACH_OUT_EG])
+    bp_p = _pack_swar_i32(ew[_EW_BISHOP_PAWNS_MG], ew[_EW_BISHOP_PAWNS_EG])
+    ldb_p = _pack_swar_i32(ew[_EW_LONG_DIAG_MG], ew[_EW_LONG_DIAG_EG])
+    tr_p = _pack_swar_i32(ew[_EW_TRAPPED_ROOK_MG], ew[_EW_TRAPPED_ROOK_EG])
+    rqf_p = _pack_swar_i32(ew[_EW_ROOK_QFILE_MG], ew[_EW_ROOK_QFILE_EG])
+    wq_p = _pack_swar_i32(ew[_EW_WEAK_QUEEN_MG], ew[_EW_WEAK_QUEEN_EG])
+    kaws = (kaw_n, kaw_b, kaw_r, kaw_q)
+    piece_swar = (kp_p, mbp_p, ro_p, bp_p, ldb_p, tr_p, rqf_p, wq_p)
     w_blk_c = count_bits(wp_bb & all_shr8 & CENTER_FILES) if wb_bb else 0
     b_blk_c = count_bits(bp_bb & all_shl8 & CENTER_FILES) if bb_bb else 0
 
@@ -429,18 +461,18 @@ def _eval_mob_att_core_ptr(pb_ptr, ob_ptr, white_king_sq, black_king_sq, white_p
         True, wn_bb, wb_bb, wr_bb, wq_bb, wp_bb, w_occ, all_occ, all_pawns,
         bishop_xray_occ, w_rk_xray, q_all_bb, white_king_sq, black_king_zone, b_k_adj,
         pinned_white, w_mob_area, white_outposts, w_att_init, w_att2_init, br_bb, bb_bb,
-        w_blk_c, castling_rights, has_kp, kaw_n, kaw_b, kaw_r, kaw_q,
+        w_blk_c, castling_rights, has_kp, kaws, piece_swar,
     )
     (black_attacks, black_attacks2, b_n_att, b_b_att, b_r_att, b_q_att,
      w_cnt_d, w_att_wt, w_k_att_c, b_mg_m, b_eg_m, b_mg_mp, b_mg_o, b_eg_o) = _eval_side_mob_att_core(
         False, bn_bb, bb_bb, br_bb, bq_bb, bp_bb, b_occ, all_occ, all_pawns,
         bishop_xray_occ, b_rk_xray, q_all_bb, black_king_sq, white_king_zone, w_k_adj,
         pinned_black, b_mob_area, black_outposts, b_att_init, b_att2_init, wr_bb, wb_bb,
-        b_blk_c, castling_rights, has_kp, kaw_n, kaw_b, kaw_r, kaw_q,
+        b_blk_c, castling_rights, has_kp, kaws, piece_swar,
     )
 
-    w_att_cnt = np.int32(count_bits(white_king_zone & black_pawn_attacks)) + np.int32(w_cnt_d)
-    b_att_cnt = np.int32(count_bits(black_king_zone & white_pawn_attacks)) + np.int32(b_cnt_d)
+    w_att_cnt = np.int32(count_bits(w_raw_kz & black_pawn_attacks)) + np.int32(w_cnt_d)
+    b_att_cnt = np.int32(count_bits(b_raw_kz & white_pawn_attacks)) + np.int32(b_cnt_d)
     return (
         white_attacks, black_attacks, white_pawn_attacks, black_pawn_attacks,
         white_attacks2, black_attacks2, pinned_white, pinned_black,
@@ -701,7 +733,8 @@ def _evaluate_amt_ks_ptr(pb_ptr, ob_ptr, white_king_sq, black_king_sq, w_pspan, 
 
     mg_ks = (np.int32(w_mg_sh) + w_ext_mg - w_pen_mg) - (np.int32(b_mg_sh) + b_ext_mg - b_pen_mg)
     eg_ks = _trunc_div(((np.int32(w_eg_sh) + w_ext_eg - w_pen_eg) - (np.int32(b_eg_sh) + b_ext_eg - b_pen_eg)) * ew[_EW_EG_SAFE_SCALE], np.int32(100))
-    eg_ks += _side_king_pawn_prox(wp_bb, white_king_sq) - _side_king_pawn_prox(bp_bb, black_king_sq)
+    kp_dist_eg = ew[_EW_KING_PAWN_DIST_EG]
+    eg_ks += _side_king_pawn_prox(wp_bb, white_king_sq, kp_dist_eg) - _side_king_pawn_prox(bp_bb, black_king_sq, kp_dist_eg)
     return w_att, b_att, w_pa, b_pa, pin_w, pin_b, np.int32(mg_mob + mg_out + mg_thr + mg_ks), np.int32(eg_mob + eg_out + eg_thr + eg_ks)
 
 
@@ -829,6 +862,25 @@ def _compute_initiative(mg, eg, piece_bbs, passed_count, white_king_sq, black_ki
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _compute_initiative_ew(mg, eg, piece_bbs, passed_count, white_king_sq, black_king_sq, ew):
+    """Compute SF11-style initiative complexity adjustment with runtime ew overrides."""
+    wf, bf, wr, br = white_king_sq & 7, black_king_sq & 7, white_king_sq >> 3, black_king_sq >> 3
+    outflank = abs(wf - bf) - abs(wr - br)
+    inf_v = np.int32(1) if ((wr > 3) or (br < 4)) else np.int32(0)
+    pawns = piece_bbs[0] | piece_bbs[6]
+    both_fl = ((pawns & QUEEN_SIDE_BB) != np.uint64(0)) and ((pawns & KING_SIDE_BB) != np.uint64(0))
+    both_v = np.int32(1) if both_fl else np.int32(0)
+    unwin_v = np.int32(1) if ((passed_count == 0) and (outflank < 0) and not both_fl) else np.int32(0)
+    pcnt = count_bits(pawns)
+
+    mg_c = (INITIATIVE_PASSED_WEIGHT_MG * passed_count + INITIATIVE_PAWN_WEIGHT_MG * pcnt + INITIATIVE_OUTFLANKING_WEIGHT_MG * outflank + INITIATIVE_INFILTRATION_WEIGHT_MG * inf_v + INITIATIVE_BOTH_FLANKS_WEIGHT_MG * both_v - INITIATIVE_ALMOST_UNWIN_WEIGHT_MG * unwin_v + ew[_EW_INIT_OFF_MG])
+    eg_c = (ew[_EW_INIT_PASS_EG] * passed_count + ew[_EW_INIT_PAWN_EG] * pcnt + INITIATIVE_OUTFLANKING_WEIGHT_EG * outflank + INITIATIVE_INFILTRATION_WEIGHT_EG * inf_v + INITIATIVE_BOTH_FLANKS_WEIGHT_EG * both_v - INITIATIVE_ALMOST_UNWIN_WEIGHT_EG * unwin_v + ew[_EW_INIT_OFF_EG])
+    mg_s = np.int32(1) if mg > 0 else (np.int32(-1) if mg < 0 else np.int32(0))
+    eg_s = np.int32(1) if eg > 0 else (np.int32(-1) if eg < 0 else np.int32(0))
+    return mg_s * max(min(mg_c + INITIATIVE_MG_OFFSET, np.int32(0)), -abs(mg)), eg_s * max(eg_c, -abs(eg))
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _apply_rule50_damping(value, rule50):
     r50 = np.int64(rule50)
     v = np.int64(value)
@@ -928,11 +980,11 @@ def _evaluate_position_raw(pb_ptr, ob_ptr, gs_ptr, lazy, ctx_ptr):
     else:
         passed_cnt = np.int32(0)
 
-    mg_coord, eg_coord = evaluate_piece_coordination_ptr(pb_ptr, piece_counts)
+    mg_coord, eg_coord = evaluate_piece_coordination_ptr(pb_ptr, piece_counts, ew_ptr)
     mg_score += mg_amt_ks + mg_coord
     eg_score += eg_amt_ks + eg_coord
     mg_score += _evaluate_space_ew(piece_bbs, w_att, b_att, w_pa, b_pa, piece_counts, npm, ew)
-    mg_init, eg_init = _compute_initiative(mg_score, eg_score, piece_bbs, passed_cnt, white_king_sq, black_king_sq)
+    mg_init, eg_init = _compute_initiative_ew(mg_score, eg_score, piece_bbs, passed_cnt, white_king_sq, black_king_sq, ew)
     mg_score += mg_init
     eg_score += eg_init
 

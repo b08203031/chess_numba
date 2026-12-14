@@ -65,6 +65,12 @@ def set_eval_params(ctx: SearchContext, params: dict) -> None:
     """In-place update of live eval_weights array (visible to Numba)."""
     apply_param_dict(ctx.eval_weights, params)
     ctx.material_table["key"][:] = np.uint64(0xFFFFFFFFFFFFFFFF)
+    if hasattr(ctx, "pawn_table_keys"):
+        ctx.pawn_table_keys.fill(np.uint64(0xFFFFFFFFFFFFFFFF))
+    if hasattr(ctx, "pawn_table_w_king_sq"):
+        ctx.pawn_table_w_king_sq.fill(-1)
+    if hasattr(ctx, "pawn_table_b_king_sq"):
+        ctx.pawn_table_b_king_sq.fill(-1)
 
 
 def reset_ctx_tables(ctx: SearchContext) -> None:

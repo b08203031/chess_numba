@@ -76,6 +76,31 @@ _ARRAY_PARAM_MAP: Dict[str, Tuple[str, Tuple[int, ...]]] = {
     "THREAT_RESTRICTED_PIECE_EG": ("THREAT_RESTRICTED_PIECE", (1,)),
     "THREAT_PAWN_PUSH_MG": ("THREAT_PAWN_PUSH", (0,)),
     "THREAT_PAWN_PUSH_EG": ("THREAT_PAWN_PUSH", (1,)),
+    # Pieces & Coordination (slots 99..122)
+    "KING_PROTECTOR_MG": ("KING_PROTECTOR", (0,)),
+    "KING_PROTECTOR_EG": ("KING_PROTECTOR", (1,)),
+    "MINOR_BEHIND_PAWN_MG": ("MINOR_BEHIND_PAWN", (0,)),
+    "MINOR_BEHIND_PAWN_EG": ("MINOR_BEHIND_PAWN", (1,)),
+    "BISHOP_PAWNS_PENALTY_MG": ("BISHOP_PAWNS_PENALTY", (0,)),
+    "BISHOP_PAWNS_PENALTY_EG": ("BISHOP_PAWNS_PENALTY", (1,)),
+    "LONG_DIAGONAL_BISHOP_MG": ("LONG_DIAGONAL_BISHOP", (0,)),
+    "LONG_DIAGONAL_BISHOP_EG": ("LONG_DIAGONAL_BISHOP", (1,)),
+    "TRAPPED_ROOK_MG": ("TRAPPED_ROOK", (0,)),
+    "TRAPPED_ROOK_EG": ("TRAPPED_ROOK", (1,)),
+    "ROOK_ON_QUEEN_FILE_MG": ("ROOK_ON_QUEEN_FILE", (0,)),
+    "ROOK_ON_QUEEN_FILE_EG": ("ROOK_ON_QUEEN_FILE", (1,)),
+    "WEAK_QUEEN_MG": ("WEAK_QUEEN", (0,)),
+    "WEAK_QUEEN_EG": ("WEAK_QUEEN", (1,)),
+    "REACHABLE_OUTPOST_MG": ("REACHABLE_OUTPOST_BONUS", (0,)),
+    "REACHABLE_OUTPOST_EG": ("REACHABLE_OUTPOST_BONUS", (1,)),
+    "BISHOP_PAIR_BONUS_MG": ("BISHOP_PAIR_BONUS", (0,)),
+    "BISHOP_PAIR_BONUS_EG": ("BISHOP_PAIR_BONUS", (1,)),
+    "BISHOP_PAIR_PAWN_SCALE_MG": ("BISHOP_PAIR_PAWN_SCALE", (0,)),
+    "BISHOP_PAIR_PAWN_SCALE_EG": ("BISHOP_PAIR_PAWN_SCALE", (1,)),
+    "ROOK_ON_SEMI_OPEN_MG": ("ROOK_ON_SEMI_OPEN_FILE_BONUS", (0,)),
+    "ROOK_ON_SEMI_OPEN_EG": ("ROOK_ON_SEMI_OPEN_FILE_BONUS", (1,)),
+    "ROOK_ON_OPEN_MG": ("ROOK_ON_OPEN_FILE_BONUS", (0,)),
+    "ROOK_ON_OPEN_EG": ("ROOK_ON_OPEN_FILE_BONUS", (1,)),
 }
 
 for _pt, _sym in enumerate(("P", "N", "B", "R", "Q")):
@@ -90,9 +115,9 @@ def load_params_dict(path: Path) -> Dict[str, int]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(data, dict):
         keys = (
-            ("theta_int", "theta", "best_theta_int", "best_theta")
+            ("theta_int", "averaged_params", "significant_params", "theta", "best_theta_int", "best_theta")
             if path.name.startswith("latest")
-            else ("best_theta_int", "theta_int", "theta", "best_theta")
+            else ("best_theta_int", "averaged_params", "significant_params", "theta_int", "theta", "best_theta")
         )
         for key in keys:
             if isinstance(data.get(key), dict):

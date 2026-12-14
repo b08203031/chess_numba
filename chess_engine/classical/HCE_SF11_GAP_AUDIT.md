@@ -451,6 +451,17 @@ SF 係數在「pawn MG=128」空間與 SF mobility/shelter 共調。我們材質
      * 專屬單元測試 [`tests/test_passed_pawn_order.py`](../../tests/test_passed_pawn_order.py) 7/7 項通過。
      * `tuner/tunable_eval.py` 同步生成，通過全量 51 項評估單元測試與 7 項 Tunable Parity 測試。
 
+### 2026-12-14 方向 A 十項 HCE 拆檢、`kingRing` 兵攻統計順序修復與 128 槽位運行期擴充
+
+* **十項 HCE 實戰拆解**（抽樣 328 個安靜局面比對 SF11 `eval`）：
+  * `KingSafety`：`r_MG=0.978`, `sdR_MG=0.85`, **`RMSE_MG=47.8 cp`**（非 PST 第一大落差；`SAFE_CHECK_*` 約為 SF11 × 0.58、`KING_ATTACK_WEIGHTS[B]=19` 不及 SF11 `41` 之半）。
+  * `Pieces`（獨立拆離純機動性與 `evaluate_piece_coordination_ptr`）：`r_MG=0.852 / r_EG=0.811`, **`RMSE=19.1 / 20.9 cp`**（第二大落差；`MINOR_BEHIND_PAWN [5,18]` EG 顯著高於 SF11 `[8,1]`、`TRAPPED_ROOK [13,1]` 僅約半價，且原 `eval_weights` 0/12 項接入）。
+  * `Passed`（`r=0.950`, `sdR=0.81–0.86`, `RMSE=17.8 / 19.8 cp`）與 `Space`（`r_MG=0.904`, `sdR_MG=0.34`, 除數 `15×6=90`）。
+* **結構性 Bug 修復（對齊 `stockfish_11/src/evaluate.cpp:241-247`）**：
+  * 原 `evaluation.py:_eval_mob_att_core_ptr`（及 `tuner/tunable_eval.py`）先用 `~white_double_pawn` / `~black_double_pawn` 裁切 `king_zone` 後再計算敵兵攻入數，漏計敵兵攻擊己方雙兵防護王環格的攻擊者數。
+  * 已改為在未裁切之 `w_raw_kz` / `b_raw_kz` 上計算兵攻擊數，再執行 `king_zone = raw_kz & ~double_pawn`，並於 `tuner/tunable_eval.py` 鏡像修復與通過 Parity 測試。
+* **運行期 `eval_weights` 128 槽位補滿（Wave 6-0）**：將剩餘 `99..127` 槽位（12 組 Pieces/Coordination MG+EG、`KING_PAWN_DIST_PENALTY_EG` 與 4 個 `INITIATIVE_*` 權重）全部接入並升級 [`tune_eval_match/`](../../tune_eval_match/README.md) 為 **Fishtest Async HCE SPSA**。
+
 ### 2026-10-31 黑白鏡像對稱化 (BUG-3) 與 SF11 細節對齊 (BUG-5 ~ BUG-8)
 
 * **問題背景**：

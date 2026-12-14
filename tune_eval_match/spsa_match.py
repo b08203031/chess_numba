@@ -14,12 +14,15 @@ Typical workflow:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import math
 import os
 import random
 import sys
+import threading
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,9 +37,12 @@ from tune_eval_match.eval_weights import (  # noqa: E402
 from tune_eval_match.param_config import (  # noqa: E402
     BLOCKS,
     active_block,
+    async_c_end,
+    async_r_end,
     bounds,
     clip_params_float,
     default_params,
+    get_spec,
     param_names,
     quantize_params,
     r_end,
@@ -44,6 +50,9 @@ from tune_eval_match.param_config import (  # noqa: E402
     set_active_block,
     step_c,
 )
+
+ASYNC_SPSA_UPDATE_MODE = "classic_fishtest_v5"
+ASYNC_OPENING_SHUFFLE_SEED = 20260804
 from tune_search.stats import (  # noqa: E402
     drift_z,
     elo_estimate,
@@ -135,6 +144,549 @@ def _parse_sprt(raw: str):
     return (elo0, elo1)
 
 
+def _append_jsonl(path: Path, record: dict) -> None:
+    """Append one flushed JSONL record so live/Colab logs stay durable."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+        f.flush()
+
+
+class HCEAsyncSPSAOptimizer:
+    """Fishtest classic pair-wise Async SPSA optimizer for runtime HCE weights."""
+
+    def __init__(
+        self,
+        param_names_seq: list[str],
+        initial_params: dict[str, float],
+        *,
+        total_pairs: int,
+        A_ratio: float = 0.1,
+        alpha: float = 0.602,
+        gamma: float = 0.101,
+        r_scale: float = 1.5,
+        rng: random.Random | None = None,
+    ) -> None:
+        self.param_names = list(param_names_seq)
+        self.specs = {n: get_spec(n) for n in self.param_names}
+        self.theta = {n: float(initial_params[n]) for n in self.param_names}
+        self.current_params = quantize_params(self.theta)
+        self.iteration = 0
+        self.spsa_iteration = 0
+        self.total_pairs = max(1, int(total_pairs))
+        self.A_ratio = float(A_ratio)
+        self.A = self.total_pairs * self.A_ratio
+        self.alpha = float(alpha)
+        self.gamma = float(gamma)
+        self.r_scale = max(1e-6, float(r_scale))
+        self.rng = rng if rng is not None else random.Random(42)
+
+    def _c_end(self, name: str) -> float:
+        return async_c_end(name)
+
+    def _r_end(self, name: str) -> float:
+        return async_r_end(name) * self.r_scale
+
+    def _c_k(self, name: str, k: float) -> float:
+        kk = max(1.0, float(k))
+        return self._c_end(name) * ((self.total_pairs / kk) ** self.gamma)
+
+    def _a_k(self, name: str, k: float) -> float:
+        kk = max(1.0, float(k))
+        a_end = self._r_end(name) * (self._c_end(name) ** 2)
+        a_base = a_end * ((self.A + self.total_pairs) ** self.alpha)
+        return a_base / ((self.A + kk) ** self.alpha)
+
+    def _r_k(self, name: str, k: float) -> float:
+        ck = self._c_k(name, k)
+        return self._a_k(name, k) / (ck * ck)
+
+    def sample_pair_probe(self, *, k_pair: int | None = None) -> dict:
+        """Sample an independent Bernoulli +/-1 perturbation pair around current theta."""
+        k = max(1, int(k_pair if k_pair is not None else self.spsa_iteration + 1))
+        delta = {n: (1 if self.rng.random() < 0.5 else -1) for n in self.param_names}
+        c_k = {}
+        theta_plus = {}
+        theta_minus = {}
+        for n in self.param_names:
+            ck = self._c_k(n, k)
+            c_k[n] = float(ck)
+            pert = ck * delta[n]
+            theta_plus[n] = self.theta[n] + pert
+            theta_minus[n] = self.theta[n] - pert
+        theta_plus_i = quantize_params(clip_params_float(theta_plus))
+        theta_minus_i = quantize_params(clip_params_float(theta_minus))
+        return {
+            "k_probe": int(k),
+            "delta": delta,
+            "c_k": c_k,
+            "theta_plus": theta_plus_i,
+            "theta_minus": theta_minus_i,
+        }
+
+    def apply_pair_outcome(
+        self,
+        probe: dict,
+        pts_plus: float,
+        *,
+        match_metadata: dict | None = None,
+    ) -> dict:
+        """Apply one completed color-swapped pair outcome (2 games -> 1 SPSA step)."""
+        self.iteration += 1
+        self.spsa_iteration += 1
+        k = self.spsa_iteration
+
+        pts_plus = max(0.0, min(2.0, float(pts_plus)))
+        pts_minus = 2.0 - pts_plus
+        result_score = pts_plus / 2.0
+        win_signal = result_score - 0.5
+        sample_signal = pts_plus - pts_minus
+
+        delta = probe["delta"]
+        c_probe = probe["c_k"]
+        raw_updates = {}
+        applied_updates = {}
+        for n in self.param_names:
+            ck = float(c_probe[n])
+            ak = self._a_k(n, k)
+            raw_upd = (ak / ck) * sample_signal * delta[n]
+            spec = self.specs[n]
+            prev = self.theta[n]
+            nxt = float(max(spec.minimum, min(spec.maximum, prev + raw_upd)))
+            self.theta[n] = nxt
+            raw_updates[n] = float(raw_upd)
+            applied_updates[n] = float(nxt - prev)
+        self.current_params = quantize_params(self.theta)
+
+        return {
+            "iteration": int(self.iteration),
+            "spsa_iteration": int(k),
+            "probe_k": int(probe["k_probe"]),
+            "match_pairs": 1,
+            "total_pairs": int(self.total_pairs),
+            "A_ratio": float(self.A_ratio),
+            "A": float(self.A),
+            "alpha": float(self.alpha),
+            "gamma": float(self.gamma),
+            "r_scale": float(self.r_scale),
+            "delta": {n: int(v) for n, v in delta.items()},
+            "c_end": {n: float(self._c_end(n)) for n in self.param_names},
+            "r_end": {n: float(self._r_end(n)) for n in self.param_names},
+            "c_k": {n: float(c_probe[n]) for n in self.param_names},
+            "a_k": {n: float(self._a_k(n, k)) for n in self.param_names},
+            "r_k": {n: float(self._a_k(n, k) / (c_probe[n] * c_probe[n])) for n in self.param_names},
+            "theta_minus": {n: int(v) for n, v in probe["theta_minus"].items()},
+            "theta_plus": {n: int(v) for n, v in probe["theta_plus"].items()},
+            "score_plus": float(result_score),
+            "signal": float(win_signal),
+            "sample_signal": float(sample_signal),
+            "match_games": 2,
+            "raw_updates": raw_updates,
+            "applied_updates": applied_updates,
+            "match": dict(match_metadata or {}),
+            "updated_params": dict(self.current_params),
+            "theta": {n: float(v) for n, v in self.theta.items()},
+        }
+
+
+def _save_async_state(
+    path: Path,
+    optimizer: HCEAsyncSPSAOptimizer,
+    *,
+    block_name: str,
+    param_names_seq: list[str],
+    args,
+    log_path: Path,
+) -> None:
+    """Atomically checkpoint Async HCE SPSA state for seamless --resume."""
+    payload = {
+        "async_spsa": True,
+        "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE,
+        "spsa_schedule": "fishtest_classic",
+        "iteration": int(optimizer.iteration),
+        "spsa_iteration": int(optimizer.spsa_iteration),
+        "schedule_total_pairs": int(optimizer.total_pairs),
+        "block": str(block_name),
+        "params": list(param_names_seq),
+        "theta": {n: float(v) for n, v in optimizer.theta.items()},
+        "current_params": dict(optimizer.current_params),
+        "nodes": int(args.nodes),
+        "concurrency": int(args.concurrency),
+        "tt_mb": int(args.tt_mb),
+        "r_scale": float(optimizer.r_scale),
+        "A_ratio": float(optimizer.A_ratio),
+        "A": float(optimizer.A),
+        "alpha": float(optimizer.alpha),
+        "gamma": float(optimizer.gamma),
+        "opening_seed": int(args.opening_seed),
+        "log": str(log_path),
+        "rng_state": _rng_state_to_json(optimizer.rng),
+    }
+    save_json(path, payload)
+
+
+def _load_async_state(
+    path: Path,
+    optimizer: HCEAsyncSPSAOptimizer,
+    *,
+    expected_block: str,
+    param_names_seq: list[str],
+    args,
+    schedule_total_pairs: int,
+) -> dict:
+    """Restore an Async HCE SPSA checkpoint after strict compatibility checks."""
+    state = load_checkpoint(path)
+    if not bool(state.get("async_spsa", False)):
+        raise ValueError("checkpoint is batch-mode (not async_spsa); choose a new --state path")
+    if state.get("spsa_update_mode") != ASYNC_SPSA_UPDATE_MODE:
+        raise ValueError("checkpoint spsa_update_mode differs; choose a new --state path")
+    if tuple(state.get("params", ())) != tuple(param_names_seq):
+        raise ValueError("checkpoint parameter list differs; choose a new --state path")
+    if state.get("block") != expected_block:
+        raise ValueError(
+            f"checkpoint block={state.get('block')!r} differs from {expected_block!r}; "
+            "choose a new --state path"
+        )
+    if int(state.get("schedule_total_pairs", 0)) != int(schedule_total_pairs):
+        raise ValueError("checkpoint schedule_total_pairs differs; choose a new --state path")
+    if not math.isclose(float(state.get("A_ratio", float("nan"))), float(args.spsa_a_ratio), rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError("checkpoint A_ratio differs; choose a new --state path")
+    if not math.isclose(float(state.get("r_scale", float("nan"))), float(args.r_scale), rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError("checkpoint r_scale differs; choose a new --state path")
+    for key, expected in (("nodes", int(args.nodes)), ("concurrency", int(args.concurrency))):
+        if key in state and int(state[key]) != expected:
+            raise ValueError(
+                f"checkpoint {key}={state[key]!r} differs from requested {expected!r}; "
+                "choose a new --state path"
+            )
+    for n in param_names_seq:
+        optimizer.theta[n] = float(state["theta"][n])
+    optimizer.current_params = quantize_params(clip_params_float(optimizer.theta))
+    optimizer.iteration = int(state.get("iteration", 0))
+    optimizer.spsa_iteration = int(state.get("spsa_iteration", optimizer.iteration))
+    _restore_rng(optimizer.rng, state, int(args.seed), optimizer.iteration)
+    return state
+
+
+def _run_async_hce_spsa(args) -> int:
+    """Run Fishtest-style lock-free parallel pair HCE SPSA with 1 JIT compile."""
+    if args.params.strip():
+        block_name = select_custom_params(args.params.split(","))
+    else:
+        block_name = set_active_block(args.block)
+    names = param_names()
+
+    if args.smoke:
+        args.iters = 4
+        if not args.schedule_iterations:
+            args.schedule_iterations = 8
+        args.nodes = 800
+        args.concurrency = max(1, min(int(args.concurrency), 2))
+        args.tt_mb = min(int(args.tt_mb), 2)
+        args.checkpoint_every = 1
+        args.log_every = 1
+
+    args.concurrency = max(1, int(args.concurrency))
+    args.tt_mb = max(1, int(args.tt_mb))
+    out_dir = Path(args.out_dir) if args.out_dir else (ROOT / f"tournament_analysis/async_spsa_eval_{block_name}")
+    if not out_dir.is_absolute():
+        out_dir = ROOT / out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    resume_arg = str(args.resume or "").strip()
+    is_resume = bool(resume_arg)
+    if resume_arg and resume_arg != "__USE_STATE__":
+        state_path = Path(resume_arg)
+    elif args.state:
+        state_path = Path(args.state)
+    else:
+        state_path = out_dir / "spsa_state.json"
+    if not state_path.is_absolute():
+        state_path = ROOT / state_path
+
+    log_path = Path(args.log) if args.log else None
+    if is_resume and log_path is None and state_path.exists():
+        try:
+            saved_log = load_checkpoint(state_path).get("log")
+            if saved_log:
+                log_path = Path(saved_log)
+        except (OSError, ValueError, TypeError):
+            log_path = None
+    if log_path is None:
+        log_path = out_dir / "spsa_log.jsonl"
+    elif not log_path.is_absolute():
+        log_path = ROOT / log_path
+
+    schedule_pairs = int(args.schedule_iterations) if args.schedule_iterations else None
+    if is_resume and schedule_pairs is None:
+        if not state_path.exists():
+            raise FileNotFoundError(f"--resume requires an existing state file: {state_path}")
+        schedule_pairs = int(load_checkpoint(state_path)["schedule_total_pairs"])
+    if schedule_pairs is None:
+        schedule_pairs = int(args.iters) if int(args.iters) > 0 else 40000
+    if schedule_pairs <= 0:
+        raise ValueError("--schedule-iterations must be positive")
+    if float(args.spsa_a_ratio) < 0.0:
+        raise ValueError("--spsa-a-ratio must be non-negative")
+    if float(args.r_scale) <= 0.0:
+        raise ValueError("--r-scale must be positive")
+
+    rng = random.Random(int(args.seed))
+    initial = default_params()
+    optimizer = HCEAsyncSPSAOptimizer(
+        names,
+        initial,
+        total_pairs=schedule_pairs,
+        A_ratio=float(args.spsa_a_ratio),
+        alpha=float(args.alpha),
+        gamma=float(args.gamma),
+        r_scale=float(args.r_scale),
+        rng=rng,
+    )
+    if is_resume:
+        if not state_path.exists():
+            raise FileNotFoundError(f"--resume requires an existing state file: {state_path}")
+        _load_async_state(
+            state_path,
+            optimizer,
+            expected_block=block_name,
+            param_names_seq=names,
+            args=args,
+            schedule_total_pairs=schedule_pairs,
+        )
+        print(
+            f"[async-hce-spsa] resumed iteration={optimizer.iteration} "
+            f"(schedule={optimizer.spsa_iteration}/{optimizer.total_pairs}) from {state_path}",
+            flush=True,
+        )
+
+    from tune_eval_match.inprocess_match import (  # noqa: E402
+        load_openings,
+        make_worker_pool,
+        play_match_pair,
+        set_eval_params,
+        verify_live_weights,
+        warmup_jit,
+    )
+
+    openings_path = Path(args.openings) if args.openings else None
+    openings = list(load_openings(openings_path, limit=int(args.openings_limit)))
+    openings_seed = int(args.opening_seed) if int(args.opening_seed) != 20261119 else ASYNC_OPENING_SHUFFLE_SEED
+    random.Random(openings_seed).shuffle(openings)
+
+    worker_pool = make_worker_pool(args.concurrency, tt_mb=args.tt_mb)
+    warmup_nodes = min(5000, max(1500, int(args.nodes)))
+    warmup_jit(worker_pool[0][0], nodes=warmup_nodes)
+    warmup_jit(worker_pool[0][1], nodes=min(1500, warmup_nodes))
+    for i, (wa, wb) in enumerate(worker_pool[1:], start=1):
+        print(f"[async-hce-spsa] touch worker {i + 1}/{args.concurrency}...", flush=True)
+        warmup_jit(wa, nodes=min(800, warmup_nodes))
+        warmup_jit(wb, nodes=min(800, warmup_nodes))
+
+    if not args.no_verify:
+        if not verify_live_weights(worker_pool[0][0]):
+            print("ERROR: eval_weights mutation not visible to Numba — abort.", flush=True)
+            return 2
+        set_eval_params(worker_pool[0][0], optimizer.current_params)
+
+    adjudicate = {} if args.adjudicate else None
+    pairs_to_run = max(0, int(args.iters))
+    target_iterations = optimizer.iteration + pairs_to_run
+    checkpoint_every = max(1, int(args.checkpoint_every))
+    log_every = max(1, int(args.log_every))
+
+    _append_jsonl(
+        log_path,
+        {
+            "event": "resume" if is_resume else "start",
+            "timestamp": time.time(),
+            "iteration": int(optimizer.iteration),
+            "backend": "inprocess",
+            "async_spsa": True,
+            "profile": block_name,
+            "block": block_name,
+            "params": list(names),
+            "games": 2,
+            "nodes": int(args.nodes),
+            "concurrency": int(args.concurrency),
+            "r_scale": float(optimizer.r_scale),
+            "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE,
+            "spsa_schedule": "fishtest_classic",
+            "schedule_total_pairs": int(optimizer.total_pairs),
+            "spsa_iteration": int(optimizer.spsa_iteration),
+            "total_pairs": int(optimizer.total_pairs),
+            "A_ratio": float(optimizer.A_ratio),
+            "A": float(optimizer.A),
+            "alpha": float(optimizer.alpha),
+            "gamma": float(optimizer.gamma),
+            "tt_mb": int(args.tt_mb),
+            "opening_seed": int(openings_seed),
+            "state": str(state_path),
+            "log": str(log_path),
+            "current_params": dict(optimizer.current_params),
+        },
+    )
+    print(
+        f"[async-hce-spsa] block={block_name} ({len(names)} params) "
+        f"pairs={pairs_to_run} schedule={optimizer.total_pairs} nodes={args.nodes} "
+        f"c={args.concurrency} openings={len(openings)} r_scale={optimizer.r_scale} "
+        f"adjudicate={bool(args.adjudicate)}",
+        flush=True,
+    )
+
+    state_lock = threading.Lock()
+    stop_event = threading.Event()
+    base_spsa_iter = int(optimizer.spsa_iteration)
+    dispatched = {"count": 0}
+    completed = {"count": 0}
+    errors: list = []
+    recent_scores: list[float] = []
+    start_time = time.time()
+
+    def _persist_all() -> None:
+        _save_async_state(
+            state_path,
+            optimizer,
+            block_name=block_name,
+            param_names_seq=names,
+            args=args,
+            log_path=log_path,
+        )
+        save_json(
+            out_dir / "latest_params.json",
+            {
+                "block": block_name,
+                "async_spsa": True,
+                "iter": int(optimizer.iteration),
+                "spsa_iteration": int(optimizer.spsa_iteration),
+                "theta": dict(optimizer.theta),
+                "theta_int": dict(optimizer.current_params),
+            },
+        )
+
+    def _worker_loop(worker_id: int) -> None:
+        ctx_minus, ctx_plus = worker_pool[worker_id]
+        while not stop_event.is_set():
+            with state_lock:
+                if stop_event.is_set() or dispatched["count"] >= pairs_to_run:
+                    return
+                dispatched["count"] += 1
+                pair_idx = base_spsa_iter + dispatched["count"]
+                opening_idx = (pair_idx - 1) % len(openings)
+                opening = openings[opening_idx]
+                probe = optimizer.sample_pair_probe(k_pair=pair_idx)
+
+            t_pair = time.time()
+            try:
+                set_eval_params(ctx_minus, probe["theta_minus"])
+                set_eval_params(ctx_plus, probe["theta_plus"])
+                pts_minus, pts_plus = play_match_pair(
+                    opening,
+                    ctx_minus,
+                    ctx_plus,
+                    nodes=int(args.nodes),
+                    adjudicate=adjudicate,
+                )
+            except Exception as exc:
+                stop_event.set()
+                tb = traceback.format_exc()
+                with state_lock:
+                    errors.append((worker_id, pair_idx, exc, tb))
+                return
+            elapsed_pair = time.time() - t_pair
+
+            penta_idx = min(4, max(0, int(round(pts_minus * 2.0))))
+            penta = [1 if i == penta_idx else 0 for i in range(5)]
+            match_meta = {
+                "games": 2,
+                "pairs": 1,
+                "score_a": float(pts_minus / 2.0),
+                "score_b": float(pts_plus / 2.0),
+                "pts_a": float(pts_minus),
+                "pts_b": float(pts_plus),
+                "penta": penta,
+                "opening_idx": int(opening_idx),
+                "worker_id": int(worker_id),
+                "elapsed_s": round(elapsed_pair, 4),
+            }
+
+            with state_lock:
+                step_record = optimizer.apply_pair_outcome(
+                    probe, pts_plus, match_metadata=match_meta
+                )
+                _append_jsonl(
+                    log_path,
+                    {
+                        "event": "iteration",
+                        "timestamp": time.time(),
+                        "backend": "inprocess",
+                        "async_spsa": True,
+                        "profile": block_name,
+                        "block": block_name,
+                        "params": list(names),
+                        "games": 2,
+                        "nodes": int(args.nodes),
+                        "concurrency": int(args.concurrency),
+                        **step_record,
+                    },
+                )
+                completed["count"] += 1
+                done_now = completed["count"]
+                recent_scores.append(step_record["score_plus"])
+                if len(recent_scores) > 100:
+                    del recent_scores[0]
+                if done_now % checkpoint_every == 0 or optimizer.iteration >= target_iterations:
+                    _persist_all()
+                if done_now % log_every == 0 or done_now == pairs_to_run:
+                    elapsed = max(1e-6, time.time() - start_time)
+                    rate_ps = done_now / elapsed
+                    eta_m = ((pairs_to_run - done_now) / rate_ps) / 60.0 if rate_ps > 0 else 0.0
+                    mean_recent = sum(recent_scores) / len(recent_scores)
+                    diffs = {
+                        n: int(optimizer.current_params[n]) - int(optimizer.specs[n].default)
+                        for n in names
+                        if int(optimizer.current_params[n]) != int(optimizer.specs[n].default)
+                    }
+                    top_diffs = dict(
+                        sorted(diffs.items(), key=lambda kv: abs(kv[1]), reverse=True)[:5]
+                    )
+                    at_bounds = [
+                        n
+                        for n in names
+                        if optimizer.theta[n] <= optimizer.specs[n].minimum + 1e-6
+                        or optimizer.theta[n] >= optimizer.specs[n].maximum - 1e-6
+                    ]
+                    bnd_str = f" bounds={at_bounds}" if at_bounds else ""
+                    print(
+                        f"[async-hce-spsa] pair {optimizer.iteration}/{target_iterations} "
+                        f"(schedule {optimizer.spsa_iteration}/{optimizer.total_pairs}) "
+                        f"rate={rate_ps:.2f} pairs/s ({rate_ps * 2:.2f} g/s) "
+                        f"ETA={eta_m:.1f}m score+={step_record['score_plus']:.2f} "
+                        f"recent100={mean_recent:.3f} top_deltas={top_diffs}{bnd_str}",
+                        flush=True,
+                    )
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as executor:
+            futures = [executor.submit(_worker_loop, wid) for wid in range(args.concurrency)]
+            for fut in concurrent.futures.as_completed(futures):
+                fut.result()
+    except KeyboardInterrupt:
+        stop_event.set()
+        print("\n[async-hce-spsa] interrupted; saving checkpoint...", flush=True)
+        raise
+    finally:
+        with state_lock:
+            _persist_all()
+
+    if errors:
+        worker_id, pair_idx, exc, tb = errors[0]
+        raise RuntimeError(
+            f"async HCE SPSA worker {worker_id} failed on pair {pair_idx}: {exc}\n{tb}"
+        ) from exc
+    return 0
+
+
 def _print_blocks_and_params() -> None:
     print("Available Match-SPSA blocks (with live constants defaults):")
     for bname, spec_map in BLOCKS.items():
@@ -151,12 +703,32 @@ def main(argv=None) -> int:
     p.add_argument("--list-blocks", action="store_true", help="List all blocks with live defaults and exit")
     p.add_argument("--block", type=str, default="threats_mg", choices=sorted(BLOCKS.keys()),
                    help="SPSA parameter block (ignored if --params is passed)")
+    p.add_argument("--profile", type=str, default="", choices=[""] + sorted(BLOCKS.keys()),
+                   help="Alias for --block (mirrors tune_search CLI)")
     p.add_argument("--params", type=str, default="",
                    help="Optional comma-separated custom parameter list from EVAL_PARAM_INDEX")
+    # Async Fishtest SPSA options
+    p.add_argument("--async-spsa", action="store_true",
+                   help="Fishtest-style async pair-wise SPSA (1 color-swapped pair per update)")
+    p.add_argument("--schedule-iterations", type=int, default=0,
+                   help="Async SPSA schedule horizon N (keep fixed across --resume runs)")
+    p.add_argument("--r-scale", type=float, default=1.5,
+                   help="Multiplier on Fishtest canonical r_end=0.002 in --async-spsa mode")
+    p.add_argument("--spsa-a-ratio", type=float, default=0.1,
+                   help="Stability ratio A / N for --async-spsa (default: 0.1)")
+    p.add_argument("--checkpoint-every", type=int, default=20,
+                   help="Checkpoint interval in completed pairs for --async-spsa")
+    p.add_argument("--log-every", type=int, default=20,
+                   help="Progress print interval in completed pairs for --async-spsa")
+    p.add_argument("--state", type=str, default="",
+                   help="Async SPSA state file path (defaults to <out-dir>/spsa_state.json)")
+    p.add_argument("--log", type=str, default="",
+                   help="Async SPSA JSONL log path (defaults to <out-dir>/spsa_log.jsonl)")
     # L1 / L2 Match Protocol (defaults match 80k L1 -> 200k L2 -> 400k final verify)
     p.add_argument("--games", type=int, default=500, help="Games per SPSA iteration (L1)")
     p.add_argument("--nodes", type=int, default=80000, help="Fixed nodes per move (L1)")
-    p.add_argument("--iters", type=int, default=200, help="SPSA iterations (0 = infinite)")
+    p.add_argument("--iters", type=int, default=200, help="SPSA iterations (0 = infinite in batch mode)")
+    p.add_argument("--iter", type=int, default=0, help="Alias for --iters (mirrors tune_search CLI)")
     p.add_argument("--A", type=float, default=25.0, help="SPSA A stability constant")
     p.add_argument("--alpha", type=float, default=0.602, help="SPSA alpha")
     p.add_argument("--gamma", type=float, default=0.101, help="SPSA gamma")
@@ -174,7 +746,8 @@ def main(argv=None) -> int:
                    help="Fraction of shuffled openings reserved exclusively for L2 validation")
     p.add_argument("--out-dir", type=str, default="",
                    help="Output directory (defaults to tournament_analysis/spsa_eval_<block>)")
-    p.add_argument("--resume", type=str, default="", help="checkpoint.json path to resume from")
+    p.add_argument("--resume", nargs="?", const="__USE_STATE__", default="",
+                   help="checkpoint.json path (batch) or flag using --state (--async-spsa)")
     p.add_argument("--ckpt-every", type=int, default=2)
     p.add_argument("--log-every-games", type=int, default=40)
     # L2 Gate Settings
@@ -219,15 +792,25 @@ def main(argv=None) -> int:
         _print_blocks_and_params()
         return 0
 
-    try:
-        l2_sprt = _parse_sprt(args.l2_sprt)
-    except ValueError as exc:
-        p.error(str(exc))
-
+    if args.profile:
+        args.block = args.profile
+    if args.iter > 0:
+        args.iters = args.iter
     if args.no_adjudicate:
         args.adjudicate = False
     if args.no_phase2_after_l2:
         args.phase2_after_l2 = False
+
+    if args.async_spsa:
+        try:
+            return _run_async_hce_spsa(args)
+        except (ValueError, FileNotFoundError) as exc:
+            p.error(str(exc))
+
+    try:
+        l2_sprt = _parse_sprt(args.l2_sprt)
+    except ValueError as exc:
+        p.error(str(exc))
 
     if args.params.strip():
         block_name = select_custom_params(args.params.split(","))
@@ -297,7 +880,8 @@ def main(argv=None) -> int:
     phase2_active = False
 
     if args.resume:
-        ck = load_checkpoint(Path(args.resume))
+        resume_file = ckpt_path if args.resume == "__USE_STATE__" else Path(args.resume)
+        ck = load_checkpoint(resume_file)
         theta = clip_params_float(ck["theta"])
         if ck.get("best_theta_int"):
             best_theta = best_from_l2_ints(ck["best_theta_int"])

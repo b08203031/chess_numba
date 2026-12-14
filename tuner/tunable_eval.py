@@ -1608,15 +1608,17 @@ def _evaluate_attacks_mobility_threats_ew(
     black_double_pawn = b_pa_left & b_pa_right
     black_attacks2 = black_double_pawn | (KING_ATTACKS[black_king_sq] & black_pawn_attacks)
 
-    # King safety: SF11 kingRing strips squares doubly defended by our pawns
+    # King safety: SF11 counts pawn hits on raw kingRing BEFORE stripping double-pawn squares
     white_king_adjacent = KING_ATTACKS[white_king_sq]
     black_king_adjacent = KING_ATTACKS[black_king_sq]
-    white_king_zone = WHITE_KING_ZONES[white_king_sq] & ~white_double_pawn
-    black_king_zone = BLACK_KING_ZONES[black_king_sq] & ~black_double_pawn
+    w_raw_king_zone = WHITE_KING_ZONES[white_king_sq]
+    b_raw_king_zone = BLACK_KING_ZONES[black_king_sq]
+    white_king_zone = w_raw_king_zone & ~white_double_pawn
+    black_king_zone = b_raw_king_zone & ~black_double_pawn
 
     # Pawn hits seed attackersCount (weight remains 0 until non-pawn attackers)
-    w_attacker_count = np.int32(count_bits(white_king_zone & black_pawn_attacks))
-    b_attacker_count = np.int32(count_bits(black_king_zone & white_pawn_attacks))
+    w_attacker_count = np.int32(count_bits(w_raw_king_zone & black_pawn_attacks))
+    b_attacker_count = np.int32(count_bits(b_raw_king_zone & white_pawn_attacks))
     w_attacker_weight = np.int32(0)
     b_attacker_weight = np.int32(0)
     w_king_attacks_count = np.int32(0)
