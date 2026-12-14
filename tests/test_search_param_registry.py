@@ -84,7 +84,7 @@ class TestSearchParamRegistry(unittest.TestCase):
         self.assertEqual(quantize_integer_value("LMR_CUTNODE_BONUS", 99999), 3000)
 
     def test_runtime_mode_defaults_are_explicit_constants(self):
-        self.assertEqual(get_spec("NMP_BASE").default, int(C.NMP_BASE))
+        self.assertEqual(get_spec("NMP_BASE").default, 230)
         self.assertEqual(get_spec("NMP_DEPTH_COEF").default, 12)
         self.assertEqual(get_spec("NMP_IMP_COEF").default, 45)
         self.assertEqual(get_spec("NMP_EVAL_MARGIN_DIV").default, 155)

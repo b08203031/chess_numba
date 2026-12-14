@@ -88,7 +88,7 @@ TT_FLAG_ALPHA = 2
 TT_FLAG_BETA = 3
 
 # 16-byte aligned TT entry
-tt_entry_dtype = np.dtype([('key', np.uint32), ('score', np.int16), ('static_eval', np.int16), ('depth', np.uint8), ('flag', np.uint8), ('generation', np.uint8), ('is_pv', np.bool_), ('best_move', np.uint16), ('padding', np.uint8, 2),])
+tt_entry_dtype = np.dtype([('key', np.uint32), ('score', np.int16), ('static_eval', np.int16), ('depth', np.int8), ('flag', np.uint8), ('generation', np.uint8), ('is_pv', np.bool_), ('best_move', np.uint16), ('padding', np.uint8, 2),])
 numba_tt_entry_type = nb.from_dtype(tt_entry_dtype)
 
 _EMPTY_TT_ENTRY = np.zeros(1, dtype=tt_entry_dtype)[0]
@@ -122,7 +122,7 @@ def _read_verified_slot(tt, idx, key32):
     e_flag = np.uint8(tt[idx]['flag'])
     e_score = np.int16(tt[idx]['score'])
     e_se = np.int16(tt[idx]['static_eval'])
-    e_depth = np.uint8(tt[idx]['depth'])
+    e_depth = np.int8(tt[idx]['depth'])
     e_gen = np.uint8(tt[idx]['generation'])
     e_bm = np.uint16(tt[idx]['best_move'])
     e_pv = bool(tt[idx]['is_pv'])
@@ -132,10 +132,10 @@ def _read_verified_slot(tt, idx, key32):
 
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
-def _write_tt_entry(tt, idx, key32, depth_u8, score_i16, static_eval_i16, flag_u8, gen_u8, best_move_u16, is_pv_b):
+def _write_tt_entry(tt, idx, key32, depth_i8, score_i16, static_eval_i16, flag_u8, gen_u8, best_move_u16, is_pv_b):
     """Write a 16B TT slot together with its 16-bit XOR checksum."""
-    chk = _compute_tt_checksum(key32, score_i16, static_eval_i16, depth_u8, flag_u8, best_move_u16, is_pv_b)
-    tt[idx]['key'], tt[idx]['depth'], tt[idx]['score'], tt[idx]['static_eval'] = key32, depth_u8, score_i16, static_eval_i16
+    chk = _compute_tt_checksum(key32, score_i16, static_eval_i16, depth_i8, flag_u8, best_move_u16, is_pv_b)
+    tt[idx]['key'], tt[idx]['depth'], tt[idx]['score'], tt[idx]['static_eval'] = key32, depth_i8, score_i16, static_eval_i16
     tt[idx]['flag'], tt[idx]['generation'], tt[idx]['best_move'], tt[idx]['is_pv'] = flag_u8, gen_u8, best_move_u16, is_pv_b
     tt[idx]['padding'][0], tt[idx]['padding'][1] = np.uint8(chk & np.uint16(0xFF)), np.uint8(chk >> np.uint16(8))
 
@@ -145,7 +145,7 @@ def clear_transposition_table(tt):
     """Reset all TT slots to empty (static_eval = 32767)."""
     for i in range(len(tt)):
         tt[i]['key'], tt[i]['score'], tt[i]['static_eval'] = np.uint32(0), np.int16(0), np.int16(32767)
-        tt[i]['depth'], tt[i]['flag'], tt[i]['generation'], tt[i]['best_move'], tt[i]['is_pv'] = np.uint8(0), np.uint8(0), np.uint8(0), np.uint16(0), False
+        tt[i]['depth'], tt[i]['flag'], tt[i]['generation'], tt[i]['best_move'], tt[i]['is_pv'] = np.int8(0), np.uint8(0), np.uint8(0), np.uint16(0), False
         tt[i]['padding'][0] = tt[i]['padding'][1] = np.uint8(0)
 
 
@@ -165,12 +165,12 @@ def hashfull(tt, current_generation):
 
 
 @nb.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
-def _pack_tt_words(key32, depth_u8, score_i16, se_i16, flag_u8, gen_u8, bm_u16, is_pv_b):
+def _pack_tt_words(key32, depth_i8, score_i16, se_i16, flag_u8, gen_u8, bm_u16, is_pv_b):
     """Pack a 16B little-endian TT entry into two uint64 words with XOR checksum."""
-    chk = _compute_tt_checksum(key32, score_i16, se_i16, depth_u8, flag_u8, bm_u16, is_pv_b)
+    chk = _compute_tt_checksum(key32, score_i16, se_i16, depth_i8, flag_u8, bm_u16, is_pv_b)
     lo = (np.uint64(np.uint32(key32)) | (np.uint64(np.uint16(score_i16)) << np.uint64(32)) | (np.uint64(np.uint16(se_i16)) << np.uint64(48)))
     pv_b = np.uint64(1) if is_pv_b else np.uint64(0)
-    hi = (np.uint64(np.uint8(depth_u8)) | (np.uint64(np.uint8(flag_u8)) << np.uint64(8)) | (np.uint64(np.uint8(gen_u8)) << np.uint64(16)) | (pv_b << np.uint64(24)) | (np.uint64(np.uint16(bm_u16)) << np.uint64(32)) | (np.uint64(chk) << np.uint64(48)))
+    hi = (np.uint64(np.uint8(depth_i8)) | (np.uint64(np.uint8(flag_u8)) << np.uint64(8)) | (np.uint64(np.uint8(gen_u8)) << np.uint64(16)) | (pv_b << np.uint64(24)) | (np.uint64(np.uint16(bm_u16)) << np.uint64(32)) | (np.uint64(chk) << np.uint64(48)))
     return lo, hi
 
 
@@ -179,7 +179,7 @@ def _verify_tt_words(lo, hi, key32):
     """Unpack two uint64 TT words and verify flag range and XOR checksum."""
     e_score = np.int16(np.uint16((lo >> np.uint64(32)) & np.uint64(0xFFFF)))
     e_se = np.int16(np.uint16(lo >> np.uint64(48)))
-    e_depth = np.uint8(hi & np.uint64(0xFF))
+    e_depth = np.int8(np.uint8(hi & np.uint64(0xFF)))
     e_flag = np.uint8((hi >> np.uint64(8)) & np.uint64(0xFF))
     e_gen = np.uint8((hi >> np.uint64(16)) & np.uint64(0xFF))
     e_pv = ((hi >> np.uint64(24)) & np.uint64(0xFF)) != np.uint64(0)
@@ -191,7 +191,7 @@ def _verify_tt_words(lo, hi, key32):
 
 @nb.njit(nb.void(nb.int64, nb.int64, nb.uint64, nb.int64), cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
 def penalize_tt_raw(tt_ptr, tt_len, zobrist_key, penalty):
-    """Zero-NRT two-word register TT depth penalty for zobrist_key (clamped at 0)."""
+    """Zero-NRT two-word register TT depth penalty for zobrist_key (clamped at 0 for depth > 0)."""
     if tt_len < 4: return
     tt_u64 = int_to_ptr(tt_ptr, np.uint64)
     zk = np.uint64(zobrist_key)
@@ -205,9 +205,11 @@ def penalize_tt_raw(tt_ptr, tt_len, zobrist_key, penalty):
             if np.uint8((hi >> np.uint64(8)) & np.uint64(0xFF)) == TT_FLAG_NONE: continue
             valid, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv = _verify_tt_words(lo, hi, key32)
             if valid:
-                new_depth = np.uint8(max(0, int(e_depth) - int(penalty)))
-                if new_depth != e_depth:
-                    tt_u64[w], tt_u64[w + 1] = _pack_tt_words(key32, new_depth, e_score, e_se, e_flag, e_gen, e_bm, e_pv)
+                e_depth_i = int(e_depth)
+                if e_depth_i > 0:
+                    new_depth = np.int8(max(0, e_depth_i - int(penalty)))
+                    if new_depth != e_depth:
+                        tt_u64[w], tt_u64[w + 1] = _pack_tt_words(key32, new_depth, e_score, e_se, e_flag, e_gen, e_bm, e_pv)
             break
 
 
@@ -290,6 +292,8 @@ def store_tt_raw(tt_ptr, tt_len, zobrist_key, depth, score, static_eval, flag, b
     base = np.int64(((zobrist_key >> np.uint64(32)) & np.uint64((tt_len >> 2) - 1)) << np.uint64(2))
     key32 = np.uint32(zobrist_key)
     gen_u8 = np.uint8(current_generation)
+    d_clamped = max(-1, min(127, int(depth)))
+    d_i8 = np.int8(d_clamped)
 
     empty_w, replace_w, min_val = np.int64(-1), base << 1, 999999
     for i in nb.literal_unroll((0, 1, 2, 3)):
@@ -306,26 +310,27 @@ def store_tt_raw(tt_ptr, tt_len, zobrist_key, depth, score, static_eval, flag, b
             if not e_valid:
                 replace, final_bm = True, bm_u16
             else:
+                e_depth_i = int(e_depth)
                 final_bm = e_bm if bm_u16 == 0 else bm_u16
-                replace = ((flag == TT_FLAG_EXACT and (depth > 0 or e_depth == 0)) or e_gen != gen_u8 or (int(depth) + (2 if is_pv else 0) > int(e_depth) + (2 if e_pv else 0) - 4))
+                replace = ((flag == TT_FLAG_EXACT and (d_clamped > 0 or e_depth_i <= 0)) or e_gen != gen_u8 or (d_clamped + (2 if is_pv else 0) > e_depth_i + (2 if e_pv else 0) - 4))
             if replace:
                 se_i16 = np.int16(static_eval) if static_eval != 32767 else (e_se if e_valid else np.int16(32767))
-                tt_u64[w], tt_u64[w + 1] = _pack_tt_words(key32, np.uint8(depth), np.int16(score), se_i16, np.uint8(flag), gen_u8, final_bm, bool(is_pv))
+                tt_u64[w], tt_u64[w + 1] = _pack_tt_words(key32, d_i8, np.int16(score), se_i16, np.uint8(flag), gen_u8, final_bm, bool(is_pv))
             else:
                 new_se, new_depth, new_bm, updated = e_se, e_depth, e_bm, False
                 if static_eval != 32767 and e_se == 32767:
                     new_se, updated = np.int16(static_eval), True
-                if bm_u16 != 0 and flag != TT_FLAG_ALPHA and (e_bm == 0 or (depth > 0 and e_flag == TT_FLAG_ALPHA)) and new_bm != bm_u16:
+                if bm_u16 != 0 and flag != TT_FLAG_ALPHA and (e_bm == 0 or (d_clamped > 0 and e_flag == TT_FLAG_ALPHA)) and new_bm != bm_u16:
                     new_bm, updated = bm_u16, True
-                if e_depth >= 8 and e_flag != TT_FLAG_EXACT and abs(np.int32(e_score)) >= MATE_IN_MAX_PLY:
-                    aged_depth = np.uint8(int(e_depth) - 1)
+                if int(e_depth) >= 8 and e_flag != TT_FLAG_EXACT and abs(np.int32(e_score)) >= MATE_IN_MAX_PLY:
+                    aged_depth = np.int8(int(e_depth) - 1)
                     if aged_depth != new_depth:
                         new_depth, updated = aged_depth, True
                 if updated:
                     tt_u64[w], tt_u64[w + 1] = _pack_tt_words(key32, new_depth, e_score, new_se, e_flag, e_gen, new_bm, e_pv)
             return
         if empty_w < 0:
-            e_depth_i = int(hi & np.uint64(0xFF))
+            e_depth_i = int(np.int8(np.uint8(hi & np.uint64(0xFF))))
             e_gen_i = int((hi >> np.uint64(16)) & np.uint64(0xFF))
             e_pv_b = ((hi >> np.uint64(24)) & np.uint64(0xFF)) != np.uint64(0)
             age = min(15, (int(gen_u8) - e_gen_i + 256) & 255)
@@ -334,7 +339,7 @@ def store_tt_raw(tt_ptr, tt_len, zobrist_key, depth, score, static_eval, flag, b
                 min_val, replace_w = rv, w
 
     dst_w = empty_w if empty_w >= 0 else replace_w
-    tt_u64[dst_w], tt_u64[dst_w + 1] = _pack_tt_words(key32, np.uint8(depth), np.int16(score), np.int16(static_eval), np.uint8(flag), gen_u8, np.uint16(best_move), bool(is_pv))
+    tt_u64[dst_w], tt_u64[dst_w + 1] = _pack_tt_words(key32, d_i8, np.int16(score), np.int16(static_eval), np.uint8(flag), gen_u8, np.uint16(best_move), bool(is_pv))
 
 
 if store_tt_raw.signatures:

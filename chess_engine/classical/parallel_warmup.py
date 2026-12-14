@@ -63,7 +63,7 @@ _ALL_CHESS_FN_SYMS = (
     "chess_fn_apply_corr", "chess_fn_endgame_sf", "chess_fn_eval_amt_ks", "chess_fn_eval_kp_eg",
     "chess_fn_eval_kxk", "chess_fn_eval_passed", "chess_fn_eval_pos", "chess_fn_eval_special_eg",
     "chess_fn_evasion_info", "chess_fn_fill_mat_tbl", "chess_fn_gen_all", "chess_fn_gen_caps",
-    "chess_fn_gen_evasion_caps", "chess_fn_gen_evasion_quiets", "chess_fn_gen_evasions", "chess_fn_gen_quiets",
+    "chess_fn_gen_evasion_caps", "chess_fn_gen_evasion_quiets", "chess_fn_gen_evasions", "chess_fn_gen_qchecks", "chess_fn_gen_quiets",
     "chess_fn_get_blockers", "chess_fn_get_pinned", "chess_fn_has_up_rep", "chess_fn_is_pseudo_legal",
     "chess_fn_is_rep", "chess_fn_is_sq_attacked_occ", "chess_fn_lmr", "chess_fn_make_move_undo",
     "chess_fn_make_special", "chess_fn_next_move", "chess_fn_opp_check_info", "chess_fn_pawn_miss",
@@ -214,7 +214,7 @@ DAG_TASKS = {
     "board_ops": ((_w_compile_explicit_parallel, "board_operations", ((("board_operations", ("_make_special_move_raw", "_unmake_special_move_raw", "make_move_undo_raw", "unmake_move_undo_raw")),),)), _COMPILE_DEPS),
     "mgen_init": ((_w_movegen_init,), ("bb",)),
     "mgen_atk": ((_w_movegen_attacks,), ("mgen_init", "mv")),
-    "mgen_pseudo": ((_w_compile_explicit_parallel, "movegen_pseudo", ((("move_generator", ("generate_pseudo_legal_moves_raw", "generate_pseudo_legal_captures_raw", "generate_pseudo_legal_quiets_raw")),),)), _COMPILE_DEPS),
+    "mgen_pseudo": ((_w_compile_explicit_parallel, "movegen_pseudo", ((("move_generator", ("generate_pseudo_legal_moves_raw", "generate_pseudo_legal_captures_raw", "generate_pseudo_legal_quiets_raw", "generate_quiet_checks_raw")),),)), _COMPILE_DEPS),
     "mgen_evasions": ((_w_compile_explicit_parallel, "movegen_evasions", ((("move_generator", ("generate_evasions_raw", "generate_evasion_captures_raw", "generate_evasion_quiets_raw")),),)), _COMPILE_DEPS),
     "mgen_legal": ((_w_compile_explicit_parallel, "movegen_legal", ((("move_generator", "generate_legal_moves_buffer"),),)), _COMPILE_DEPS),
     "pawns": ((_w_compile_explicit_parallel, "pawns", ((("pawns", "_evaluate_pawn_structure_miss_ptr"),),)), _COMPILE_DEPS),
@@ -241,7 +241,7 @@ DAG_TASKS = {
 _LOAD_ALL_BATCHES = (
     (
         ("board_operations", ("_make_special_move_raw", "_unmake_special_move_raw")),
-        ("move_generator", ("get_pinned_pieces_ptr", "get_blockers_for_king_ptr", "is_square_attacked_with_occ_raw", "is_move_pseudo_legal_raw", "generate_pseudo_legal_moves_raw", "generate_evasions_raw", "generate_evasion_captures_raw", "generate_evasion_quiets_raw", "generate_pseudo_legal_quiets_raw", "generate_pseudo_legal_captures_raw")),
+        ("move_generator", ("get_pinned_pieces_ptr", "get_blockers_for_king_ptr", "is_square_attacked_with_occ_raw", "is_move_pseudo_legal_raw", "generate_pseudo_legal_moves_raw", "generate_evasions_raw", "generate_evasion_captures_raw", "generate_evasion_quiets_raw", "generate_pseudo_legal_quiets_raw", "generate_pseudo_legal_captures_raw", "generate_quiet_checks_raw")),
         ("pawns", "_evaluate_pawn_structure_miss_ptr"),
         ("material", "_fill_material_table_ptr"),
         ("see", ("_see_core_raw", "_see_ge_core_raw")),

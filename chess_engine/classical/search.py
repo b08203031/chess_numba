@@ -22,7 +22,7 @@ from chess_engine.classical.constants import (
     CORRECTION_CNTCV_WEIGHT, CORRECTION_COLOR_MASK, CORRECTION_COLOR_SHIFT, CORRECTION_COLOR_SIZE, CORRECTION_CONT_2PLY_NUM, CORRECTION_CONT_4PLY_NUM, CORRECTION_CONT_SCALE_DEN, CORRECTION_HISTORY_CNTCV_FALLBACK, CORRECTION_HISTORY_DIVISOR, CORRECTION_HISTORY_LIMIT,
     CORRECTION_HISTORY_MASK, CORRECTION_HISTORY_MINOR_WEIGHT, CORRECTION_HISTORY_NON_PAWN_WEIGHT, CORRECTION_HISTORY_OUTER_SCALE, CORRECTION_HISTORY_PAWN_WEIGHT, CORRECTION_HISTORY_SIZE, CORRECTION_HISTORY_UPDATE_DEPTH, CORRECTION_MINOR_SCALE_DEN, CORRECTION_MINOR_SCALE_NUM,
     CORRECTION_NP_SCALE_DEN, CORRECTION_NP_SCALE_NUM, DELTA_PRUNING_MARGIN, DISSONANCE_TT_DEPTH_SLACK, ENABLE_CAPTURE_FUTILITY, ENABLE_CONTINUATION_HISTORY_PRUNING, ENABLE_DELTA_PRUNING, ENABLE_HISTORY_PRUNING, ENABLE_HIST_LMR_DEPTH_PRUNING, ENABLE_IIR,
-    ENABLE_MATE_DISTANCE_PRUNING, ENABLE_PROBCUT_TT_SHORTCUT, ENABLE_SEE_IN_QUIESCENCE, ENABLE_SINGULAR_EXTENSIONS, FAIL_LOW_MIN_LEGAL_MOVES, FIFTY_MOVE_RULE_LIMIT, FP_BASE, FP_DISSONANCE_THRESHOLD, FP_MAX_LMR_DEPTH, FP_MULTIPLIER, GOOD_QUIET_THRESHOLD, HINDSIGHT_EVAL_SUM_MARGIN,
+    ENABLE_MATE_DISTANCE_PRUNING, ENABLE_PROBCUT_TT_SHORTCUT, ENABLE_QS_QUIET_CHECKS, ENABLE_SEE_IN_QUIESCENCE, ENABLE_SINGULAR_EXTENSIONS, FAIL_LOW_MIN_LEGAL_MOVES, FIFTY_MOVE_RULE_LIMIT, FP_BASE, FP_DISSONANCE_THRESHOLD, FP_MAX_LMR_DEPTH, FP_MULTIPLIER, GOOD_QUIET_THRESHOLD, HINDSIGHT_EVAL_SUM_MARGIN,
     HINDSIGHT_INCREASE_MIN_PRIOR, HINDSIGHT_REDUCE_MIN_PRIOR, HISTORY_AGE_MAIN_DEN, HISTORY_AGE_MAIN_NUM, HISTORY_BONUS_CAP, HISTORY_BONUS_SCALE, HISTORY_MALUS_CAP, HISTORY_MAX_BUTTERFLY, HISTORY_MAX_CAPTURE, HISTORY_MAX_MAIN, HISTORY_NODE_WIDTH_DIV, HISTORY_PRUNE_CONT1_FLOOR, HISTORY_QUIET_MALUS_DECAY_DEN,
     HISTORY_QUIET_MALUS_DECAY_NUM, HISTORY_QUIET_MALUS_SCALE_DEN, HISTORY_QUIET_MALUS_SCALE_NUM, HISTORY_WEIGHT_CONT_1, HISTORY_WEIGHT_CONT_2, HISTORY_WEIGHT_CONT_3, HISTORY_WEIGHT_CONT_4, HISTORY_WEIGHT_CONT_5, HISTORY_WEIGHT_MAIN, IIR_MIN_DEPTH, INFINITY, KING, KNIGHT, LMP_MIN_LIMIT, LMP_MOVE_COUNT, LMP_SCALE_PERCENT, LMR_ADVANCED_PAWN_BLACK_RANK, LMR_ADVANCED_PAWN_RELIEF, LMR_ADVANCED_PAWN_WHITE_RANK,
     LMR_ALLNODE_EXTRA, LMR_ALLNODE_SCALE_DENOM_BASE, LMR_ALLNODE_SCALE_DENOM_OFFSET, LMR_ALLNODE_SCALE_NUM, LMR_BAD_CAPTURE_BONUS, LMR_BASE_OFFSET, LMR_CAPTURE_VICTIM_DIV, LMR_CAPTURE_VICTIM_SCALE, LMR_CORRECTION_DIVISOR, LMR_CUTNODE_BONUS, LMR_CUTOFF_CNT_BASE,
@@ -55,11 +55,11 @@ from chess_engine.classical.evaluation import _call_eval_pos, _call_eval_pos_sym
 from chess_engine.classical.move import (PROMO_KNIGHT, SPECIAL_MOVE_FLAG_CASTLING, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_NORMAL, SPECIAL_MOVE_FLAG_PROMOTION, get_from_square, get_promotion_piece, get_special_move_flag, get_to_square, move_to_uci)
 from chess_engine.classical.move_generator import (
     KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKS, RANK_2, RANK_7, _is_in_check_raw, generate_evasion_captures_raw, generate_evasion_quiets_raw,
-    generate_evasions_raw, generate_legal_moves, generate_pseudo_legal_captures_raw, generate_pseudo_legal_quiets_raw,
+    generate_evasions_raw, generate_legal_moves, generate_pseudo_legal_captures_raw, generate_pseudo_legal_quiets_raw, generate_quiet_checks_raw,
     get_bishop_attacks, get_blockers_for_king_ptr, get_pinned_pieces_ptr, get_rook_attacks, has_sufficient_material_raw,
     is_move_pseudo_legal_raw, is_square_attacked_with_occ_raw,
     _call_gen_caps_sym, _call_gen_evasion_caps_sym, _call_gen_evasion_quiets_sym, _call_gen_evasions_sym,
-    _call_gen_quiets_sym, _call_get_blockers_sym, _call_get_pinned_sym, _call_is_pseudo_legal_sym,
+    _call_gen_qchecks_sym, _call_gen_quiets_sym, _call_get_blockers_sym, _call_get_pinned_sym, _call_is_pseudo_legal_sym,
     _call_is_sq_attacked_occ_sym, _ld_king_att, _ld_knight_att, _ld_pawn_att,
 )
 from chess_engine.classical.search_heuristics import (
@@ -520,13 +520,18 @@ def _qs_in_check_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_context, q
             qs_vic_type = mb_get_ptr(gs_ptr, qs_to_sq)
             is_capture = qs_vic_type != -1
         is_capture_or_promo = is_capture or is_promotion
-        if not is_loss(best_eval):
-            if not is_capture_or_promo:
-                continue
-            if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
+        if not is_loss(best_eval) and ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
+            if is_capture_or_promo:
                 if qs_att_type < 0:
                     qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
                 qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, side_to_move_qs, qs_from_sq, qs_to_sq, move, _ctx_tune(ptrs)[TUNE_QS_SEE], not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
+                pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
+                if not qs_see_ok:
+                    continue
+            elif (q_ply != 0 or qs_legal_moves_seen > 2) and qs_from_sq != our_king_sq_qs:
+                if qs_att_type < 0:
+                    qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
+                qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, side_to_move_qs, qs_from_sq, qs_to_sq, move, np.int32(0), False, qs_att_type, -1, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
                 pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
                 if not qs_see_ok:
                     continue
@@ -594,16 +599,17 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
         alpha = np.int32(0)
         if alpha >= beta: return np.int32(0), q_nodes
     tt_key = get_tt_key(zobrist_key, int(game_state[3]))
-    qs_tt_flag, _qs_tt_depth, qs_tt_score_raw, qs_tt_static_eval, qs_tt_is_pv, qs_tt_best_move = probe_tt_snapshot_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], tt_key)
+    qs_tt_flag, qs_tt_depth, qs_tt_score_raw, qs_tt_static_eval, qs_tt_is_pv, qs_tt_best_move = probe_tt_snapshot_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], tt_key)
+    is_currently_in_check = _is_in_check_raw(pb_ptr, ob_ptr, gs_ptr)
+    qs_tt_depth_to_store = np.int64(0) if (not ENABLE_QS_QUIET_CHECKS or q_ply == 0) else np.int64(-1)
     qs_tt_score = np.int32(0)
     if qs_tt_flag != TT_FLAG_NONE:
         qs_tt_score = _value_from_tt(qs_tt_score_raw, ply, halfmove_clock_qs)
-        if not is_pv:
+        if not is_pv and (not ENABLE_QS_QUIET_CHECKS or qs_tt_depth >= 0 or (q_ply > 0 and not is_currently_in_check)):
             if (qs_tt_flag == TT_FLAG_EXACT
                     or (qs_tt_flag == TT_FLAG_ALPHA and qs_tt_score <= alpha)
                     or (qs_tt_flag == TT_FLAG_BETA and qs_tt_score >= beta)):
                 return np.int32(qs_tt_score), q_nodes
-    is_currently_in_check = _is_in_check_raw(pb_ptr, ob_ptr, gs_ptr)
     if is_currently_in_check:
         ic_score, ic_nodes = _call_qs_incheck_sym(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_context, q_ply, is_pv, tt_key, qs_tt_flag, bool(qs_tt_is_pv), np.uint16(qs_tt_best_move))
         return np.int32(ic_score), ic_nodes
@@ -638,125 +644,169 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
         return np.int32(val), q_nodes
     alpha = max(alpha, best_eval)
     move_count = int(_call_gen_caps_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr))
-    if move_count == 0:
+    if move_count == 0 and (not ENABLE_QS_QUIET_CHECKS or q_ply > 0):
         if _call_qs_stalemate_sym(pb_ptr, ob_ptr, side_to_move_qs):
             best_eval = np.int32(0)
         tt_score = _score_to_tt(best_eval, ply)
-        _call_store_tt_sym(ptrs[RP_TT], ptrs[RP_TT_LEN], tt_key, 0, int(tt_score), np.int16(stand_pat), TT_FLAG_ALPHA, np.uint16(NO_MOVE), np.uint8(ptrs[RP_TT_GEN]), bool(qs_tt_is_pv))
+        _call_store_tt_sym(ptrs[RP_TT], ptrs[RP_TT_LEN], tt_key, int(qs_tt_depth_to_store), int(tt_score), np.int16(stand_pat), TT_FLAG_ALPHA, np.uint16(NO_MOVE), np.uint8(ptrs[RP_TT_GEN]), bool(qs_tt_is_pv))
         return np.int32(best_eval), q_nodes
     moves_row, scores_row = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
     qs_tt_move = qs_tt_best_move if qs_tt_flag != TT_FLAG_NONE else NO_MOVE
-    if move_count > 1:
-        score_qs_captures_only_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, move_count, qs_tt_move, search_context)
     opponent_side_qs = np.uint8(1 - side_to_move_qs)
     our_king_bb_qs = piece_bbs[5] if side_to_move_qs == WHITE else piece_bbs[11]
     our_king_sq_qs = get_lsb_index(our_king_bb_qs) if our_king_bb_qs else np.int8(0)
     pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
     prev_sq = int(get_to_square(ss_qs[ply - 1]['move'])) if (ply > 0 and ss_qs[ply - 1]['move'] != NO_MOVE) else -1
-    undo_ptr_qs, qs_legal_moves_seen = ptrs[RP_UNDO], 0
-    for i in range(move_count):
-        if i + 1 < move_count and scores_row[i] < SCORE_TT_MOVE:
-            best_idx, best_sc = i, scores_row[i]
-            for j in range(i + 1, move_count):
-                if scores_row[j] > best_sc:
-                    best_sc, best_idx = scores_row[j], j
-                    if best_sc >= SCORE_TT_MOVE:
-                        break
-            if best_idx != i:
-                moves_row[i], moves_row[best_idx] = moves_row[best_idx], moves_row[i]
-                scores_row[i], scores_row[best_idx] = scores_row[best_idx], scores_row[i]
-        move = moves_row[i]
-        qs_from_sq, qs_to_sq, qs_special_flag = get_from_square(move), get_to_square(move), get_special_move_flag(move)
-        qs_side = side_to_move_qs
-        if qs_from_sq != our_king_sq_qs and qs_special_flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
-            pinned_white, pinned_black, pinned_us_qs, pinned_us_ready = _ensure_pinned_us_ptr(pb_ptr, ob_ptr, side_to_move_qs, pinned_white, pinned_black, pinned_us_ready)
-            if (pinned_us_qs & (np.uint64(1) << np.uint64(qs_from_sq))) and not (_ld_line_bb(qs_from_sq, qs_to_sq) & our_king_bb_qs): continue
-        elif qs_from_sq == our_king_sq_qs:
-            if _call_is_sq_attacked_occ_sym(pb_ptr, np.int64(qs_to_sq), occupancy_bbs[2] ^ our_king_bb_qs, np.int64(opponent_side_qs)): continue
-        else:
-            ep_cap_sq = (qs_from_sq & 56) | (qs_to_sq & 7)
-            occ_ep = (occupancy_bbs[2] ^ (np.uint64(1) << np.uint64(qs_from_sq)) ^ (np.uint64(1) << np.uint64(ep_cap_sq))) | (np.uint64(1) << np.uint64(qs_to_sq))
-            if _call_is_sq_attacked_occ_sym(pb_ptr, np.int64(our_king_sq_qs), occ_ep, np.int64(opponent_side_qs)): continue
-        qs_legal_moves_seen += 1
-        qs_att_type = -1
-        is_promotion = qs_special_flag == SPECIAL_MOVE_FLAG_PROMOTION
-        if qs_special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-            qs_vic_type, qs_vic_val, is_capture = -2, _ld_mg_mat(PAWN), True
-        else:
-            qs_vic_type = mb_get_ptr(gs_ptr, qs_to_sq)
-            if qs_vic_type != -1:
-                qs_vic_val, is_capture = _ld_mg_mat(qs_vic_type - 6 if qs_vic_type >= 6 else qs_vic_type), True
+    undo_ptr_qs, qs_legal_moves_seen, qs_beta_cutoff = ptrs[RP_UNDO], 0, False
+    if move_count > 0:
+        if move_count > 1:
+            score_qs_captures_only_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, move_count, qs_tt_move, search_context)
+        for i in range(move_count):
+            if i + 1 < move_count and scores_row[i] < SCORE_TT_MOVE:
+                best_idx, best_sc = i, scores_row[i]
+                for j in range(i + 1, move_count):
+                    if scores_row[j] > best_sc:
+                        best_sc, best_idx = scores_row[j], j
+                        if best_sc >= SCORE_TT_MOVE:
+                            break
+                if best_idx != i:
+                    moves_row[i], moves_row[best_idx] = moves_row[best_idx], moves_row[i]
+                    scores_row[i], scores_row[best_idx] = scores_row[best_idx], scores_row[i]
+            move = moves_row[i]
+            qs_from_sq, qs_to_sq, qs_special_flag = get_from_square(move), get_to_square(move), get_special_move_flag(move)
+            qs_side = side_to_move_qs
+            if qs_from_sq != our_king_sq_qs and qs_special_flag != SPECIAL_MOVE_FLAG_EN_PASSANT:
+                pinned_white, pinned_black, pinned_us_qs, pinned_us_ready = _ensure_pinned_us_ptr(pb_ptr, ob_ptr, side_to_move_qs, pinned_white, pinned_black, pinned_us_ready)
+                if (pinned_us_qs & (np.uint64(1) << np.uint64(qs_from_sq))) and not (_ld_line_bb(qs_from_sq, qs_to_sq) & our_king_bb_qs): continue
+            elif qs_from_sq == our_king_sq_qs:
+                if _call_is_sq_attacked_occ_sym(pb_ptr, np.int64(qs_to_sq), occupancy_bbs[2] ^ our_king_bb_qs, np.int64(opponent_side_qs)): continue
             else:
-                qs_vic_val, is_capture = 0, False
-        is_capture_or_promo = is_capture or is_promotion
-        if not is_loss(best_eval):
-            need_delta_prune, delta_failsoft_val = False, np.int32(-INFINITY)
-            if ENABLE_DELTA_PRUNING and not is_loss(futility_base) and qs_to_sq != prev_sq and not is_promotion:
-                if qs_legal_moves_seen > QS_MOVE_COUNT_LIMIT:
-                    need_delta_prune = True
+                ep_cap_sq = (qs_from_sq & 56) | (qs_to_sq & 7)
+                occ_ep = (occupancy_bbs[2] ^ (np.uint64(1) << np.uint64(qs_from_sq)) ^ (np.uint64(1) << np.uint64(ep_cap_sq))) | (np.uint64(1) << np.uint64(qs_to_sq))
+                if _call_is_sq_attacked_occ_sym(pb_ptr, np.int64(our_king_sq_qs), occ_ep, np.int64(opponent_side_qs)): continue
+            qs_legal_moves_seen += 1
+            qs_att_type = -1
+            is_promotion = qs_special_flag == SPECIAL_MOVE_FLAG_PROMOTION
+            if qs_special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
+                qs_vic_type, qs_vic_val, is_capture = -2, _ld_mg_mat(PAWN), True
+            else:
+                qs_vic_type = mb_get_ptr(gs_ptr, qs_to_sq)
+                if qs_vic_type != -1:
+                    qs_vic_val, is_capture = _ld_mg_mat(qs_vic_type - 6 if qs_vic_type >= 6 else qs_vic_type), True
                 else:
-                    futility_value = np.int32(futility_base + qs_vic_val)
-                    if futility_value <= alpha:
-                        need_delta_prune, delta_failsoft_val = True, futility_value
+                    qs_vic_val, is_capture = 0, False
+            is_capture_or_promo = is_capture or is_promotion
+            if not is_loss(best_eval):
+                need_delta_prune, delta_failsoft_val = False, np.int32(-INFINITY)
+                if ENABLE_DELTA_PRUNING and not is_loss(futility_base) and qs_to_sq != prev_sq and not is_promotion:
+                    if qs_legal_moves_seen > QS_MOVE_COUNT_LIMIT:
+                        need_delta_prune = True
                     else:
-                        see_alpha_thr = np.int32(alpha - futility_base)
-                        if see_alpha_thr > t_qs[TUNE_QS_SEE]:
-                            if qs_att_type < 0:
-                                qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
-                            delta_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, see_alpha_thr, True, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
-                            pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
-                            if not delta_see_ok:
-                                need_delta_prune = True
-                                delta_failsoft_val = np.int32(alpha if alpha < futility_base else futility_base)
-            if need_delta_prune:
-                gives_check = False
-                if qs_special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT or qs_special_flag == SPECIAL_MOVE_FLAG_PROMOTION:
-                    original_side_qs = game_state[0]
-                    _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
-                    tk_bb = piece_bbs[5] if game_state[0] == WHITE else piece_bbs[11]
-                    gives_check = _call_is_sq_attacked_occ_sym(pb_ptr, np.int64(get_lsb_index(tk_bb) if tk_bb else 0), occupancy_bbs[2], np.int64(original_side_qs))
-                    _call_unmake_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
-                else:
-                    if not qs_check_info_computed:
-                        their_king_bb_qs = piece_bbs[11] if side_to_move_qs == WHITE else piece_bbs[5]
-                        tk_sq_qs = get_lsb_index(their_king_bb_qs) if their_king_bb_qs else np.int8(0)
-                        all_occ_qs = occupancy_bbs[2]
-                        check_sq_pawn_qs, check_sq_knight_qs = _ld_pawn_att(side_to_move_qs, tk_sq_qs), _ld_knight_att(tk_sq_qs)
-                        check_sq_bishop_qs, check_sq_rook_qs = get_bishop_attacks(tk_sq_qs, all_occ_qs), get_rook_attacks(tk_sq_qs, all_occ_qs)
-                        check_sq_queen_qs = check_sq_bishop_qs | check_sq_rook_qs
-                        blockers_for_their_king_qs, _ = _call_get_blockers_sym(pb_ptr, ob_ptr, opponent_side_qs)
-                        qs_check_info_computed = True
+                        futility_value = np.int32(futility_base + qs_vic_val)
+                        if futility_value <= alpha:
+                            need_delta_prune, delta_failsoft_val = True, futility_value
+                        else:
+                            see_alpha_thr = np.int32(alpha - futility_base)
+                            if see_alpha_thr > t_qs[TUNE_QS_SEE]:
+                                if qs_att_type < 0:
+                                    qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
+                                delta_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, see_alpha_thr, True, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
+                                pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
+                                if not delta_see_ok:
+                                    need_delta_prune = True
+                                    delta_failsoft_val = np.int32(alpha if alpha < futility_base else futility_base)
+                if need_delta_prune:
+                    gives_check = False
+                    if qs_special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT or qs_special_flag == SPECIAL_MOVE_FLAG_PROMOTION:
+                        original_side_qs = game_state[0]
+                        _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+                        tk_bb = piece_bbs[5] if game_state[0] == WHITE else piece_bbs[11]
+                        gives_check = _call_is_sq_attacked_occ_sym(pb_ptr, np.int64(get_lsb_index(tk_bb) if tk_bb else 0), occupancy_bbs[2], np.int64(original_side_qs))
+                        _call_unmake_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+                    else:
+                        if not qs_check_info_computed:
+                            their_king_bb_qs = piece_bbs[11] if side_to_move_qs == WHITE else piece_bbs[5]
+                            tk_sq_qs = get_lsb_index(their_king_bb_qs) if their_king_bb_qs else np.int8(0)
+                            all_occ_qs = occupancy_bbs[2]
+                            check_sq_pawn_qs, check_sq_knight_qs = _ld_pawn_att(side_to_move_qs, tk_sq_qs), _ld_knight_att(tk_sq_qs)
+                            check_sq_bishop_qs, check_sq_rook_qs = get_bishop_attacks(tk_sq_qs, all_occ_qs), get_rook_attacks(tk_sq_qs, all_occ_qs)
+                            check_sq_queen_qs = check_sq_bishop_qs | check_sq_rook_qs
+                            blockers_for_their_king_qs, _ = _call_get_blockers_sym(pb_ptr, ob_ptr, opponent_side_qs)
+                            qs_check_info_computed = True
+                        if qs_att_type < 0:
+                            qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
+                        gives_check = _qsearch_ordinary_move_gives_check_ptr(pb_ptr, move, side_to_move_qs, their_king_bb_qs, check_sq_pawn_qs, check_sq_knight_qs, check_sq_bishop_qs, check_sq_rook_qs, check_sq_queen_qs, blockers_for_their_king_qs, qs_att_type)
+                    if not gives_check:
+                        if delta_failsoft_val > best_eval:
+                            best_eval = delta_failsoft_val
+                        continue
+                if not is_capture_or_promo: continue
+                if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
                     if qs_att_type < 0:
                         qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
-                    gives_check = _qsearch_ordinary_move_gives_check_ptr(pb_ptr, move, side_to_move_qs, their_king_bb_qs, check_sq_pawn_qs, check_sq_knight_qs, check_sq_bishop_qs, check_sq_rook_qs, check_sq_queen_qs, blockers_for_their_king_qs, qs_att_type)
-                if not gives_check:
-                    if delta_failsoft_val > best_eval:
-                        best_eval = delta_failsoft_val
-                    continue
-            if not is_capture_or_promo: continue
-            if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
-                if qs_att_type < 0:
+                    qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, t_qs[TUNE_QS_SEE], not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
+                    pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
+                    if not qs_see_ok: continue
+            qs_moved_raw, _ = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+            prefetch_tt_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], get_tt_key(game_state[4], int(game_state[3])))
+            saved_qs_stack_move, saved_qs_stack_piece = ss_qs[ply]['move'], ss_qs[ply]['piece']
+            qs_moved_piece_type = qs_moved_raw + (6 if (qs_moved_raw != -1 and qs_side == BLACK) else 0)
+            ss_qs[ply]['move'], ss_qs[ply]['piece'] = move, qs_moved_piece_type
+            score, child_q_nodes = _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, _i32(-beta), _i32(-alpha), _i32(ply + 1), search_context, _i32(q_ply + 1), is_pv)
+            ss_qs[ply]['move'], ss_qs[ply]['piece'] = saved_qs_stack_move, saved_qs_stack_piece
+            _call_unmake_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+            q_nodes += child_q_nodes
+            if stop_ptr[0] != 0: return np.int32(0), q_nodes
+            score = np.int32(-score)
+            if score > best_eval:
+                best_eval = score
+                if score > alpha:
+                    best_move = move
+                    if score >= beta:
+                        qs_beta_cutoff = True
+                        break
+                    alpha = score
+    if ENABLE_QS_QUIET_CHECKS and q_ply == 0 and not qs_beta_cutoff:
+        qc_count = int(_call_gen_qchecks_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, np.int64(0)))
+        if qc_count > 0:
+            if qs_tt_move != NO_MOVE and qc_count > 1:
+                for k in range(qc_count):
+                    if moves_row[k] == qs_tt_move:
+                        if k != 0:
+                            moves_row[k], moves_row[0] = moves_row[0], moves_row[k]
+                        break
+            for i in range(qc_count):
+                move = moves_row[i]
+                qs_from_sq, qs_to_sq = get_from_square(move), get_to_square(move)
+                qs_side = side_to_move_qs
+                if qs_from_sq != our_king_sq_qs:
+                    pinned_white, pinned_black, pinned_us_qs, pinned_us_ready = _ensure_pinned_us_ptr(pb_ptr, ob_ptr, side_to_move_qs, pinned_white, pinned_black, pinned_us_ready)
+                    if (pinned_us_qs & (np.uint64(1) << np.uint64(qs_from_sq))) and not (_ld_line_bb(qs_from_sq, qs_to_sq) & our_king_bb_qs): continue
+                else:
+                    if _call_is_sq_attacked_occ_sym(pb_ptr, np.int64(qs_to_sq), occupancy_bbs[2] ^ our_king_bb_qs, np.int64(opponent_side_qs)): continue
+                qs_legal_moves_seen += 1
+                if not is_loss(best_eval) and ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
                     qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
-                qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, t_qs[TUNE_QS_SEE], not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
-                pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
-                if not qs_see_ok: continue
-        qs_moved_raw, _ = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
-        prefetch_tt_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], get_tt_key(game_state[4], int(game_state[3])))
-        saved_qs_stack_move, saved_qs_stack_piece = ss_qs[ply]['move'], ss_qs[ply]['piece']
-        qs_moved_piece_type = qs_moved_raw + (6 if (qs_moved_raw != -1 and qs_side == BLACK) else 0)
-        ss_qs[ply]['move'], ss_qs[ply]['piece'] = move, qs_moved_piece_type
-        score, child_q_nodes = _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, _i32(-beta), _i32(-alpha), _i32(ply + 1), search_context, _i32(q_ply + 1), is_pv)
-        ss_qs[ply]['move'], ss_qs[ply]['piece'] = saved_qs_stack_move, saved_qs_stack_piece
-        _call_unmake_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
-        q_nodes += child_q_nodes
-        if stop_ptr[0] != 0: return np.int32(0), q_nodes
-        score = np.int32(-score)
-        if score > best_eval:
-            best_eval = score
-            if score > alpha:
-                best_move = move
-                if score >= beta: break
-                alpha = score
+                    qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, np.int32(0), False, qs_att_type, -1, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
+                    pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
+                    if not qs_see_ok: continue
+                qs_moved_raw, _ = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+                prefetch_tt_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], get_tt_key(game_state[4], int(game_state[3])))
+                saved_qs_stack_move, saved_qs_stack_piece = ss_qs[ply]['move'], ss_qs[ply]['piece']
+                qs_moved_piece_type = qs_moved_raw + (6 if (qs_moved_raw != -1 and qs_side == BLACK) else 0)
+                ss_qs[ply]['move'], ss_qs[ply]['piece'] = move, qs_moved_piece_type
+                score, child_q_nodes = _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, _i32(-beta), _i32(-alpha), _i32(ply + 1), search_context, _i32(q_ply + 1), is_pv)
+                ss_qs[ply]['move'], ss_qs[ply]['piece'] = saved_qs_stack_move, saved_qs_stack_piece
+                _call_unmake_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+                q_nodes += child_q_nodes
+                if stop_ptr[0] != 0: return np.int32(0), q_nodes
+                score = np.int32(-score)
+                if score > best_eval:
+                    best_eval = score
+                    if score > alpha:
+                        best_move = move
+                        if score >= beta: break
+                        alpha = score
     if qs_legal_moves_seen == 0:
         if _call_qs_stalemate_sym(pb_ptr, ob_ptr, game_state[0]):
             best_eval = np.int32(0)
@@ -766,7 +816,7 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
     tt_score = _score_to_tt(best_eval, ply)
     tt_flag = TT_FLAG_BETA if best_eval >= beta else TT_FLAG_ALPHA
     tt_static_eval_to_store = np.int16(stand_pat) if stand_pat != 32767 else np.int16(32767)
-    _call_store_tt_sym(ptrs[RP_TT], ptrs[RP_TT_LEN], tt_key, 0, int(tt_score), tt_static_eval_to_store, tt_flag, np.uint16(best_move), np.uint8(ptrs[RP_TT_GEN]), bool(qs_tt_is_pv))
+    _call_store_tt_sym(ptrs[RP_TT], ptrs[RP_TT_LEN], tt_key, int(qs_tt_depth_to_store), int(tt_score), tt_static_eval_to_store, tt_flag, np.uint16(best_move), np.uint8(ptrs[RP_TT_GEN]), bool(qs_tt_is_pv))
     return np.int32(best_eval), q_nodes
 
 

@@ -51,7 +51,8 @@
 | **Wave 5-0 (`P0 + W1`)** | 2026-12-13 | 修復 [`search.py`](search.py) 固定 `movetime` 早停（`optimum <= 0` 或 `>= maximum` 停用 `2.0x` 預測早停＋補 `elapsed >= maximum` 保底）並解除 `MAX_QUIESCENCE_DEPTH: 5 → 32` | `16×16 D12`: `+2.66%` (`gm=1.0226`)；`8×16 100k`: `Δd=-0.102±0.179`, `NPS +7.2%`；240 戰術 `159→156/240 (D12)`, `170→172/240 (300k)`；154 要塞 `7→10/154 (D12)` | `parallel_warmup 67.39s` (`warnings=0`)；**Stash 100k 200 局 `121.5/200` (`60.75%`, `+75.88 ± 36.71 Elo`)**；新舊自對弈 `100k` 278 局 `48.02%` (`-13.75±27.04`)、`500ms (QS32 vs QS5)` 602 局 `50.17%` (`+1.15±14.52`, `505.5ms`)；**SF11 基準（`500ms vs 250ms` 648 局）：`86W-378D-184L (42.44%, -52.95 ± 15.93 Elo)`**；已同步 [`classical_old/`](../classical_old/) | ✅ **無退化驗證 & 已同步基準** |
 | **Wave 5-1 (`W2: RFP + NMP`)** | 2026-12-13 | 純 HCE 對齊：`RFP_MAX_DEPTH: 16→8`、加非兵子力護欄與正 `d=1` 邊界；`NMP_R_BASE: 7→4`, `NMP_R_DIV: 3→4`, `NMP_EVAL_MARGIN_MAX: 4→3`, `NMP_VERIFICATION_DEPTH: 16→12`、`tt_refined_eval >= beta` | `48×24 D13`: **`+19.74%`** (`gm=1.1739`)；`16×24 300k`: **`Δd=-0.810 ± 0.136`**；240 戰術 `170→171/240 (300k)`；48 題冷 `D12` `24→25/48 (+6.7% n)` | **SF11 `500ms vs 250ms` 700 局：`81W-373D-246L`（`38.21%`, `-83.46 ± 17.44 Elo`, Penta `[44,126,137,37,6]`，較 Wave 5-0 `-30.5 ± 23.6 Elo`, `p=0.011`）**；**Colab `2T 500ms` 合併 1,046 局：`127W-748D-171L`（`47.90%`, `-14.6 ± 11.2 Elo`, `LLR ≈ -2.94`）**；已回退至 Wave 5-0 | ❌ **已回退 (REVERTED)** |
 | **Wave 5-2 (`W3: LMR 手調`) + Async SPSA 重建** | 2026-12-13 | 先回退 Wave 5-2（`LMR_TABLE_SCALE_PERCENT: 105→113`, `LMR_TTPV_PV_BONUS: 1004→768`, 移除 `search.py` `+(1 if is_pv else 0)`）；重建 `SearchContext.tune` **50 槽位 (`0..49`)** 零重編譯執行期參數與 `fishtest_core`（22 軸），並升級 [`tune_search/`](../../tune_search/README.md) 為 **Fishtest Async SPSA** + Colab 8 核 runner | **`0` 差異（`0/0` 位元等價 vs Wave 5-0 `classical_old/`）**：Startpos/Kiwipete `d=7` 完全一致；`16×16 @ D12` `7,163,507` n `Total=+0.00%, W/L=0/0`；`8×16 @ 100k` `Δd=+0.000 ± 0.000`；D12/300k EPD `0` 誤差 | `parallel_warmup 17.77s` (`warnings=0`, `0` `.numba.unresolved$`)；`unittest` **44/44 OK**（`6.389s`）；`test_time_limit.py` `104.27 ms` PASS；Wave 5-2 Colab 初期 22 對 `-31.7 ± 43.1 Elo` 已回退並轉入 Async SPSA | ✅ **0/0 回退 & Async SPSA 就緒** |
-| **Wave 5-3 (`Async SPSA 候選 2`: `v3 @ 160k avg50`)** | 2026-12-14 | 合入三路合計 97,516 局（`v1` 40,202 + `v2` 37,558 + `v3 @ 160k` 19,756 局）下之高深度 **`v3 @ 160k avg50`**（18 項變動：`LMR_TABLE_SCALE_PERCENT 113→116`, `PRUNING_QUIET_SEE_MARGIN -36→-28`, `NMP_BASE 230→223`, `RFP_BASE_MULT 150→155`, `RFP_SCORE_BETA_WEIGHT 412→389`, `STEP15_TTPV_REDUCTION 929→974` 等）至 `classical/constants.py`（`classical_old/` 維持 Wave 5-0） | `16×16 D12`: **`-3.17%`**（`gm=0.9564`, `W/L=133/112`）；`8×16 100k`: `mean_d 15.22→15.39`（**`+0.172 ± 0.192`**, `NPS +1.6%`）；D12 戰術 **`156→162/240 (+6)`**（`-5.69%` n）、300k 戰術 `172→169/240`（`+0.21 ply`）；要塞 D12 `10→7`, 300k `13→9` | `parallel_warmup 24.19s` (`warnings=0`, `0` 重編譯 `@njit` cache)；`unittest` **44/44 OK**（`6.512s`）；`test_time_limit.py` `102.10 ms` PASS；待進行新舊實戰對戰與 `v3` 後續 10,122 對續跑 | 🧪 **待新舊實戰驗證** |
+| **Wave 5-3 (`Async SPSA 候選 2`: `v3 @ 160k avg50`)** | 2026-12-14 | 合入三路合計 97,516 局下之 `v3 @ 160k avg50`（18 項搜尋常數微調）至 `classical/constants.py`（`classical_old/` 維持 Wave 5-0） | `16×16 D12`: **`-3.17%`**（`gm=0.9564`）；`8×16 100k`: `Δd=+0.172±0.192`, `NPS +1.6%`；D12 戰術 `156→162/240 (+6)`、300k 戰術 `172→169/240`；要塞 D12 `10→7`, 300k `13→9` | **Colab `2T 500 ms/move, TT 64 MB`（326 局 / 163 對）：`41W 234D 51L`（`48.5%`, `Elo=-10.7 ± 20.0`, `SPRT[0,+5] LLR=-0.71`）無進步**；已將 18 項常數回退至 **Wave 5-0** 基準（保留 50 槽位 `SearchContext.tune` 與 Async SPSA） | ❌ **已回退 (REVERTED)** |
+| **Wave 5-4 (`QSearch q_ply==0 靜態將軍`)** | 2026-12-14 | 回退 Wave 5-3 常數並實作 **SF11 風格 QSearch `q_ply == 0` 靜態將軍**（對照 SF19 已移除 QSearch `QUIET_CHECKS`）：`ENABLE_QS_QUIET_CHECKS = True`、`int8` TT 深度（`0` 含將軍 vs `-1` 不含將軍）、零 NRT `generate_quiet_checks_raw`（直將＋閃將＋騎士欠升變）、`SEE >= 0` 與 `_qs_in_check_raw` SF11 `evasionPrunable`（防止吃子敗逃後略過安全安靜逃將）；`core.py` 遞迴 Perft 改 `cache=False` 避免 `.numba.unresolved$` 暖載崩潰 | `16×16 D12`: **`+5.54%`**（`gm=1.0439`, `Early -4.20%`, `Mid +15.01%`, `Late +6.51%`）；`8×16 100k`: `mean_d 15.22→15.27`（`+0.055±0.181`, **`NPS +3.5%`**）；D12 戰術 **`156→159/240 (+3)`**、要塞 **`10→12/154 (+2)`**；**Game 4**: Wave 5-0 `d=8..14` 全盲（`c5d6 -150`），Wave 5-4 於 **`d=9 (12,065 n)` 即看穿 `b5c6 (+626 cp)`（追平 SF11 `d=9`！）** | `parallel_warmup 36.27s` (`warnings=0`, `0` `.numba.unresolved$`)；`unittest` **50 / 50 OK**（`6.221s`，含 6 項 Wave 5-4 合約與 Oracle）；`test_time_limit.py` `108.38 ms` PASS；**Perft d5 Startpos (`4,865,609`) & Kiwipete (`193,690,690`) 全過**；待外部對戰與新舊自對弈驗證 | 🧪 **待實戰驗證 (`classical_old/` 凍結於 Wave 5-0)** |
 
 ---
 
@@ -1927,7 +1928,7 @@
 
 ---
 
-## Wave 5-3：Fishtest Async SPSA 候選 2（`v3 @ 160k avg50`）試驗合入（2026-12-14 — 🧪 待新舊實戰驗證）
+## Wave 5-3：Fishtest Async SPSA 候選 2（`v3 @ 160k avg50`）試驗合入與回退（2026-12-14 — ❌ 已回退至 Wave 5-0 常數）
 
 > **調參來源**：三路過夜獨立 Async SPSA 合計 **`48,758` 對（`97,516` 局）**：
 > * `fishtest_core_v1`（`80k, N=50k, r_scale=1.5`）：`20,101` 對（`40,202` 局，`mean_score=0.5004`），因 `r=1.5` 過衝僅作交叉參考。
@@ -1939,14 +1940,44 @@
 * [`constants.py`](constants.py)（18 項更新，`RFP_NO_TT_PENALTY=-20`, `FP_MULTIPLIER=96`, `PROBCUT_MARGIN=170`, `NMP_DEPTH_COEF=12` 維持不變）：
   * LMR：`LMR_TABLE_SCALE_PERCENT: 113→116`、`LMR_NOT_IMP_NUM: 205→203`、`LMR_BASE_OFFSET: 432→433`、`LMR_TTPV_DECREASE_BASE: 2048→2023`、`LMR_TTPV_PV_BONUS: 768→753`、`LMR_CUTNODE_BONUS: 1833→1874`、`LMR_NO_TTMOVE_BONUS: 1068→1050`、`LMR_HISTORY_SCALE: 198→203`、`LMR_DIVISOR_DEPTH_STEP: 128→124`。
   * 剪枝 / QS / NMP：`PRUNING_QUIET_SEE_MARGIN: -36→-28`、`STEP15_TTPV_REDUCTION: 929→974`、`RFP_BASE_MULT: 150→155`、`RFP_SCORE_BETA_WEIGHT: 412→389`、`RAZORING_COEFF: 506→525`、`FP_BASE: 165→167`、`LMP_SCALE_PERCENT: 165→166`、`QS_SEE_THRESHOLD: -86→-77`、`NMP_BASE: 230→223`。
-* 同步 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)（`0` 個 `@njit` 快取失效），並更新 [`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)、[`tests/test_search_param_registry.py`](../../tests/test_search_param_registry.py) 與 [`tests/test_async_spsa.py`](../../tests/test_async_spsa.py)（以 `classical_old.constants` 注入 `ctx.tune` 持續驗證 `0/0` 程式碼等價）。
+* 同步 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)（`0` 個 `@njit` 快取失效），並更新 [`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)、[`tests/test_search_param_registry.py`](../../tests/test_search_param_registry.py) 與 [`tests/test_async_spsa.py`](../../tests/test_async_spsa.py)。
+
+### 2. 編譯、測試與實戰驗證結果（❌ 已回退至 Wave 5-0 常數）
+* **JIT 與離線診斷**：`parallel_warmup --workers 8` `24.19s`；`16×16 @ D12` `Total = -3.17%`、`8×16 @ 100k` `Δd = +0.172 ± 0.192`、D12 戰術 `156 → 162/240`，但 300k 戰術 `172 → 169/240`、要塞 `13 → 9/154`。
+* **Colab 新舊實戰對戰**（`tournament_colab_runner_se_multicut copy 8.ipynb`, `500 ms/move, 2T, TT 64 MB`）：**`326` 局（`163` 對）`41W 234D 51L`（`48.5%`, `Elo = -10.7 ± 20.0`, `SPRT[0,+5] LLR = -0.71`）** — 顯示既有 22 軸常數已處於平坦局部最優解（`obs_sd / exp_sd = 1.000`），單靠調參無法突破戰術漏算（如 `mate = 0 vs 65`）。
+* **處置**：已將上述 **18 項常數全數還原至 Wave 5-0 基準**（保留 `50` 槽位 `SearchContext.tune` 與 Fishtest Async SPSA 管線），並轉入 **Wave 5-4** 結構性戰術補強。
+
+---
+
+## Wave 5-4：QSearch `q_ply == 0` 靜態將軍＋SF11 `evasionPrunable`（2026-12-14 — 🧪 待實戰驗證）
+
+> **上游參考核實（SF19 vs SF11）**：
+> * **Stockfish 19（[`stockfish_repo/src/search.cpp`](../../stockfish_repo/src/search.cpp#L1653)、[`movepick.cpp`](../../stockfish_repo/src/movepick.cpp#L287)）已無 QSearch `q_ply == 0` 靜態將軍**：`qsearch()` 移除 `depth` 參數、`MovePicker` 僅保留 `QSEARCH_TT → QCAPTURE_INIT → QCAPTURE`（`movegen.cpp` 亦刪除 `generate<QUIET_CHECKS>`），僅靠 NNUE 與深度搜尋補齊。
+> * **Stockfish 11（純 HCE，[`stockfish_11/src/search.cpp`](../../stockfish_11/src/search.cpp#L1391)、[`movepick.cpp`](../../stockfish_11/src/movepick.cpp#L252-L266)、[`movegen.cpp`](../../stockfish_11/src/movegen.cpp#L283)）完整保留 QSearch 雙層深度**：TT 區分 `DEPTH_QS_CHECKS = 0`（`inCheck || depth >= 0`）與 `DEPTH_QS_NO_CHECKS = -1`（`depth < 0`），於 `depth == 0`（`q_ply == 0`）在吃子之後懶產生 `QUIET_CHECKS`（含直接將軍、閃將與騎士欠升變），繞過 Delta Pruning 並施以 `see_ge(move, 0)` 篩選；同時被將軍節點採用 `evasionPrunable`（僅當 `(!inCheck || evasionPrunable) && !see_ge(0)` 時剪除負 SEE 非吃子逃將，**絕不在敗著吃子逃將設下 `not is_loss(best_eval)` 後盲目略過安全王躲避／安全擋將**）。
+
+### 1. 修改明細（僅作用於 `classical/`，凍結 `classical_old/` 於 Wave 5-0）
+* [`constants.py`](constants.py)：還原 Wave 5-3 18 項常數至 Wave 5-0 數值並新增 `ENABLE_QS_QUIET_CHECKS = True`；同步 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)。
+* [`transposition_table.py`](transposition_table.py)：維持 16 位元組佈局並將 `tt_entry_dtype['depth']` 由 `uint8` 轉為 `int8`，支援儲存 `DEPTH_QS_NO_CHECKS = -1`、`DEPTH_QS_CHECKS = 0` 與主搜尋 `1..127`；同步更新 `_read_verified_slot`、`_write_tt_entry`、`clear_transposition_table`、`_pack_tt_words`、`_verify_tt_words`、`penalize_tt_raw`（僅對 `depth > 0` 衰減，保留 `-1`）與 `store_tt_raw`。
+* [`move_generator.py`](move_generator.py) 與 [`parallel_warmup.py`](parallel_warmup.py)：新增零 NRT `_emit_pawn_knight_promos`、`generate_quiet_checks_raw`（`fn_sym="chess_fn_gen_qchecks"`）及 `generate_quiet_checks_buffer`，產生所有合法／偽合法非吃子將軍（兵單雙推直將／閃將、底線升變騎士直將、`N/B/R/Q` 直將與閃將、王閃將，排除吃子、易位與 R/B/Q 升變），並納入 `parallel_warmup` DAG 與符號註冊。
+* [`search.py`](search.py)：
+  * `_qs_in_check_raw`：移除在 `not is_loss(best_eval)` 下無條件跳過所有非吃子逃將的舊限制，改為對齊 SF11 `evasionPrunable`（僅當 `(q_ply != 0 or qs_legal_moves_seen > 2) and qs_from_sq != our_king_sq_qs` 時以 `SEE >= 0` 過濾負 SEE 擋將，保留所有安全王逃與安全擋將，杜絕靜態將軍配對時誤判白贏高價子）。
+  * `_quiescence_search_raw`：TT 截斷守衛要求 `qs_tt_depth >= 0 or (q_ply > 0 and not is_currently_in_check)`（或關閉旗標），回寫深度於 `q_ply == 0` 為 `0`、`q_ply > 0` 為 `-1`；無吃子時於 `q_ply == 0` 不再早退，而在 Stage 1 吃子未發生 Beta 截斷時執行 Stage 2 `generate_quiet_checks_raw`（TT 著法移至首位、合法性檢查、略過 Delta/LMP 並執行 `SEE >= 0`）。
+* [`core.py`](core.py)：將 `_perft_jit_rec`、`_perft_jit`、`_perft_divide_jit` 改為 `cache=False`，修復原遞迴 `@njit(cache=True)` 無顯式簽名在寫入 `.nbc` 後於第二進程暖載引發 `.numba.unresolved$` access violation 的問題。
+* 測試與合約：還原 [`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)、[`tests/test_search_param_registry.py`](../../tests/test_search_param_registry.py) 與更新 [`tests/test_async_spsa.py`](../../tests/test_async_spsa.py)；新增 [`tests/test_search_wave5_4_qs_checks.py`](../../tests/test_search_wave5_4_qs_checks.py)（6 項：Wave 5-3 回退核對、`generate_quiet_checks_buffer` 18 盤面 Oracle 精準等價、TT `-1` vs `0`、`q_ply == 0` 靜態將殺與皇家捉雙、抗幻覺逃將驗證、`.nbc` 零 `.numba.unresolved$`）。
 
 ### 2. 編譯、測試與診斷基準（vs Wave 5-0 `classical_old/`）
-* **JIT 與測試**：`parallel_warmup --workers 8` 耗時 **`24.19s`**（`warnings=0`, `0` `.numba.unresolved$`）；`unittest` **44 / 44 OK（`6.512s`）**；`tests/test_time_limit.py` **`102.10 ms` PASS**。
+* **JIT 與快取**：`python -m chess_engine.classical.parallel_warmup --workers 8` 耗時 **`36.27s`**（`Verify: 5.52s`, `cache_files=482 (30.82 MiB)`, `warnings=0`, `0` `.numba.unresolved$`）。
+* **單元測試／限時／Perft**：
+  * `unittest`（`test_search_core_contracts`, `test_search_p0_qs_depth`, `test_search_param_registry`, `test_async_spsa`, `test_search_wave5_4_qs_checks`）：**50 / 50 OK（`6.221s`）**。
+  * `tests/test_time_limit.py`：**`108.38 ms` PASS**。
+  * Perft depth 5：Startpos **`4,865,609 -> OK`**（`0.144s`）、Kiwipete **`193,690,690 -> OK`**（`1.704s`, `113.8M NPS`）。
 * **`diagnostics.long_warm_bench`**：
-  * `16×16 @ D12`（TT 保留）：`7,163,507` → **`Total = -3.17%` (`gm=0.9564`, `gm_ply=0.9419`, `W/L=133/112`)**（`Early -5.83%`, `Mid +8.39%`, `Late -9.97%`）。
-  * `8×16 @ 100k` 暖深度：`mean_d = 15.22 → 15.39`（**`paired Δd = +0.172 ± 0.192`**, `NPS 689,598 → 700,603 (+1.6%)`）。
-  * `240` 戰術 EPD：`D12` **`156 → 162/240（+6 題, 10,942,455 n, -5.69%）`**、`300k` `172 → 169/240 (mean_d 17.37 → 17.58, Δd=+0.21)`。
-  * `154` 要塞 EPD：`D12` `10 → 7/154 (6,315,252 n, -2.90%)`、`300k` `13 → 9/154 (mean_d 18.86 → 19.28, Δd=+0.43)`。
-* **下一步**：由使用者以新舊對戰（及外部 `SF11 250ms`）檢驗實戰 Elo，同時於 Colab `--resume` 跑完 `fishtest_core_v3` 剩餘 `~10,122` 對。
+  * `16×16 @ D12`（TT 保留）：Old `7,163,507` n → `prod` **`Total = +5.54%`**（`gm=1.0439`, `gm_ply=1.0195`, `W/L=119/128`, `Early -4.20%`, `Mid +15.01%`, `Late +6.51%`）。
+  * `8×16 @ 100k` 暖深度：`mean_d = 15.22 → 15.27`（`paired Δd = +0.055 ± 0.181`, **`NPS 1,010,091 → 1,045,193 (+3.5%)`**）。
+  * `240` 戰術 EPD：`D12` **`156 → 159/240（+3 題, 11,709,551 n, +0.92%）`**、`300k` `172 → 169/240 (mean_d 17.37 → 17.32, Δd=-0.05, NPS +1.0%)`。
+  * `154` 要塞 EPD：`D12` **`10 → 12/154（+2 題, 6,904,277 n, +6.16%）`**、`300k` `13 → 11/154 (mean_d 18.86 → 18.91, Δd=+0.06, NPS +0.8%)`。
+* **Game 4 實盤鐵證**（`1k3r2/2p3q1/3p4/1BPP3n/1P2P2P/Q3B2b/2K3p1/5nR1 w - - 2 34`）：
+  * **Wave 5-0（`classical_old`）**：`d=8..14`（至 `45,529 n`）全面失明（`c5d6 -150 cp`）。
+  * **Wave 5-4（`classical`）**：**於 `d=9（12,065 n）` 即看穿 `b5c6（+626 cp）`**（與 **SF11 `d=9` 同深度發現**！`d=14` 穩定 `b5c6 +875 cp`, `42,259 n`）。
+* **下一步**：請使用者執行外部 `MyEngine 500ms vs SF11 250ms` 與 Colab / 本機新舊自對弈驗證實戰 Elo。
 
