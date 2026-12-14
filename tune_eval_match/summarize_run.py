@@ -132,6 +132,8 @@ def summarize(
     tail = iterations[-tail_n:]
     averaged: dict[str, int] = {}
     significant: dict[str, int] = {}
+    latest: dict[str, int] = {}
+    latest_sig: dict[str, int] = {}
     report: list[dict[str, Any]] = []
     scale_moves: list[tuple[str, float]] = []
 
@@ -157,6 +159,9 @@ def summarize(
             else float(spec.default)
         )
         last = _theta_of(iterations[-1], names)[name]
+        last_i = int(round(min(spec.maximum, max(spec.minimum, last))))
+        latest[name] = last_i
+        latest_sig[name] = last_i if abs(dz) >= float(z_threshold) else int(spec.default)
         span = float(spec.maximum - spec.minimum) or 1.0
         bflag = _bound_flag(last, spec.minimum, spec.maximum)
 
@@ -196,6 +201,8 @@ def summarize(
         "z_threshold": float(z_threshold),
         "averaged_params": averaged,
         "significant_params": significant,
+        "latest_params": latest,
+        "latest_significant_params": latest_sig,
         "scale_drift_summary": scale_summary,
         "params": report,
         "penta_total": total_penta,
@@ -308,6 +315,8 @@ def multi_run_consensus(run_infos: Sequence[dict[str, Any]], *, z_threshold: flo
     rows = []
     meta_avg: dict[str, int] = {}
     meta_sig: dict[str, int] = {}
+    meta_last: dict[str, int] = {}
+    meta_last_sig: dict[str, int] = {}
     for name in ref_names:
         spec = get_spec(name)
         zs = [float(m[name]["drift_z"]) for m in by_name]
@@ -315,8 +324,12 @@ def multi_run_consensus(run_infos: Sequence[dict[str, Any]], *, z_threshold: flo
         sgn = "ALL+" if all(z > 0 for z in zs) else ("ALL-" if all(z < 0 for z in zs) else "mix")
         w_avg = sum(n * float(m[name]["tail_avg"]) for n, m in zip(weights_n, by_name)) / sum_n
         avg_i = int(round(min(spec.maximum, max(spec.minimum, w_avg))))
+        w_last = sum(n * float(m[name]["last"]) for n, m in zip(weights_n, by_name)) / sum_n
+        last_i = int(round(min(spec.maximum, max(spec.minimum, w_last))))
         meta_avg[name] = avg_i
         meta_sig[name] = avg_i if abs(mz) >= float(z_threshold) else int(spec.default)
+        meta_last[name] = last_i
+        meta_last_sig[name] = last_i if abs(mz) >= float(z_threshold) else int(spec.default)
         rows.append(
             {
                 "name": name,
@@ -324,6 +337,7 @@ def multi_run_consensus(run_infos: Sequence[dict[str, Any]], *, z_threshold: flo
                 "sign": sgn,
                 "meta_z": mz,
                 "meta_tail_avg": w_avg,
+                "meta_last": w_last,
                 "default": spec.default,
             }
         )
@@ -334,6 +348,8 @@ def multi_run_consensus(run_infos: Sequence[dict[str, Any]], *, z_threshold: flo
         "rows": rows,
         "meta_averaged_params": meta_avg,
         "meta_significant_params": meta_sig,
+        "meta_latest_params": meta_last,
+        "meta_latest_significant_params": meta_last_sig,
     }
 
 
@@ -407,9 +423,14 @@ def format_diagnostics(info: dict[str, Any], *, extra_infos: Sequence[dict[str, 
             z_cols = " ".join(f"{z:+8.2f}" for z in crow["zs"])
             lines.append(f"{crow['name']:30s} {z_cols} {crow['sign']:>5s} {crow['meta_z']:+8.2f}")
 
-    lines.append(f"\nAveraged candidate : {res['averaged_params']}")
-    sig_only = {k: v for k, v in res["significant_params"].items() if v != get_spec(k).default}
-    lines.append(f"Significant changes (|z|>={res['z_threshold']:.1f}): {sig_only}")
+    lines.append(f"\nLatest candidate (SF style) : {res['latest_params']}")
+    latest_sig_only = {k: v for k, v in res["latest_significant_params"].items() if v != get_spec(k).default}
+    lines.append(f"Latest significant (|z|>={res['z_threshold']:.1f}): {latest_sig_only}")
+    lines.append(f"Averaged candidate (tail)   : {res['averaged_params']}")
+    if len(all_runs) > 1:
+        cons_sig_only = {k: v for k, v in cons["meta_latest_significant_params"].items() if v != get_spec(k).default}
+        lines.append(f"Consensus latest (SF style) : {cons['meta_latest_params']}")
+        lines.append(f"Consensus latest sig (|z|>={res['z_threshold']:.1f}): {cons_sig_only}")
     return "\n".join(lines)
 
 
@@ -420,10 +441,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="Additional sibling spsa_log.jsonl paths for Stouffer meta_z consensus")
     ap.add_argument("--tail", type=float, default=0.5, help="Fraction of final pairs to average")
     ap.add_argument("--weight-mode", choices=["uniform", "linear"], default="linear")
-    ap.add_argument("--z-threshold", type=float, default=2.0, help="Cutoff for significant_params")
+    ap.add_argument("--z-threshold", type=float, default=2.0, help="Cutoff for significant params")
+    ap.add_argument("--candidate-mode", choices=["latest", "averaged"], default="latest",
+                    help="Primary candidate style for --out-candidate/--out-sig (default: latest / SF style)")
     ap.add_argument("--out", type=Path, default=None, help="Write summary JSON here")
-    ap.add_argument("--out-candidate", type=Path, default=None, help="Write averaged_params JSON here")
-    ap.add_argument("--out-sig", type=Path, default=None, help="Write significant_params JSON here")
+    ap.add_argument("--out-candidate", type=Path, default=None, help="Write primary candidate JSON here")
+    ap.add_argument("--out-sig", type=Path, default=None, help="Write z-gated candidate JSON here")
     args = ap.parse_args(list(argv) if argv is not None else None)
 
     info = analyze_run(
@@ -440,6 +463,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(format_diagnostics(info, extra_infos=extras), flush=True)
 
     res = info["res"]
+    cand_key = "latest_params" if args.candidate_mode == "latest" else "averaged_params"
+    sig_key = "latest_significant_params" if args.candidate_mode == "latest" else "significant_params"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with args.out.open("w", encoding="utf-8", newline="\n") as f:
@@ -448,12 +473,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.out_candidate:
         args.out_candidate.parent.mkdir(parents=True, exist_ok=True)
         with args.out_candidate.open("w", encoding="utf-8", newline="\n") as f:
-            json.dump(res["averaged_params"], f, indent=2, ensure_ascii=False)
+            json.dump(res[cand_key], f, indent=2, ensure_ascii=False)
             f.write("\n")
     if args.out_sig:
         args.out_sig.parent.mkdir(parents=True, exist_ok=True)
         with args.out_sig.open("w", encoding="utf-8", newline="\n") as f:
-            json.dump(res["significant_params"], f, indent=2, ensure_ascii=False)
+            json.dump(res[sig_key], f, indent=2, ensure_ascii=False)
             f.write("\n")
     return 0
 

@@ -280,11 +280,23 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
 
             self.assertTrue(state_path.exists())
             self.assertTrue((tmp_dir / "latest_params.json").exists())
-            _starts, iters1, bad1 = load_records(log_path, warn=False)
+            starts1, iters1, bad1 = load_records(log_path, warn=False)
             self.assertEqual(bad1, [])
+            self.assertEqual(starts1[0].get("seed"), 42)
             self.assertEqual(len(iters1), 10)
             self.assertEqual({r["probe_k"] for r in iters1}, set(range(1, 11)))
             self.assertEqual(len({r["match"]["opening_idx"] for r in iters1}), 10)
+            # _fake_play_pair returns (pts_minus=0.5, pts_plus=1.5) whenever KING_ATTACK_WEIGHT_N increases
+            # Verify match["penta"] is from theta_plus POV ([0, 0, 0, 1, 0] for pts_plus == 1.5, not [0, 1, 0, 0, 0])
+            idx_kawn = EVAL_PARAM_INDEX["KING_ATTACK_WEIGHT_N"]
+            saw_plus_win = False
+            for r in iters1:
+                if r["score_plus"] == 0.75:
+                    self.assertEqual(r["match"]["penta"], [0, 0, 0, 1, 0])
+                    saw_plus_win = True
+                elif r["score_plus"] == 0.5:
+                    self.assertEqual(r["match"]["penta"], [0, 0, 1, 0, 0])
+            self.assertTrue(saw_plus_win, msg=f"idx={idx_kawn} expected at least one pts_plus=1.5 pair")
 
             argv_resume = [
                 "--async-spsa",
@@ -388,11 +400,22 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
             # Zero-mean alternating noise axis stays at default when gated by z_threshold=2.0
             self.assertEqual(sig[names[1]], spec1.default)
 
+            # Verify SF-style latest_params vs tail averaged_params
+            latest_p = info1["res"]["latest_params"]
+            latest_sig = info1["res"]["latest_significant_params"]
+            avg_p = info1["res"]["averaged_params"]
+            self.assertGreater(latest_p[names[0]], avg_p[names[0]])
+            self.assertEqual(latest_sig[names[0]], latest_p[names[0]])
+            self.assertEqual(latest_sig[names[1]], spec1.default)
+
             info2 = analyze_run(p2, tail_fraction=0.5, weight_mode="linear", z_threshold=2.0, warn=False)
             cons = multi_run_consensus([info1, info2], z_threshold=2.0)
             by_name = {r["name"]: r for r in cons["rows"]}
             self.assertEqual(by_name[names[0]]["sign"], "ALL+")
             self.assertGreater(by_name[names[0]]["meta_z"], 2.0)
+            self.assertGreater(cons["meta_latest_params"][names[0]], cons["meta_averaged_params"][names[0]])
+            self.assertEqual(cons["meta_latest_significant_params"][names[0]], cons["meta_latest_params"][names[0]])
+            self.assertEqual(cons["meta_latest_significant_params"][names[1]], spec1.default)
 
 
 if __name__ == "__main__":

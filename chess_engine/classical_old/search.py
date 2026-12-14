@@ -33,7 +33,12 @@ from chess_engine.classical_old.constants import (
     PROBCUT_R_IMPROVING, PROBCUT_R_NOT_IMPROVING, PROBCUT_TT_SHORTCUT_MARGIN, PRUNING_CAPTURE_SEE_MARGIN, PRUNING_CONTINUATION_THRESHOLD, PRUNING_HISTORY_THRESHOLD, PRUNING_QUIET_SEE_MARGIN, QS_FAILHIGH_SMOOTH_A, QS_FAILHIGH_SMOOTH_B,
     QS_MOVE_COUNT_LIMIT, QS_SEE_THRESHOLD, QS_SMOOTH_DIV, QS_STANDPAT_SMOOTH_A, QS_STANDPAT_SMOOTH_B, QUEEN, RAZORING_COEFF, RAZORING_MAX_DEPTH, RFP_BASE_MULT, RFP_MAX_DEPTH, RFP_NO_TT_PENALTY, RFP_SCORE_BETA_WEIGHT, ROOK, SCORE_MAX, SCORE_MIN, SCORE_TT_MOVE,
     SINGULAR_DOUBLE_EXT_MIN_DEPTH, SINGULAR_DOUBLE_EXT_MULTIPLIER, SINGULAR_MARGIN_BASE, SINGULAR_MARGIN_DIV, SINGULAR_TTPV_BONUS, SINGULAR_TT_DEPTH_SLACK, STAGE_BAD_CAPTURES, STAGE_BAD_QUIETS, STAGE_DONE, STAGE_GEN_CAPTURES, STAGE_GEN_QUIETS, STAGE_GOOD_CAPTURES,
-    STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STEP15_TTPV_REDUCTION, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH, VALUE_KNOWN_WIN, WHITE,
+    STAGE_GOOD_QUIETS, STAGE_TT_MOVE, STEP15_TTPV_REDUCTION, STOP_CHECK_MASK, TT_CONSISTENCY_MIN_DEPTH, TT_CUTOFF_HALFMOVE_MAX, TT_CUT_PRIOR_QUIET_MALUS, TT_CUT_PRIOR_QUIET_MAX_MC, TT_DEEP_VERIFY_DEPTH, TT_PENALIZE_MIN_DEPTH,
+    TUNE_BAD_CAP_BONUS, TUNE_CAP_SEE_HIST_NUM, TUNE_CONT_PRUNE_THR, TUNE_DELTA_MARGIN, TUNE_FP_BASE, TUNE_FP_MULT, TUNE_GOOD_CAP_RELIEF, TUNE_HIST_BONUS_CAP, TUNE_HIST_BONUS_SCALE, TUNE_HIST_MALUS_CAP, TUNE_HIST_MALUS_DECAY, TUNE_HIST_MALUS_SCALE,
+    TUNE_HIST_PRUNE_THR, TUNE_KILLER_RELIEF, TUNE_LMP_SCALE, TUNE_LMR_BASE_OFFSET, TUNE_LMR_CUTNODE, TUNE_LMR_DIV_STEP, TUNE_LMR_HIST_SCALE, TUNE_LMR_MC_FACTOR, TUNE_LMR_NOT_IMP, TUNE_LMR_NO_TTMOVE, TUNE_LMR_TABLE_SCALE, TUNE_LMR_TTCAP,
+    TUNE_LMR_TTPV_DEC_BASE, TUNE_LMR_TTPV_PV_BONUS, TUNE_NMP_BASE, TUNE_NMP_DEPTH_COEF, TUNE_NMP_EVAL_DIV, TUNE_NMP_IMP_COEF, TUNE_NMP_R_BASE, TUNE_NMP_R_DIV, TUNE_NMP_VERIFY_DEPTH, TUNE_PROBCUT_MARGIN, TUNE_QS_SEE, TUNE_RAZOR_COEFF,
+    TUNE_RFP_BLEND_BETA, TUNE_RFP_MAX_DEPTH, TUNE_RFP_MULT, TUNE_RFP_NO_TT_PENALTY, TUNE_SEE_CAP_MARGIN, TUNE_SEE_QUIET_MARGIN, TUNE_SINGULAR_MARGIN_BASE, TUNE_SINGULAR_TTPV_BONUS, TUNE_STEP15_TTPV_RED,
+    VALUE_KNOWN_WIN, WHITE,
 )
 from chess_engine.classical_old.debug_utils import log_info
 from chess_engine.classical_old.engine_types import (
@@ -41,7 +46,7 @@ from chess_engine.classical_old.engine_types import (
     RP_BAD_CAPS, RP_BFLY, RP_CAP_HIST, RP_CA_TRIED, RP_CCORR, RP_CM_TRIED, RP_CONT_HIST, RP_COUNTER, RP_CT_TRIED, RP_CV_TRIED,
     RP_EVAL_SCRATCH, RP_GHIST_COUNT, RP_HIST, RP_KILLER, RP_LIPV, RP_LIPV_LEN, RP_LPH, RP_MCORR, RP_MOVES, RP_NMP_MIN_PLY, RP_NODE_STATE, RP_NODES_ARR,
     RP_NODES_SEARCHED, RP_NPCORR_B, RP_NPCORR_W, RP_PAWN_HIST, RP_PAWN_DIRTY, RP_PAWN_BG, PAWN_HIST_UNINIT, RP_PCORR, RP_PV, RP_QM_TRIED, RP_QP_TRIED, RP_SCORES,
-    RP_STOP, RP_TT, RP_TT_GEN, RP_TT_LEN, RP_UNDO, SearchContext, _ctx_ss, _fn_addr, _gs, _ob, _pb, _ptrs, array_data_ptr,
+    RP_STOP, RP_TT, RP_TT_GEN, RP_TT_LEN, RP_UNDO, SearchContext, _ctx_ss, _ctx_tune, _fn_addr, _gs, _ob, _pb, _ptrs, array_data_ptr,
     as_ctx_ptr, carray_from_addr, compile_explicit, create_smp_helper_context, game_state_signature, int_to_ptr,
     make_indirect_caller, make_direct_sym_caller, njit_sig, occupancy_bbs_signature, piece_bbs_signature, search_context_type,
     _call_penalize_tt_sym, _call_store_tt_sym, _ld_lmp_cnt, _ld_mg_mat,
@@ -521,7 +526,7 @@ def _qs_in_check_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_context, q
             if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
                 if qs_att_type < 0:
                     qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
-                qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, side_to_move_qs, qs_from_sq, qs_to_sq, move, QS_SEE_THRESHOLD, not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
+                qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, side_to_move_qs, qs_from_sq, qs_to_sq, move, _ctx_tune(ptrs)[TUNE_QS_SEE], not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
                 pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
                 if not qs_see_ok:
                     continue
@@ -615,7 +620,8 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
         if p_w != PINNED_UNCOMPUTED_SENTINEL:
             pinned_white, pinned_black = p_w, p_b
             pinned_us_ready = pinned_them_ready = True
-    futility_base, best_eval = np.int32(stand_pat + DELTA_PRUNING_MARGIN), stand_pat
+    t_qs = _ctx_tune(ptrs)
+    futility_base, best_eval = np.int32(stand_pat + t_qs[TUNE_DELTA_MARGIN]), stand_pat
     if qs_tt_flag != TT_FLAG_NONE and not is_win(qs_tt_score) and not is_loss(qs_tt_score):
         if (qs_tt_flag == TT_FLAG_EXACT
                 or (qs_tt_flag == TT_FLAG_BETA and qs_tt_score > best_eval)
@@ -694,7 +700,7 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
                         need_delta_prune, delta_failsoft_val = True, futility_value
                     else:
                         see_alpha_thr = np.int32(alpha - futility_base)
-                        if see_alpha_thr > QS_SEE_THRESHOLD:
+                        if see_alpha_thr > t_qs[TUNE_QS_SEE]:
                             if qs_att_type < 0:
                                 qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
                             delta_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, see_alpha_thr, True, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
@@ -731,7 +737,7 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
             if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
                 if qs_att_type < 0:
                     qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
-                qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, QS_SEE_THRESHOLD, not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
+                qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, t_qs[TUNE_QS_SEE], not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
                 pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
                 if not qs_see_ok: continue
         qs_moved_raw, _ = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
@@ -905,7 +911,8 @@ def _update_tt_fail_high_history(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, tt_move, depth
         tt_off_s = 0 if our_side == WHITE else 6
         tt_aggressor = pc_tt_s if tt_off_s <= pc_tt_s < tt_off_s + 6 else -1
         if tt_aggressor != -1 and ((occupancy_bbs[our_side] & to_bb) == 0):
-            update_quiet_stats_on_tt_hit_raw(ctx_ptr, tt_move, tt_aggressor, tt_to, pawn_key_idx, min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP), ply)
+            t_tt = _ctx_tune(ptrs)
+            update_quiet_stats_on_tt_hit_raw(ctx_ptr, tt_move, tt_aggressor, tt_to, pawn_key_idx, min(int(t_tt[TUNE_HIST_BONUS_SCALE]) * depth, int(t_tt[TUNE_HIST_BONUS_CAP])), ply)
     if ply > 0:
         tt_prev_m, tt_prev_pc = ss[ply - 1]['move'], ss[ply - 1]['piece']
         if (tt_prev_m != NO_MOVE and tt_prev_pc != -1 and ss[ply - 1]['move_count'] < TT_CUT_PRIOR_QUIET_MAX_MC
@@ -941,8 +948,10 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
     w16 = ns[16]
     static_score, raw_static_eval = _unpack_lo_i32(w16), _unpack_hi_i32(w16)
     depth = _unpack_hi_i32(ns[18])
+    t = _ctx_tune(ptrs)
+    h_scale, h_bcap = int(t[TUNE_HIST_BONUS_SCALE]), int(t[TUNE_HIST_BONUS_CAP])
     if final_flag != TT_FLAG_ALPHA and best_move != NO_MOVE and not is_exclusion_search:
-        bonus, malus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP), min(HISTORY_BONUS_SCALE * depth, HISTORY_MALUS_CAP)
+        bonus, malus = min(h_scale * depth, h_bcap), min(h_scale * depth, int(t[TUNE_HIST_MALUS_CAP]))
         if not is_pv:
             bonus += bonus * (quiet_moves_tried_count + capture_moves_tried_count) // HISTORY_NODE_WIDTH_DIV
         # --- Refutation Penalty ---
@@ -984,7 +993,7 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
             if ply > 0 and ss[ply - 1]['move'] != NO_MOVE and ss[ply - 1]['piece'] != -1:
                 int_to_ptr(ptrs[RP_COUNTER], np.uint16)[int(ss[ply - 1]['piece']) * 64 + int(get_to_square(ss[ply - 1]['move']))] = best_move
             if quiet_moves_tried_count > 0:
-                actual_malus = malus * HISTORY_QUIET_MALUS_SCALE_NUM // HISTORY_QUIET_MALUS_SCALE_DEN
+                actual_malus = malus * int(t[TUNE_HIST_MALUS_SCALE]) // HISTORY_QUIET_MALUS_SCALE_DEN
                 q_moves_p = int_to_ptr(ptrs[RP_QM_TRIED] + np.int64(ply) * np.int64(128), np.uint16)
                 q_pieces_p = int_to_ptr(ptrs[RP_QP_TRIED] + np.int64(ply) * np.int64(64), np.int8)
                 for q_idx in range(quiet_moves_tried_count):
@@ -998,13 +1007,13 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
                     update_pawn_history_raw(ptrs, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
                     update_continuation_histories_all_raw(ctx_ptr, ply, bad_move, bad_aggressor, -actual_malus)
                     update_low_ply_history(lph_tbl, ply, bad_move, -actual_malus)
-                    actual_malus = actual_malus * HISTORY_QUIET_MALUS_DECAY_NUM // HISTORY_QUIET_MALUS_DECAY_DEN
+                    actual_malus = actual_malus * int(t[TUNE_HIST_MALUS_DECAY]) // HISTORY_QUIET_MALUS_DECAY_DEN
     elif final_flag == TT_FLAG_ALPHA and not is_exclusion_search and ply > 0 and legal_moves_tried > FAIL_LOW_MIN_LEGAL_MOVES:
         prev_move, prev_piece = ss[ply - 1]['move'], ss[ply - 1]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
             prev_to = get_to_square(prev_move)
             if not ss[ply - 1]['move_is_capture'] and get_special_move_flag(prev_move) != SPECIAL_MOVE_FLAG_PROMOTION:
-                sub_bonus = min(HISTORY_BONUS_SCALE * depth, HISTORY_BONUS_CAP) // 4
+                sub_bonus = min(h_scale * depth, h_bcap) // 4
                 if (prev_piece - 6 if prev_piece >= 6 else prev_piece) != PAWN:
                     update_pawn_history_raw(ptrs, game_state[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK, prev_piece, prev_to, sub_bonus)
                 hist_p, bfly_p = int_to_ptr(ptrs[RP_HIST], np.int32), int_to_ptr(ptrs[RP_BFLY], np.int32)
@@ -1102,19 +1111,20 @@ def _prune_shallow_capture_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, move, from_
         v = int(mb_get_ptr(gs_ptr, to_sq))
         cap_victim = (v - 6 if v >= 6 else v) if v >= 0 else -1
     cap_hist = int(int_to_ptr(ptrs[RP_CAP_HIST], np.int32)[(cap_piece * 64 + to_sq) * 6 + cap_victim]) if (cap_piece >= 0 and cap_victim >= 0) else 0
+    t = _ctx_tune(ptrs)
     # --- Stockfish 18 Step 14: Capture Futility Pruning (Pre-make) ---
     if ENABLE_CAPTURE_FUTILITY and tt_refined_eval != -INFINITY and cap_piece >= 0 and cap_victim >= 0:
         pre_move_gives_check = flag == SPECIAL_MOVE_FLAG_CASTLING or flag == SPECIAL_MOVE_FLAG_EN_PASSANT or flag == SPECIAL_MOVE_FLAG_PROMOTION
         if not pre_move_gives_check:
             pre_move_gives_check = _qsearch_ordinary_move_gives_check_ptr(pb_ptr, move, side_to_move_s, their_king_bb_s, check_sq_pawn_s, check_sq_knight_s, check_sq_bishop_s, check_sq_rook_s, check_sq_queen_s, blockers_for_their_king_s, cap_piece)
         if not pre_move_gives_check:
-            lmr_r = compute_lmr_reduction_1024(depth, searched_legal_moves + 1, improving, LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM) + (STEP15_TTPV_REDUCTION if tt_pv else 0)
+            lmr_r = compute_lmr_reduction_1024(depth, searched_legal_moves + 1, improving, int(t[TUNE_LMR_TABLE_SCALE]), int(t[TUNE_LMR_NOT_IMP])) + (int(t[TUNE_STEP15_TTPV_RED]) if tt_pv else 0)
             cap_lmr_d = max(0, (depth - 1) - (lmr_r // 1024))
             if cap_lmr_d < CAP_FP_MAX_LMR_DEPTH and (tt_refined_eval + CAP_FP_BASE + CAP_FP_LMR_MULT * cap_lmr_d + int(_ld_mg_mat(cap_victim)) + (cap_hist * CAP_FP_CAPTHIST_NUM // CAP_FP_CAPTHIST_DEN)) <= alpha:
                 return True
     # --- Capture SEE Pruning ---
     if not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, cap_piece):
-        threshold = PRUNING_CAPTURE_SEE_MARGIN * depth - (cap_hist * CAP_SEE_CAPTHIST_NUM // CAP_SEE_CAPTHIST_DEN if (ENABLE_CAPTURE_FUTILITY and cap_piece >= 0 and cap_victim >= 0) else 0)
+        threshold = int(t[TUNE_SEE_CAP_MARGIN]) * depth - (cap_hist * int(t[TUNE_CAP_SEE_HIST_NUM]) // CAP_SEE_CAPTHIST_DEN if (ENABLE_CAPTURE_FUTILITY and cap_piece >= 0 and cap_victim >= 0) else 0)
         cap_victim_see = -2 if flag == SPECIAL_MOVE_FLAG_EN_PASSANT else cap_victim
         return not _see_ge_ptr(pb_ptr, ob_ptr, int(side_to_move_s), int(from_sq), int(to_sq), int(_i32(threshold)), pinned_white, pinned_black, int(_i32(cap_piece)), int(_i32(cap_victim_see)), int(_i32(get_promotion_piece(move) + 1)))
     return False
@@ -1138,8 +1148,9 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
     tt_refined_eval, dissonance = _unpack_lo_i32(w17), _unpack_hi_i32(w17)
     depth = _unpack_hi_i32(ns[18])
     alpha = _unpack_hi_i32(ns[19])
+    t = _ctx_tune(ptrs)
     limit = _ld_lmp_cnt(min(depth, MAX_PLY - 1)) // (2 - (1 if improving else 0))
-    if quiet_move_counter >= max((limit * LMP_SCALE_PERCENT) // 100, LMP_MIN_LIMIT): return True
+    if quiet_move_counter >= max((limit * int(t[TUNE_LMP_SCALE])) // 100, LMP_MIN_LIMIT): return True
     hist_val = c1_raw = c2_raw = np.int32(0)
     if see_piece != -1:
         ss = _ctx_ss(ptrs)
@@ -1157,7 +1168,7 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
             if pm2 != NO_MOVE and pp2 != -1:
                 c2_raw = np.int32(ch_p[_cont_idx(1, pp2, get_to_square(pm2), see_piece, to_sq)])
         if ENABLE_HISTORY_PRUNING:
-            if ENABLE_CONTINUATION_HISTORY_PRUNING and (ph_val + c1_raw + c2_raw) < PRUNING_CONTINUATION_THRESHOLD * depth:
+            if ENABLE_CONTINUATION_HISTORY_PRUNING and (ph_val + c1_raw + c2_raw) < int(t[TUNE_CONT_PRUNE_THR]) * depth:
                 return True
             c1_w = c1_raw * HISTORY_WEIGHT_CONT_1
             w_sum = (HISTORY_PRUNE_CONT1_FLOOR if c1_w < HISTORY_PRUNE_CONT1_FLOOR else c1_w) + c2_raw * HISTORY_WEIGHT_CONT_2
@@ -1167,21 +1178,21 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
                     if pm != NO_MOVE and pp != -1:
                         w_sum += np.int32(ch_p[_cont_idx(slot, pp, get_to_square(pm), see_piece, to_sq)]) * w
             history_score = hist_val * HISTORY_WEIGHT_MAIN + ph_val * 2 + bfly_p[(np.int64(from_sq) << 6) | np.int64(to_sq)] + w_sum
-            if history_score < PRUNING_HISTORY_THRESHOLD * depth and hist_val < 0:
+            if history_score < int(t[TUNE_HIST_PRUNE_THR]) * depth and hist_val < 0:
                 return True
     lmr_d = depth if depth > 0 else 0
     if ENABLE_HIST_LMR_DEPTH_PRUNING and depth >= 1 and see_piece >= 0:
         mc = quiet_move_counter if quiet_move_counter >= 1 else 1
-        r = compute_lmr_reduction_1024(depth, mc, improving, LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM) + LMR_BASE_OFFSET + (STEP15_TTPV_REDUCTION if tt_pv else 0)
-        dyn_div = LMR_STAT_SCORE_DIV + max(0, depth - LMR_DIVISOR_MIN_DEPTH) * LMR_DIVISOR_DEPTH_STEP
-        r_dyn = r - trunc_div((hist_val * 2 + c1_raw + c2_raw) * LMR_HISTORY_SCALE, dyn_div)
+        r = compute_lmr_reduction_1024(depth, mc, improving, int(t[TUNE_LMR_TABLE_SCALE]), int(t[TUNE_LMR_NOT_IMP])) + int(t[TUNE_LMR_BASE_OFFSET]) + (int(t[TUNE_STEP15_TTPV_RED]) if tt_pv else 0)
+        dyn_div = LMR_STAT_SCORE_DIV + max(0, depth - LMR_DIVISOR_MIN_DEPTH) * int(t[TUNE_LMR_DIV_STEP])
+        r_dyn = r - trunc_div((hist_val * 2 + c1_raw + c2_raw) * int(t[TUNE_LMR_HIST_SCALE]), dyn_div)
         lmr_d = (depth - 1) - trunc_div(r_dyn, 1024)
     if lmr_d < FP_MAX_LMR_DEPTH and tt_refined_eval != -INFINITY:
-        margin = FP_BASE + FP_MULTIPLIER * lmr_d + (dissonance // 2 if dissonance > FP_DISSONANCE_THRESHOLD else 0)
+        margin = int(t[TUNE_FP_BASE]) + int(t[TUNE_FP_MULT]) * lmr_d + (dissonance // 2 if dissonance > FP_DISSONANCE_THRESHOLD else 0)
         if tt_refined_eval + margin < alpha: return True
     # --- Step 14d: Quiet SEE Pruning ---
     lmr_d_see = lmr_d if lmr_d > 0 else 0
-    threshold = PRUNING_QUIET_SEE_MARGIN * lmr_d_see * lmr_d_see
+    threshold = int(t[TUNE_SEE_QUIET_MARGIN]) * lmr_d_see * lmr_d_see
     return flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_ptr(pb_ptr, ob_ptr, int(side_to_move_s), int(from_sq), int(to_sq), int(_i32(threshold)), pinned_white, pinned_black, int(_i32(see_piece)), int(_i32(-2)), int(_i32(QUEEN)))
 
 
@@ -1212,31 +1223,32 @@ def _compute_lmr_reduction_jit(pb_ptr, ob_ptr, ctx_ptr, ply, move, lmr_flags, mo
     static_score, raw_static_eval = _unpack_lo_i32(w16), _unpack_hi_i32(w16)
     depth = _unpack_hi_i32(ns[18])
     alpha = _unpack_hi_i32(ns[19])
-    r = compute_lmr_reduction_1024(depth, searched_legal_moves, improving, LMR_TABLE_SCALE_PERCENT, LMR_NOT_IMP_NUM)
+    t = _ctx_tune(ptrs)
+    r = compute_lmr_reduction_1024(depth, searched_legal_moves, improving, int(t[TUNE_LMR_TABLE_SCALE]), int(t[TUNE_LMR_NOT_IMP]))
     if tt_pv:
-        r += LMR_TTPV_INCREASE - LMR_TTPV_DECREASE_BASE
+        r += LMR_TTPV_INCREASE - int(t[TUNE_LMR_TTPV_DEC_BASE])
         if is_pv:
-            r -= LMR_TTPV_PV_BONUS
+            r -= int(t[TUNE_LMR_TTPV_PV_BONUS])
         if tt_hit:
             tt_score = _value_from_tt(tt_score_raw, ply, halfmove_clock)
             if tt_score > alpha:
                 r -= LMR_TT_SCORE_GT_ALPHA
             if tt_depth >= depth:
                 r -= LMR_TT_DEPTH_GE + (LMR_TT_DEPTH_GE_CUT if cut_node else 0)
-    r += LMR_BASE_OFFSET - searched_legal_moves * LMR_MOVECOUNT_FACTOR
+    r += int(t[TUNE_LMR_BASE_OFFSET]) - searched_legal_moves * int(t[TUNE_LMR_MC_FACTOR])
     r -= (abs(static_score - raw_static_eval) * CORRECTION_HISTORY_DIVISOR) // LMR_CORRECTION_DIVISOR
     if cut_node:
-        r += LMR_CUTNODE_BONUS + (LMR_NO_TTMOVE_BONUS if tt_move == NO_MOVE else 0)
+        r += int(t[TUNE_LMR_CUTNODE]) + (int(t[TUNE_LMR_NO_TTMOVE]) if tt_move == NO_MOVE else 0)
     if tt_capture:
-        r += LMR_TTCAPTURE_BONUS
+        r += int(t[TUNE_LMR_TTCAP])
     if is_capture:
-        r += LMR_BAD_CAPTURE_BONUS if is_bad_capture else -LMR_GOOD_CAPTURE_RELIEF
+        r += int(t[TUNE_BAD_CAP_BONUS]) if is_bad_capture else -int(t[TUNE_GOOD_CAP_RELIEF])
     if (moved_piece_type - 6 if moved_piece_type >= 6 else moved_piece_type) == PAWN:
         to_rank = to_sq // 8
         if (original_side == WHITE and to_rank >= LMR_ADVANCED_PAWN_WHITE_RANK) or (original_side == BLACK and to_rank <= LMR_ADVANCED_PAWN_BLACK_RANK):
             r -= LMR_ADVANCED_PAWN_RELIEF
     if is_killer_counter:
-        r -= LMR_KILLER_COUNTER_RELIEF
+        r -= int(t[TUNE_KILLER_RELIEF])
     child_cutoff_cnt = ss[ply + 1]['cutoff_cnt']
     if child_cutoff_cnt > 1:
         r += LMR_CUTOFF_CNT_BASE + (LMR_CUTOFF_CNT_EXTRA if child_cutoff_cnt > 2 else 0)
@@ -1248,8 +1260,8 @@ def _compute_lmr_reduction_jit(pb_ptr, ob_ptr, ctx_ptr, ply, move, lmr_flags, mo
         victim_idx = (cap_raw - 6 if cap_raw >= 6 else cap_raw) if cap_raw >= 0 else 0
         cap_hist = int_to_ptr(ptrs[RP_CAP_HIST], np.int32)[(moved_piece_type * 64 + to_sq) * 6 + victim_idx] if cap_raw >= 0 else 0
         lmr_stat_score = LMR_CAPTURE_VICTIM_SCALE * int(_ld_mg_mat(victim_idx)) // LMR_CAPTURE_VICTIM_DIV + cap_hist
-    dyn_div = LMR_STAT_SCORE_DIV + max(0, depth - LMR_DIVISOR_MIN_DEPTH) * LMR_DIVISOR_DEPTH_STEP
-    r -= trunc_div(lmr_stat_score * LMR_HISTORY_SCALE, dyn_div)
+    dyn_div = LMR_STAT_SCORE_DIV + max(0, depth - LMR_DIVISOR_MIN_DEPTH) * int(t[TUNE_LMR_DIV_STEP])
+    r -= trunc_div(lmr_stat_score * int(t[TUNE_LMR_HIST_SCALE]), dyn_div)
     if not is_pv and not cut_node:
         r += trunc_div(r * LMR_ALLNODE_SCALE_NUM, LMR_ALLNODE_SCALE_DENOM_BASE * depth + LMR_ALLNODE_SCALE_DENOM_OFFSET)
     d = max(1, min(search_depth - trunc_div(r, 1024), search_depth + LMR_D_MAX_EXTRA))
@@ -1434,7 +1446,8 @@ def _try_nmp_raw(pb_ptr, ob_ptr, gs_ptr, search_context, depth, beta, ply, stati
     ss[ply]['move'], ss[ply]['piece'], ss[ply]['captured_piece'] = NO_MOVE, -1, -1
     make_null_move_raw(gs_ptr)
     prefetch_tt_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], get_tt_key(game_state[4], int(game_state[3])))
-    nmp_reduction = NMP_R_BASE + depth // NMP_R_DIV + min(NMP_EVAL_MARGIN_MAX, max(0, (static_score - beta) // NMP_EVAL_MARGIN_DIV))
+    t = _ctx_tune(ptrs)
+    nmp_reduction = int(t[TUNE_NMP_R_BASE]) + depth // int(t[TUNE_NMP_R_DIV]) + min(NMP_EVAL_MARGIN_MAX, max(0, (static_score - beta) // int(t[TUNE_NMP_EVAL_DIV])))
     ss[ply + 1]['reduction'] = 0
     res_nm = _call_search(_fn_addr(search_context, FN_SEARCH), pb_ptr, ob_ptr, gs_ptr, _i32(max(0, depth - nmp_reduction)), _i32(-beta), _i32(-beta + 1), search_context, _i32(ply + 1), _u16(NO_MOVE), _b_false(), not cut_node)
     null_move_score = -res_nm[0]
@@ -1442,7 +1455,7 @@ def _try_nmp_raw(pb_ptr, ob_ptr, gs_ptr, search_context, depth, beta, ply, stati
     game_state[0], game_state[2], game_state[3], game_state[4] = nmp_s_side, nmp_s_ep, nmp_s_hmc, nmp_s_key
     if stop_ptr[0] != 0: return True, np.int32(0), add_n, add_qn, add_th
     if null_move_score >= beta and not is_win(null_move_score):
-        if ptrs[RP_NMP_MIN_PLY] == 0 and depth >= NMP_VERIFICATION_DEPTH:
+        if ptrs[RP_NMP_MIN_PLY] == 0 and depth >= int(t[TUNE_NMP_VERIFY_DEPTH]):
             sv_red, sv_cc, sv_se, sv_tth, sv_ttpv = ss[ply]['reduction'], ss[ply]['cutoff_cnt'], ss[ply]['static_eval'], ss[ply]['tt_hit'], ss[ply]['tt_pv']
             sv_cc1 = ss[ply + 1]['cutoff_cnt'] if (ply + 1 < MAX_PLY) else np.int32(0)
             sv_cc2 = ss[ply + 2]['cutoff_cnt'] if (ply + 2 < MAX_PLY) else np.int32(0)
@@ -1520,7 +1533,8 @@ def _try_singular_ext_raw(pb_ptr, ob_ptr, gs_ptr, search_context, depth, beta, p
     """Out-of-line singular extension & multi-cut exclusion search."""
     ptrs = _ptrs(search_context)
     ss, pv_p, stop_ptr = _ctx_ss(ptrs), int_to_ptr(ptrs[RP_PV], np.uint16), int_to_ptr(ptrs[RP_STOP], np.uint8)
-    exclusion_beta = se_tt_score - ((SINGULAR_MARGIN_BASE + (SINGULAR_TTPV_BONUS if (tt_pv and not is_pv) else 0)) * depth // SINGULAR_MARGIN_DIV)
+    t = _ctx_tune(ptrs)
+    exclusion_beta = se_tt_score - ((int(t[TUNE_SINGULAR_MARGIN_BASE]) + (int(t[TUNE_SINGULAR_TTPV_BONUS]) if (tt_pv and not is_pv) else 0)) * depth // SINGULAR_MARGIN_DIV)
     s_mp_stage, s_mp_idx, s_mp_cap, s_mp_qui = ss[ply]['mp_stage'], ss[ply]['mp_current_idx'], ss[ply]['mp_captures_end'], ss[ply]['mp_quiets_end']
     s_mp_bc, s_mp_bi, s_se, s_tth, s_ttpv = ss[ply]['mp_bad_captures_count'], ss[ply]['mp_bad_captures_idx'], ss[ply]['static_eval'], ss[ply]['tt_hit'], ss[ply]['tt_pv']
     s_red, s_cc = ss[ply]['reduction'], ss[ply]['cutoff_cnt']
@@ -1683,22 +1697,23 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
     if not is_currently_in_check:
         stm_off = 0 if game_state[0] == WHITE else 6
         side_non_pawn_count = count_bits(piece_bbs[stm_off + KNIGHT] | piece_bbs[stm_off + BISHOP] | piece_bbs[stm_off + ROOK] | piece_bbs[stm_off + QUEEN])
+    t = _ctx_tune(ptrs)
     if not is_currently_in_check and not is_pv and not is_exclusion_search:
-        if depth <= RAZORING_MAX_DEPTH and not is_win(tt_refined_eval) and not is_loss(alpha) and abs(alpha) < VALUE_KNOWN_WIN and tt_refined_eval < alpha - RAZORING_COEFF * depth * depth:
+        if depth <= RAZORING_MAX_DEPTH and not is_win(tt_refined_eval) and not is_loss(alpha) and abs(alpha) < VALUE_KNOWN_WIN and tt_refined_eval < alpha - int(t[TUNE_RAZOR_COEFF]) * depth * depth:
             pv_p[ply * MAX_PLY + ply] = NO_MOVE
             razor_score, child_q_nodes = _call_qs_sym(pb_ptr, ob_ptr, gs_ptr, np.int32(alpha), np.int32(beta), np.int32(ply), search_context, _i32(0), _b_false())
             return _preloop_ret(ns, razor_score, NO_MOVE, nodes_searched, quiescence_nodes + child_q_nodes, tt_hits)
-        if depth <= RFP_MAX_DEPTH and not tt_pv and (tt_move == NO_MOVE or tt_capture) and not is_win(tt_refined_eval) and not is_loss(beta):
-            rfp_margin = (RFP_BASE_MULT + (RFP_NO_TT_PENALTY if not tt_hit else 0)) * max(0, depth - (1 if improving else 0))
+        if depth <= int(t[TUNE_RFP_MAX_DEPTH]) and not tt_pv and (tt_move == NO_MOVE or tt_capture) and not is_win(tt_refined_eval) and not is_loss(beta):
+            rfp_margin = (int(t[TUNE_RFP_MULT]) + (int(t[TUNE_RFP_NO_TT_PENALTY]) if not tt_hit else 0)) * max(0, depth - (1 if improving else 0))
             if tt_refined_eval - rfp_margin >= beta:
-                w_beta = np.int64(RFP_SCORE_BETA_WEIGHT)
+                w_beta = np.int64(t[TUNE_RFP_BLEND_BETA])
                 rfp_val = np.int32(trunc_div(w_beta * np.int64(beta) + (np.int64(1024) - w_beta) * np.int64(tt_refined_eval), np.int64(1024)))
                 return _preloop_ret(ns, rfp_val, NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
     # Step 10. Null move search
     if (cut_node and not is_exclusion_search and depth >= NMP_MIN_DEPTH and not is_currently_in_check
             and not (ply > 0 and ss[ply - 1]['move'] == NO_MOVE) and side_non_pawn_count >= NMP_MIN_SIDE_NON_PAWNS
             and ply >= ptrs[RP_NMP_MIN_PLY] and beta >= NMP_BETA_FLOOR):
-        nmp_threshold = beta - NMP_DEPTH_COEF * depth - NMP_IMP_COEF * (1 if improving else 0) + NMP_BASE
+        nmp_threshold = beta - int(t[TUNE_NMP_DEPTH_COEF]) * depth - int(t[TUNE_NMP_IMP_COEF]) * (1 if improving else 0) + int(t[TUNE_NMP_BASE])
         if max(static_score, tt_refined_eval) >= nmp_threshold and static_score >= nmp_threshold and not is_win(static_score):
             nmp_hit, nmp_val, nmp_n, nmp_qn, nmp_th = _call_nmp_sym(pb_ptr, ob_ptr, gs_ptr, search_context, np.int32(depth), np.int32(beta), np.int32(ply), np.int32(static_score), bool(cut_node))
             nodes_searched += nmp_n
@@ -1723,7 +1738,7 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
                 if tt_score_s12 >= probcut_beta_s12 and not is_decisive(tt_score_s12) and not is_win(tt_score_s12):
                     pv_p[ply * MAX_PLY + ply] = NO_MOVE
                     return _preloop_ret(ns, probcut_beta_s12, tt_move, nodes_searched, quiescence_nodes, tt_hits + np.uint64(1))
-        probcut_beta, skip_probcut = beta + PROBCUT_MARGIN, False
+        probcut_beta, skip_probcut = beta + int(t[TUNE_PROBCUT_MARGIN]), False
         if tt_hit and (tt_flag == TT_FLAG_ALPHA or tt_flag == TT_FLAG_EXACT) and tt_depth >= depth - probcut_r:
             if _value_from_tt(tt_score_raw, ply, halfmove_clock) < probcut_beta:
                 skip_probcut = True
@@ -1961,7 +1976,8 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
     ss[ply]['mp_stage'] = STAGE_TT_MOVE
     ss[ply]['mp_current_idx'] = ss[ply]['mp_captures_end'] = ss[ply]['mp_quiets_end'] = ss[ply]['mp_bad_captures_count'] = ss[ply]['mp_bad_captures_idx'] = 0
     opponent_pieces_bb = occupancy_bbs[1] if side_to_move_s == 0 else occupancy_bbs[0]
-    lmp_limit = max(((_ld_lmp_cnt(min(depth, MAX_PLY - 1)) // (2 - (1 if improving else 0))) * LMP_SCALE_PERCENT) // 100, LMP_MIN_LIMIT)
+    t_search = _ctx_tune(ptrs)
+    lmp_limit = max(((_ld_lmp_cnt(min(depth, MAX_PLY - 1)) // (2 - (1 if improving else 0))) * int(t_search[TUNE_LMP_SCALE])) // 100, LMP_MIN_LIMIT)
     skip_quiets = False
     while True:
         move, mp_st = NO_MOVE, ss[ply]['mp_stage']
@@ -2058,7 +2074,7 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
                 can_prune_quiet = not pre_move_gives_check
                 if pre_move_gives_check:
                     if not _is_stalemate_last_piece_sac(alpha, side_non_pawn_count, see_piece):
-                        threshold = PRUNING_CAPTURE_SEE_MARGIN * depth
+                        threshold = int(t_search[TUNE_SEE_CAP_MARGIN]) * depth
                         if flag != SPECIAL_MOVE_FLAG_CASTLING and not _see_ge_ptr(pb_ptr, ob_ptr, int(side_to_move_s), int(from_sq), int(to_sq), int(_i32(threshold)), pinned_white, pinned_black, int(_i32(see_piece)), int(_i32(-2)), int(_i32(QUEEN))):
                             pruned_moves += 1
                             continue

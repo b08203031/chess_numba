@@ -3,7 +3,9 @@ import numba
 from numba import types
 import numpy as np
 
+from chess_engine.classical_old import constants as _classical_constants
 from chess_engine.classical_old.constants import *
+from tune_eval_match.eval_weights import default_eval_weights
 from chess_engine.classical_old.bitboard_utils import (
     get_lsb_index, get_msb_index, count_bits, FILE_MASKS, _ld_file_mask,
 )
@@ -97,6 +99,11 @@ _ld_w_bwd = make_sym_loader_1d("chess_old_w_bwd_mask", types.uint64)
 _ld_b_bwd = make_sym_loader_1d("chess_old_b_bwd_mask", types.uint64)
 
 _EW_SHELTER_BASE_MG, _EW_SHELTER_BASE_EG, _EW_BLOCKED_STORM, _EW_BLOCKED_STORM_EG = 22, 23, 24, 25
+_EW_BP_BONUS_MG, _EW_BP_BONUS_EG = 115, 116
+_EW_BP_SCALE_MG, _EW_BP_SCALE_EG = 117, 118
+_EW_ROOK_SEMI_MG, _EW_ROOK_SEMI_EG = 119, 120
+_EW_ROOK_OPEN_MG, _EW_ROOK_OPEN_EG = 121, 122
+_DEFAULT_COORD_EW = np.ascontiguousarray(default_eval_weights(_classical_constants), dtype=np.int32)
 
 
 @numba.njit(numba.types.UniTuple(numba.int32, 2)(numba.int64, numba.int64, numba.int64, numba.int64), cache=True, boundscheck=False, fastmath=True)
@@ -319,12 +326,16 @@ def evaluate_pawn_structure_cached(piece_bbs, pawn_key, castling_rights, search_
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline="always")
-def evaluate_piece_coordination_ptr(pb_ptr, piece_counts):
+def evaluate_piece_coordination_ptr(pb_ptr, piece_counts, ew_ptr):
     """Zero-NRT bishop pair and rook open/semi-open file bonuses (SF11 style)."""
-    piece_bbs = _pb(pb_ptr)
+    piece_bbs, ew = _pb(pb_ptr), int_to_ptr(ew_ptr, np.int32)
     mg_score = eg_score = np.int32(0)
     white_pawns, black_pawns = piece_bbs[0], piece_bbs[6]
     openness = np.int32(16 - (piece_counts[0] + piece_counts[6]))
+    bp_mg, bp_eg = ew[_EW_BP_BONUS_MG], ew[_EW_BP_BONUS_EG]
+    bp_smg, bp_seg = ew[_EW_BP_SCALE_MG], ew[_EW_BP_SCALE_EG]
+    r_open_mg, r_open_eg = ew[_EW_ROOK_OPEN_MG], ew[_EW_ROOK_OPEN_EG]
+    r_semi_mg, r_semi_eg = ew[_EW_ROOK_SEMI_MG], ew[_EW_ROOK_SEMI_EG]
 
     for is_w in numba.literal_unroll((True, False)):
         sign = 1 if is_w else -1
@@ -332,18 +343,18 @@ def evaluate_piece_coordination_ptr(pb_ptr, piece_counts):
         rooks = piece_bbs[3] if is_w else piece_bbs[9]
         ours, theirs = (white_pawns, black_pawns) if is_w else (black_pawns, white_pawns)
         if b_cnt >= 2:
-            mg_score += sign * (BISHOP_PAIR_BONUS[0] + (openness * BISHOP_PAIR_PAWN_SCALE[0]) // np.int32(16))
-            eg_score += sign * (BISHOP_PAIR_BONUS[1] + (openness * BISHOP_PAIR_PAWN_SCALE[1]) // np.int32(16))
+            mg_score += sign * (bp_mg + (openness * bp_smg) // np.int32(16))
+            eg_score += sign * (bp_eg + (openness * bp_seg) // np.int32(16))
         r_tmp = rooks
         while r_tmp:
             fm = _ld_file_mask(get_lsb_index(r_tmp) & 7)
             if (ours & fm) == np.uint64(0):
                 if (theirs & fm) == np.uint64(0):
-                    mg_score += sign * ROOK_ON_OPEN_FILE_BONUS[0]
-                    eg_score += sign * ROOK_ON_OPEN_FILE_BONUS[1]
+                    mg_score += sign * r_open_mg
+                    eg_score += sign * r_open_eg
                 else:
-                    mg_score += sign * ROOK_ON_SEMI_OPEN_FILE_BONUS[0]
-                    eg_score += sign * ROOK_ON_SEMI_OPEN_FILE_BONUS[1]
+                    mg_score += sign * r_semi_mg
+                    eg_score += sign * r_semi_eg
             r_tmp &= r_tmp - np.uint64(1)
 
     return mg_score, eg_score
@@ -352,4 +363,4 @@ def evaluate_piece_coordination_ptr(pb_ptr, piece_counts):
 @numba.njit(numba.types.UniTuple(numba.int32, 2)(piece_bbs_signature, piece_counts_signature), cache=True, boundscheck=False, fastmath=True)
 def evaluate_piece_coordination(piece_bbs, piece_counts):
     """Compatibility wrapper forwarding piece_bbs to zero-NRT evaluate_piece_coordination_ptr."""
-    return evaluate_piece_coordination_ptr(array_data_ptr(piece_bbs), piece_counts)
+    return evaluate_piece_coordination_ptr(array_data_ptr(piece_bbs), piece_counts, array_data_ptr(_DEFAULT_COORD_EW))

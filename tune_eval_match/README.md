@@ -61,27 +61,27 @@
 # 0. 查看區塊與即時預設值（無需等待 JIT）
 python -m tune_eval_match.spsa_match --list-blocks
 
-# 1. Fishtest Async HCE SPSA（8 核心對戰，推薦）
+# 1. Fishtest Async HCE SPSA（8 核心對戰，推薦；多開請為每組指定不同 --seed 與 --opening-seed）
 python -u -m tune_eval_match.spsa_match --async-spsa --block hce_core_async \
   --iters 40000 --schedule-iterations 40000 --nodes 80000 -c 8 --tt-mb 16 \
-  --r-scale 1.5 --spsa-a-ratio 0.1 --adjudicate \
+  --r-scale 3.0 --spsa-a-ratio 0.1 --seed 42 --opening-seed 20260804 --adjudicate \
   --out-dir tournament_analysis/hce_core_v1
 
 # 中斷無縫續跑
 python -u -m tune_eval_match.spsa_match --async-spsa --block hce_core_async \
-  --iters 40000 --nodes 80000 -c 8 --r-scale 1.5 --adjudicate \
+  --iters 40000 --nodes 80000 -c 8 --r-scale 3.0 --seed 42 --opening-seed 20260804 --adjudicate \
   --out-dir tournament_analysis/hce_core_v1 --resume
 
-# 2. 診斷與顯著門檻過濾候選產出（純 Python、免編譯、支援 Drive FUSE 斷行自動恢復與多路 Stouffer meta_z）
+# 2. 診斷與顯著門檻過濾候選產出（純 Python、免編譯；預設 --candidate-mode latest 採 SF 風格最新值）
 python -m tune_eval_match.summarize_run tournament_analysis/hce_core_v1/spsa_log.jsonl \
-  --weight-mode linear --z-threshold 2.0 \
+  --weight-mode linear --z-threshold 2.0 --candidate-mode latest \
   --out tournament_analysis/hce_core_v1/spsa_summary.json \
-  --out-candidate tournament_analysis/hce_core_v1/averaged_candidate.json \
-  --out-sig tournament_analysis/hce_core_v1/significant_candidate.json
+  --out-candidate tournament_analysis/hce_core_v1/latest_candidate.json \
+  --out-sig tournament_analysis/hce_core_v1/latest_significant_candidate.json
 
 # 3. 獨立 SPRT 驗證（對戰現行或 classical_old 基準，0 重編譯）
 python -u tools/run_eval_param_match.py \
-  --params-json tournament_analysis/hce_core_v1/significant_candidate.json \
+  --params-json tournament_analysis/hce_core_v1/latest_significant_candidate.json \
   --baseline-old --nodes 200000 --games 1000 --sprt 0,5 --batch-games 50 \
   --out tournament_analysis/verify_hce_core_200k.json
 ```
@@ -93,7 +93,7 @@ python -u tools/run_eval_param_match.py \
 * **Colab 工作台**：[`fishtest_hce_spsa_colab_runner.ipynb`](fishtest_hce_spsa_colab_runner.ipynb) 提供 8 核心一鍵暖機、Async HCE SPSA 啟動／`--resume`、Cell 5 診斷（含 `drift_z`、`RW1s%`、邊界警示、`scale_drift_summary` 與多路 **Stouffer `meta_z`** 共識）、Cell 6 零重編譯 SPRT 驗證與 Cell 7 `constants.py` 補丁匯出。
 * **`summarize_run.py` 特色**：
   * 容錯 JSONL 解析器（`json.JSONDecoder().raw_decode`），可從 Google Drive FUSE 黏連行與半殘行自動搶救完整紀錄。
-  * 除 `averaged_params`（Polyak-Ruppert 線性尾部平均）外，額外產出 `significant_params`（僅將 `|drift_z| >= z_threshold` 的顯著軸套用尾部平均，其餘噪音軸維持原預設，大幅降低高維隨機漫步退化風險）。
+  * 預設採 **SF Fishtest 風格最新 `theta`**（`latest_params` 與僅套用 `|drift_z| >= z_threshold` 的 `latest_significant_params`，多跑共識則為 `meta_latest_params` / `meta_latest_significant_params`），避免爬坡期間 `tail_avg` 將有效進度往原點拉回；同時保留 `averaged_params` / `significant_params`（Polyak-Ruppert 線性尾部平均）供尾端收斂期對照。
 * **匯出 / 套用 CLI**：`python -m tune_eval_match.export_constants --params-json <significant_candidate.json> --out-constants <path>`（支持直接讀入 `spsa_summary.json`、`best_params.json`、`latest_params.json` 或平坦 JSON；加 `--apply` 才會直接寫入 `chess_engine/classical/constants.py`）。
 
 400k SPRT 通過後方可將變動寫入 `chess_engine/classical/constants.py`，依序執行 `python -m tuner.sync_constants_snapshot`、`python -m tuner.codegen.generate_tunable_eval`，並在明確確認後執行 `python tools/sync_classical_old.py --sync`。

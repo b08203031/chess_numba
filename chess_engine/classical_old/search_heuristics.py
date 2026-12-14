@@ -18,6 +18,7 @@ from chess_engine.classical_old.constants import (
     HISTORY_PAWN_MALUS_THRESHOLD, ENABLE_CHECK_SEE_GATE,
     LPH_ORDER_SCALE, QUIET_THREAT_BY_LESSER_MULT,
     QUIET_ORDER_KILLER_1, QUIET_ORDER_COUNTER, CHECK_SEE_THRESHOLD,
+    TUNE_ORDER_KILLER_1, TUNE_ORDER_COUNTER, TUNE_CHECK_SEE_THR,
     LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS, LOW_PLY_HISTORY_MASK, LOW_PLY_HISTORY_MAX,
     HISTORY_LPH_SCALE_NUM, HISTORY_LPH_SCALE_DEN,
     LMR_REDUCTION_BASE_ADD, LMR_NOT_IMP_DEN, LMR_NOT_IMP_NUM,
@@ -30,7 +31,7 @@ from chess_engine.classical_old.zobrist import CUCKOO_KEYS, CUCKOO_MOVES, SIDE_T
 from chess_engine.classical_old.move_generator import KNIGHT_ATTACKS, get_bishop_attacks, get_rook_attacks, PAWN_ATTACKS, _ld_knight_att, _ld_pawn_att
 from chess_engine.classical_old.engine_types import (
     piece_bbs_signature, occupancy_bbs_signature, game_state_signature, search_context_type,
-    _pb, _ob, _gs, _ptrs, _ctx_ss, int_to_ptr, array_data_ptr, as_ctx_ptr, njit_sig,
+    _pb, _ob, _gs, _ptrs, _ctx_ss, _ctx_tune, int_to_ptr, array_data_ptr, as_ctx_ptr, njit_sig,
     make_direct_sym_caller, _ld_mg_mat, _ld_reduction, _ld_bb_sq,
     RP_HIST, RP_GHIST, RP_SS, RP_CONT_HIST, RP_LPH, RP_PAWN_HIST, RP_BFLY, RP_CAP_HIST,
     RP_GHIST_COUNT, RP_ZERO_CONT, RP_PAWN_DIRTY, RP_PAWN_BG, PAWN_HIST_UNINIT, FN_SCORE_QUIETS,
@@ -382,6 +383,7 @@ _SCORE_QUIET_CHK_ARGS = (
     numba.int64, numba.int64, numba.uint64, numba.int64, numba.int64, numba.int64, numba.int64,
     numba.uint64, numba.uint64,
     numba.uint64, numba.uint64, numba.uint64, numba.uint64, numba.uint64,
+    numba.int64,
 )
 _call_score_quiet_chk_sym = make_direct_sym_caller("chess_old_fn_score_quiet_chk", numba.int32, _SCORE_QUIET_CHK_ARGS)
 
@@ -391,6 +393,7 @@ def _score_quiet_check_bonus_ptr(
     pb_ptr, ob_ptr, side_to_move, from_sq, to_sq, rel_pt, agg,
     pinned_white, pinned_black,
     check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
+    check_see_thr,
 ):
     """Out-of-line check-giving quiet verification + SEE gate keeping main scorer call-free."""
     to_bb = np.uint64(1) << np.uint64(to_sq)
@@ -400,7 +403,7 @@ def _score_quiet_check_bonus_ptr(
     elif rel_pt == QUEEN: is_chk = (check_sq_queen & to_bb) != 0
     elif rel_pt == PAWN: is_chk = (check_sq_pawn & to_bb) != 0
     else: is_chk = False
-    if is_chk and ((not ENABLE_CHECK_SEE_GATE) or _see_ge_ptr(pb_ptr, ob_ptr, int(side_to_move), int(from_sq), int(to_sq), int(CHECK_SEE_THRESHOLD), pinned_white, pinned_black, int(agg), -2, int(QUEEN))):
+    if is_chk and ((not ENABLE_CHECK_SEE_GATE) or _see_ge_ptr(pb_ptr, ob_ptr, int(side_to_move), int(from_sq), int(to_sq), int(check_see_thr), pinned_white, pinned_black, int(agg), -2, int(QUEEN))):
         return np.int32(CHECK_BONUS)
     return np.int32(0)
 
@@ -411,7 +414,7 @@ def _score_one_quiet_core(
     lph_score, killer_1, killer_2, counter_move,
     pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
     check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-    threat_pawn, threat_rook_lvl, threat_queen_lvl,
+    threat_pawn, threat_rook_lvl, threat_queen_lvl, t,
 ):
     """Score one quiet move with precomputed LPH bonus and out-of-line check SEE."""
     to_sq, from_sq = get_to_square(move), get_from_square(move)
@@ -437,16 +440,17 @@ def _score_one_quiet_core(
     )
     to_bb = np.uint64(1) << np.uint64(to_sq)
     if move == killer_1:
-        score += QUIET_ORDER_KILLER_1
+        score += int(t[TUNE_ORDER_KILLER_1])
     elif move == killer_2:
-        score += (QUIET_ORDER_KILLER_1 + QUIET_ORDER_COUNTER) // 2
+        score += (int(t[TUNE_ORDER_KILLER_1]) + int(t[TUNE_ORDER_COUNTER])) // 2
     elif move == counter_move:
-        score += QUIET_ORDER_COUNTER
+        score += int(t[TUNE_ORDER_COUNTER])
     elif (check_sq_all & to_bb) != np.uint64(0):
         score += _call_score_quiet_chk_sym(
             pb_ptr, ob_ptr, side_to_move, np.int64(from_sq), np.int64(to_sq), np.int64(rel_pt), np.int64(agg),
             pinned_white, pinned_black,
             check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
+            np.int64(t[TUNE_CHECK_SEE_THR]),
         )
     if (threat_pawn | threat_rook_lvl | threat_queen_lvl) != np.uint64(0) and KNIGHT <= rel_pt <= QUEEN:
         threat_bb = threat_rook_lvl if rel_pt == ROOK else (threat_queen_lvl if rel_pt == QUEEN else threat_pawn)
@@ -494,6 +498,7 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
     ph_p = int_to_ptr(ptrs[RP_PAWN_HIST] + np.int64(pawn_key_idx) * np.int64(1536), np.int16)
     ph_is_dirty = int_to_ptr(ptrs[RP_PAWN_DIRTY], np.uint8)[pawn_key_idx] != np.uint8(0)
     ph_state = (np.int64(np.int32(ptrs[RP_PAWN_BG])) << np.int64(1)) | (np.int64(1) if ph_is_dirty else np.int64(0))
+    t = _ctx_tune(ptrs)
     in_lph, lph_div = ply < LOW_PLY_HISTORY_SIZE, 1 + ply
     lph_p = int_to_ptr(ptrs[RP_LPH] + (np.int64(ply) * np.int64(LOW_PLY_HISTORY_MOVE_SLOTS * 2) if in_lph else np.int64(0)), np.int16)
 
@@ -504,7 +509,7 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
                 0, killer_1, killer_2, counter_move,
                 pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
                 check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-                threat_pawn, threat_rook_lvl, threat_queen_lvl,
+                threat_pawn, threat_rook_lvl, threat_queen_lvl, t,
             )
     else:
         for i in range(start_idx, end_idx):
@@ -527,7 +532,7 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
                 lph_t, killer_1, killer_2, counter_move,
                 pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
                 check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-                threat_pawn, threat_rook_lvl, threat_queen_lvl,
+                threat_pawn, threat_rook_lvl, threat_queen_lvl, t,
             )
 
 

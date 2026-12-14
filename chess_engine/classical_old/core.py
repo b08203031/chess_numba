@@ -16,7 +16,8 @@ PERFT_RESULTS = {
 SQUARE_TO_ALGEBRAIC = {i: f"{chr(ord('a') + i % 8)}{i // 8 + 1}" for i in range(64)}
 
 
-@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
+# Recursive perft test driver uses cache=False to avoid `.numba.unresolved$` warm-load aborts.
+@numba.njit(cache=False, nogil=True, boundscheck=False, fastmath=True)
 def _perft_jit_rec(piece_bbs, occupancy_bbs, game_state, depth: int, undo_stack, ply: int):
     """Recursive perft kernel using a preallocated UndoStack."""
     if depth == 0:
@@ -34,7 +35,7 @@ def _perft_jit_rec(piece_bbs, occupancy_bbs, game_state, depth: int, undo_stack,
     return nodes
 
 
-@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
+@numba.njit(cache=False, nogil=True, boundscheck=False, fastmath=True)
 def _perft_jit(piece_bbs, occupancy_bbs, game_state, depth: int):
     """Entry wrapper allocating the perft UndoStack."""
     undo_stack = np.empty(64, dtype=undo_entry_dtype)
@@ -46,7 +47,7 @@ def perft(piece_bbs, occupancy_bbs, game_state, depth: int):
     return _perft_jit(piece_bbs, occupancy_bbs, game_state, depth)
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+@numba.njit(cache=False, boundscheck=False, fastmath=True)
 def _perft_divide_jit(piece_bbs, occupancy_bbs, game_state, depth: int):
     """JIT perft divide returning (move, nodes) pairs for each root legal move."""
     if depth == 0:

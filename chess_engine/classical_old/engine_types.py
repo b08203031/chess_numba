@@ -31,6 +31,7 @@ from chess_engine.classical_old.constants import (
     LMP_MOVE_COUNT,
     PST_PACKED,
     REDUCTIONS,
+    default_search_tune_array,
 )
 
 # Global table of compiled native function pointers indexed by FN_* slot ids.
@@ -442,7 +443,7 @@ def as_ctx_ptr(typingctx, ctx_t):
 
 EVAL_CACHE_SIZE = 16384
 EVAL_CACHE_MASK = EVAL_CACHE_SIZE - 1
-RAW_PTRS_LEN = 48
+RAW_PTRS_LEN = 49
 RP_TT, RP_TT_LEN, RP_TT_MASK, RP_KILLER, RP_PV, RP_HIST = 0, 1, 2, 3, 4, 5
 RP_NODES_ARR, RP_STOP, RP_GHIST, RP_COUNTER, RP_SS, RP_UNDO = 6, 7, 8, 9, 10, 11
 RP_SCORES, RP_MOVES, RP_QM_TRIED, RP_QP_TRIED, RP_BAD_CAPS, RP_CONT_HIST = 12, 13, 14, 15, 16, 17
@@ -451,7 +452,7 @@ RP_CCORR, RP_BFLY, RP_CAP_HIST, RP_CM_TRIED, RP_CA_TRIED, RP_CV_TRIED = 24, 25, 
 RP_CT_TRIED, RP_LIPV, RP_PAWN_TBL, RP_MAT_TBL, RP_EW = 30, 31, 32, 33, 34
 RP_NODES_SEARCHED, RP_GHIST_COUNT, RP_TT_GEN, RP_NMP_MIN_PLY, RP_LIPV_LEN, RP_EW_LEN = 35, 36, 37, 38, 39, 40
 RP_ZERO_CONT, RP_FN_TABLE, RP_EVAL_SCRATCH, RP_NODE_STATE, RP_EVAL_CACHE = 41, 42, 43, 44, 45
-RP_PAWN_DIRTY, RP_PAWN_BG = 46, 47
+RP_PAWN_DIRTY, RP_PAWN_BG, RP_TUNE = 46, 47, 48
 PAWN_HIST_UNINIT = np.int16(-32768)
 FN_EVAL, FN_EVAL_AMT_KS, FN_EVAL_PASSED, FN_QS, FN_NEXT_MOVE, FN_POST_HEUR = 0, 1, 2, 3, 4, 5
 FN_PRUNE_QUIET, FN_PRUNE_CAP, FN_TT_FH, FN_TT_VERIFY, FN_PROBCUT_PREP, FN_SEARCH, FN_SCORE_QUIETS = 6, 7, 8, 9, 10, 11, 12
@@ -545,6 +546,7 @@ search_context_spec = [
     ('node_state', numba.uint64[:, ::1]),
     ('eval_cache', numba.uint64[:, ::1]),
     ('pawn_dirty', numba.uint8[::1]),
+    ('tune', numba.int32[::1]),
 ]
 _SEARCH_CONTEXT_FIELD_NAMES = [name for name, _ in search_context_spec]
 
@@ -579,7 +581,7 @@ def _construct_search_context_proxy(
     continuation_correction_history, butterfly_history, capture_history, capture_moves_tried,
     capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
     last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
-    raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache, pawn_dirty,
+    raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache, pawn_dirty, tune,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
     return SearchContextProxy(
@@ -591,7 +593,7 @@ def _construct_search_context_proxy(
         continuation_correction_history, butterfly_history, capture_history, capture_moves_tried,
         capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
         last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
-        raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache, pawn_dirty,
+        raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache, pawn_dirty, tune,
     )
 
 
@@ -658,7 +660,7 @@ def _sc_get_i16_4d(self): return self.continuation_correction_history
 @numba.njit(cache=True, nogil=True)
 def _sc_get_i16_5d(self): return self.continuation_history
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i32_1d(self): return self.eval_weights
+def _sc_get_i32_1d(self, idx): return self.eval_weights if idx == 0 else self.tune
 @numba.njit(cache=True, nogil=True)
 def _sc_get_i32_2d(self, idx):
     return self.history_table if idx == 0 else (self.move_scores if idx == 1 else self.butterfly_history)
@@ -697,6 +699,8 @@ def _ctx_tt(ptrs): return carray_from_addr(ptrs[RP_TT], (ptrs[RP_TT_LEN],), numb
 @numba.njit(cache=True, inline='always')
 def _ctx_ew(ptrs): return int_to_ptr(ptrs[RP_EW], np.int32)
 @numba.njit(cache=True, inline='always')
+def _ctx_tune(ptrs): return int_to_ptr(ptrs[RP_TUNE], np.int32)
+@numba.njit(cache=True, inline='always')
 def _fn_addr(ctx_ptr, slot): return int_to_ptr(_ptrs(ctx_ptr)[RP_FN_TABLE], np.int64)[slot]
 
 
@@ -726,7 +730,7 @@ _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_i16_3d, ("pawn_history",)),
     (_sc_get_i16_4d, ("continuation_correction_history",)),
     (_sc_get_i16_5d, ("continuation_history",)),
-    (_sc_get_i32_1d, ("eval_weights",)),
+    (_sc_get_i32_1d, ("eval_weights", "tune")),
     (_sc_get_i32_2d, ("history_table", "move_scores", "butterfly_history")),
     (_sc_get_i32_3d, ("capture_history",)),
     (_sc_get_u64_1d, ("nodes_searched_array", "game_history", "eval_scratch")),
@@ -861,6 +865,7 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
     else:
         pd_c = np.ones(ph_c.shape[0], dtype=np.uint8)
         bg_init = np.int64(0)
+    tune_c = np.ascontiguousarray(default_search_tune_array(), dtype=np.int32)
     raw_ptrs = np.array([
         tt_c.ctypes.data, len(tt_c), len(tt_c) - 1, km_c.ctypes.data, pv_c.ctypes.data, hi_c.ctypes.data,
         nodes_searched_array.ctypes.data, stop_flag.ctypes.data, gh_c.ctypes.data, cm_c.ctypes.data,
@@ -871,13 +876,14 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
         cvt_c.ctypes.data, ctt_c.ctypes.data, lipv_c.ctypes.data, pawn_table.ctypes.data,
         material_table.ctypes.data, eval_weights.ctypes.data, 0, 0, 0, 0, 0, len(eval_weights), zero_cont.ctypes.data,
         _GLOBAL_FN_PTRS.ctypes.data, eval_scratch.ctypes.data, node_state.ctypes.data, eval_cache.ctypes.data, pd_c.ctypes.data, bg_init,
+        tune_c.ctypes.data,
     ], dtype=np.int64)
     return SearchContextProxy(
         tt_c, km_c, pv_c, hi_c, np.uint64(0), nodes_searched_array, 0.0, stop_flag, gh_c, np.int32(0), np.uint8(0),
         cm_c, search_stack, un_c, ms_c, mb_c, qm_c, qp_c, bc_c, ch_c, lph_c, ph_c, pawn_correction_history,
         minor_correction_history, npw_c, npb_c, cch_c, bf_c, caph_c, cmt_c, cat_c, cvt_c, ctt_c, np.int32(0),
         lipv_c, np.int32(0), pawn_table, material_table, eval_weights, raw_ptrs, np.int64(raw_ptrs.ctypes.data),
-        zero_cont, eval_scratch, node_state, eval_cache, pd_c,
+        zero_cont, eval_scratch, node_state, eval_cache, pd_c, tune_c,
     )
 
 
@@ -899,6 +905,7 @@ def create_smp_helper_context(main_context):
         pawn_bg=int(main_context.raw_ptrs[RP_PAWN_BG]),
     )
     helper_ctx.eval_weights[:] = main_context.eval_weights[:]
+    helper_ctx.tune[:] = main_context.tune[:]
     return helper_ctx
 
 

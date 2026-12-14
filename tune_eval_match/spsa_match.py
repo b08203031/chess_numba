@@ -521,6 +521,7 @@ def _run_async_hce_spsa(args) -> int:
             "gamma": float(optimizer.gamma),
             "tt_mb": int(args.tt_mb),
             "opening_seed": int(openings_seed),
+            "seed": int(args.seed),
             "state": str(state_path),
             "log": str(log_path),
             "current_params": dict(optimizer.current_params),
@@ -595,7 +596,7 @@ def _run_async_hce_spsa(args) -> int:
                 return
             elapsed_pair = time.time() - t_pair
 
-            penta_idx = min(4, max(0, int(round(pts_minus * 2.0))))
+            penta_idx = min(4, max(0, int(round(pts_plus * 2.0))))
             penta = [1 if i == penta_idx else 0 for i in range(5)]
             match_meta = {
                 "games": 2,
