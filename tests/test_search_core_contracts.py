@@ -536,9 +536,9 @@ class TestSearchCoreContracts(unittest.TestCase):
         constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
         self.assertIn('RFP_MAX_DEPTH = 16', constants)
-        self.assertIn('RFP_BASE_MULT = 150', constants)
+        self.assertIn('RFP_BASE_MULT = 155', constants)
         self.assertIn('RFP_NO_TT_PENALTY = -20', constants)
-        self.assertIn('RFP_SCORE_BETA_WEIGHT = 412', constants)
+        self.assertIn('RFP_SCORE_BETA_WEIGHT = 389', constants)
 
         preloop_start = search.index('def _search_preloop_prune_raw(')
         preloop_end = search.index('def _search_lmr_research_raw(', preloop_start)
@@ -548,7 +548,7 @@ class TestSearchCoreContracts(unittest.TestCase):
     def test_wave4_14_step15_dynamic_lmr_depth(self):
         constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
-        self.assertIn('STEP15_TTPV_REDUCTION = 929', constants)
+        self.assertIn('STEP15_TTPV_REDUCTION = 974', constants)
 
         cap_start = search.index('def _prune_shallow_capture_jit(')
         cap_end = search.index('def _prune_shallow_quiet_noncheck_jit(', cap_start)

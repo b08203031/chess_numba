@@ -51,6 +51,7 @@
 | **Wave 5-0 (`P0 + W1`)** | 2026-12-13 | 修復 [`search.py`](search.py) 固定 `movetime` 早停（`optimum <= 0` 或 `>= maximum` 停用 `2.0x` 預測早停＋補 `elapsed >= maximum` 保底）並解除 `MAX_QUIESCENCE_DEPTH: 5 → 32` | `16×16 D12`: `+2.66%` (`gm=1.0226`)；`8×16 100k`: `Δd=-0.102±0.179`, `NPS +7.2%`；240 戰術 `159→156/240 (D12)`, `170→172/240 (300k)`；154 要塞 `7→10/154 (D12)` | `parallel_warmup 67.39s` (`warnings=0`)；**Stash 100k 200 局 `121.5/200` (`60.75%`, `+75.88 ± 36.71 Elo`)**；新舊自對弈 `100k` 278 局 `48.02%` (`-13.75±27.04`)、`500ms (QS32 vs QS5)` 602 局 `50.17%` (`+1.15±14.52`, `505.5ms`)；**SF11 基準（`500ms vs 250ms` 648 局）：`86W-378D-184L (42.44%, -52.95 ± 15.93 Elo)`**；已同步 [`classical_old/`](../classical_old/) | ✅ **無退化驗證 & 已同步基準** |
 | **Wave 5-1 (`W2: RFP + NMP`)** | 2026-12-13 | 純 HCE 對齊：`RFP_MAX_DEPTH: 16→8`、加非兵子力護欄與正 `d=1` 邊界；`NMP_R_BASE: 7→4`, `NMP_R_DIV: 3→4`, `NMP_EVAL_MARGIN_MAX: 4→3`, `NMP_VERIFICATION_DEPTH: 16→12`、`tt_refined_eval >= beta` | `48×24 D13`: **`+19.74%`** (`gm=1.1739`)；`16×24 300k`: **`Δd=-0.810 ± 0.136`**；240 戰術 `170→171/240 (300k)`；48 題冷 `D12` `24→25/48 (+6.7% n)` | **SF11 `500ms vs 250ms` 700 局：`81W-373D-246L`（`38.21%`, `-83.46 ± 17.44 Elo`, Penta `[44,126,137,37,6]`，較 Wave 5-0 `-30.5 ± 23.6 Elo`, `p=0.011`）**；**Colab `2T 500ms` 合併 1,046 局：`127W-748D-171L`（`47.90%`, `-14.6 ± 11.2 Elo`, `LLR ≈ -2.94`）**；已回退至 Wave 5-0 | ❌ **已回退 (REVERTED)** |
 | **Wave 5-2 (`W3: LMR 手調`) + Async SPSA 重建** | 2026-12-13 | 先回退 Wave 5-2（`LMR_TABLE_SCALE_PERCENT: 105→113`, `LMR_TTPV_PV_BONUS: 1004→768`, 移除 `search.py` `+(1 if is_pv else 0)`）；重建 `SearchContext.tune` **50 槽位 (`0..49`)** 零重編譯執行期參數與 `fishtest_core`（22 軸），並升級 [`tune_search/`](../../tune_search/README.md) 為 **Fishtest Async SPSA** + Colab 8 核 runner | **`0` 差異（`0/0` 位元等價 vs Wave 5-0 `classical_old/`）**：Startpos/Kiwipete `d=7` 完全一致；`16×16 @ D12` `7,163,507` n `Total=+0.00%, W/L=0/0`；`8×16 @ 100k` `Δd=+0.000 ± 0.000`；D12/300k EPD `0` 誤差 | `parallel_warmup 17.77s` (`warnings=0`, `0` `.numba.unresolved$`)；`unittest` **44/44 OK**（`6.389s`）；`test_time_limit.py` `104.27 ms` PASS；Wave 5-2 Colab 初期 22 對 `-31.7 ± 43.1 Elo` 已回退並轉入 Async SPSA | ✅ **0/0 回退 & Async SPSA 就緒** |
+| **Wave 5-3 (`Async SPSA 候選 2`: `v3 @ 160k avg50`)** | 2026-12-14 | 合入三路合計 97,516 局（`v1` 40,202 + `v2` 37,558 + `v3 @ 160k` 19,756 局）下之高深度 **`v3 @ 160k avg50`**（18 項變動：`LMR_TABLE_SCALE_PERCENT 113→116`, `PRUNING_QUIET_SEE_MARGIN -36→-28`, `NMP_BASE 230→223`, `RFP_BASE_MULT 150→155`, `RFP_SCORE_BETA_WEIGHT 412→389`, `STEP15_TTPV_REDUCTION 929→974` 等）至 `classical/constants.py`（`classical_old/` 維持 Wave 5-0） | `16×16 D12`: **`-3.17%`**（`gm=0.9564`, `W/L=133/112`）；`8×16 100k`: `mean_d 15.22→15.39`（**`+0.172 ± 0.192`**, `NPS +1.6%`）；D12 戰術 **`156→162/240 (+6)`**（`-5.69%` n）、300k 戰術 `172→169/240`（`+0.21 ply`）；要塞 D12 `10→7`, 300k `13→9` | `parallel_warmup 24.19s` (`warnings=0`, `0` 重編譯 `@njit` cache)；`unittest` **44/44 OK**（`6.512s`）；`test_time_limit.py` `102.10 ms` PASS；待進行新舊實戰對戰與 `v3` 後續 10,122 對續跑 | 🧪 **待新舊實戰驗證** |
 
 ---
 
@@ -1923,4 +1924,29 @@
   * `16×16 @ D12`（TT 保留）：Old `7,163,507` n → New `prod` **`Total = +0.00%` (`gm=1.0000`, `W/L=0/0`)**。
   * `8×16 @ 100k` 暖深度：`mean_d = 15.22 → 15.22`（`paired Δd = +0.000 ± 0.000`）。
   * `240` 戰術 EPD：`D12` `156/240 (11,602,516 n, +0.00%)`、`300k` `172/240 (mean_d=17.37, Δd=+0.00)`；`154` 要塞 EPD：`D12` `10/154 (6,503,881 n, +0.00%)`、`300k` `13/154 (mean_d=18.86, Δd=+0.00)`。
+
+---
+
+## Wave 5-3：Fishtest Async SPSA 候選 2（`v3 @ 160k avg50`）試驗合入（2026-12-14 — 🧪 待新舊實戰驗證）
+
+> **調參來源**：三路過夜獨立 Async SPSA 合計 **`48,758` 對（`97,516` 局）**：
+> * `fishtest_core_v1`（`80k, N=50k, r_scale=1.5`）：`20,101` 對（`40,202` 局，`mean_score=0.5004`），因 `r=1.5` 過衝僅作交叉參考。
+> * `fishtest_core_v2`（`80k, N=50k, r_scale=0.4`）：`18,779` 對（`37,558` 局，`mean_score=0.5009`，`0` 次撞邊界）。
+> * `fishtest_core_v3`（`160k, N=20k, r_scale=0.5`）：`9,878` 對（`19,756` 局，`mean_score=0.5031`，`0` 次撞邊界）。
+> * 三路聯合顯著共識：`LMR_TABLE_SCALE_PERCENT`（`ALL+`, `z_all3=+3.13`, `z_v2v3=+2.68` → `116`）、`PRUNING_QUIET_SEE_MARGIN`（`ALL+`, `z_v2v3=+2.34` → `-28/-29`）、`NMP_BASE`（`ALL-`, `z_v2v3=-2.15` → `220..223`），且 `v3 @ 160k` 成功揪出 80k 線下壓 `RFP_BASE_MULT`（`150→144`）但在高深度應微幅放寬至 `155`（`z=+1.30`）的低節點偏差。
+
+### 1. 修改明細（僅作用於 `classical/`，凍結 `classical_old/` 於 Wave 5-0）
+* [`constants.py`](constants.py)（18 項更新，`RFP_NO_TT_PENALTY=-20`, `FP_MULTIPLIER=96`, `PROBCUT_MARGIN=170`, `NMP_DEPTH_COEF=12` 維持不變）：
+  * LMR：`LMR_TABLE_SCALE_PERCENT: 113→116`、`LMR_NOT_IMP_NUM: 205→203`、`LMR_BASE_OFFSET: 432→433`、`LMR_TTPV_DECREASE_BASE: 2048→2023`、`LMR_TTPV_PV_BONUS: 768→753`、`LMR_CUTNODE_BONUS: 1833→1874`、`LMR_NO_TTMOVE_BONUS: 1068→1050`、`LMR_HISTORY_SCALE: 198→203`、`LMR_DIVISOR_DEPTH_STEP: 128→124`。
+  * 剪枝 / QS / NMP：`PRUNING_QUIET_SEE_MARGIN: -36→-28`、`STEP15_TTPV_REDUCTION: 929→974`、`RFP_BASE_MULT: 150→155`、`RFP_SCORE_BETA_WEIGHT: 412→389`、`RAZORING_COEFF: 506→525`、`FP_BASE: 165→167`、`LMP_SCALE_PERCENT: 165→166`、`QS_SEE_THRESHOLD: -86→-77`、`NMP_BASE: 230→223`。
+* 同步 [`tuner/constants_snapshot.py`](../../tuner/constants_snapshot.py)（`0` 個 `@njit` 快取失效），並更新 [`tests/test_search_core_contracts.py`](../../tests/test_search_core_contracts.py)、[`tests/test_search_param_registry.py`](../../tests/test_search_param_registry.py) 與 [`tests/test_async_spsa.py`](../../tests/test_async_spsa.py)（以 `classical_old.constants` 注入 `ctx.tune` 持續驗證 `0/0` 程式碼等價）。
+
+### 2. 編譯、測試與診斷基準（vs Wave 5-0 `classical_old/`）
+* **JIT 與測試**：`parallel_warmup --workers 8` 耗時 **`24.19s`**（`warnings=0`, `0` `.numba.unresolved$`）；`unittest` **44 / 44 OK（`6.512s`）**；`tests/test_time_limit.py` **`102.10 ms` PASS**。
+* **`diagnostics.long_warm_bench`**：
+  * `16×16 @ D12`（TT 保留）：`7,163,507` → **`Total = -3.17%` (`gm=0.9564`, `gm_ply=0.9419`, `W/L=133/112`)**（`Early -5.83%`, `Mid +8.39%`, `Late -9.97%`）。
+  * `8×16 @ 100k` 暖深度：`mean_d = 15.22 → 15.39`（**`paired Δd = +0.172 ± 0.192`**, `NPS 689,598 → 700,603 (+1.6%)`）。
+  * `240` 戰術 EPD：`D12` **`156 → 162/240（+6 題, 10,942,455 n, -5.69%）`**、`300k` `172 → 169/240 (mean_d 17.37 → 17.58, Δd=+0.21)`。
+  * `154` 要塞 EPD：`D12` `10 → 7/154 (6,315,252 n, -2.90%)`、`300k` `13 → 9/154 (mean_d 18.86 → 19.28, Δd=+0.43)`。
+* **下一步**：由使用者以新舊對戰（及外部 `SF11 250ms`）檢驗實戰 Elo，同時於 Colab `--resume` 跑完 `fishtest_core_v3` 剩餘 `~10,122` 對。
 

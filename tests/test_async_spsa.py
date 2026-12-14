@@ -18,6 +18,7 @@ from chess_engine.classical.engine_types import create_default_search_context, r
 from chess_engine.classical.fen_parser import parse_fen
 from chess_engine.classical.search import iterative_deepening_search
 from chess_engine.classical.transposition_table import clear_transposition_table
+from chess_engine.classical_old import constants as CO
 from chess_engine.classical_old.engine_types import (
     create_default_search_context as create_old_search_context,
 )
@@ -26,7 +27,7 @@ from chess_engine.classical_old.search import (
     iterative_deepening_search as old_iterative_deepening_search,
 )
 from tune_search import search_tuner
-from tune_search.search_param_registry import resolve_names
+from tune_search.search_param_registry import SEARCH_PARAM_SPECS, resolve_names
 from tune_search.summarize_run import load_iterations, summarize
 
 
@@ -65,6 +66,9 @@ class TestAsyncSPSAAndRuntimeParity(unittest.TestCase):
                 ctx_n = create_default_search_context(tt_mb=2)
                 ctx_o = create_old_search_context(tt_mb=2)
                 self.assertEqual(int(ctx_n.tune.shape[0]), int(C.TUNE_SIZE))
+                for spec in SEARCH_PARAM_SPECS:
+                    if spec.is_runtime:
+                        ctx_n.tune[spec.runtime_index] = np.int32(getattr(CO, spec.source_name))
                 res_n = iterative_deepening_search(
                     pb_n, ob_n, gs_n, 7, time_cfg, ctx_n, verbose=False
                 )
