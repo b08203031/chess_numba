@@ -193,16 +193,12 @@
 
 ---
 
-## 八、Wave 5-3 Async SPSA 回退與 Wave 5-4 QSearch `q_ply == 0` 靜態將軍（2026-12-14 — 🧪 待實戰驗證）
+## 八、Wave 5-3 Async SPSA 回退與 Wave 5-4 QSearch `q_ply == 0` 靜態將軍（2026-12-14 — ❌ 已回退至 Wave 5-0）
 
 ### 1. Wave 5-3 回退摘要
 * `Wave 5-3`（三路 97,516 局 Async SPSA `v3 @ 160k avg50` 之 18 項常數）於 Colab 新舊自對弈（`500 ms/move, 2T, TT 64 MB`）`326` 局（`163` 對）打出 `41W 234D 51L (48.5%, Elo=-10.7 ± 20.0, SPRT[0,+5] LLR=-0.71)`，顯示既有 22 軸常數已於平坦最優域，故已完整還原至 **Wave 5-0** 常數（保留 `SearchContext.tune` 50 槽位與 `tune_search` 管線）。
 
-### 2. Wave 5-4 設計與實戰診斷（SF11 對齊 / SF19 已移除）
+### 2. Wave 5-4 設計、實戰與回退結論
 * **上游對標核實**：SF19（`stockfish_repo/`）已移除 QSearch `QUIET_CHECKS` 階段；純 HCE 之 SF11（`stockfish_11/`）保留 `DEPTH_QS_CHECKS = 0` vs `DEPTH_QS_NO_CHECKS = -1` 雙層深度、於 `q_ply == 0` 懶產生非吃子將軍並配對 `SEE >= 0` 與被將軍 `evasionPrunable` 保護。
-* **實作模組**：
-  * [`transposition_table.py`](transposition_table.py)：`depth` 轉為 `int8` 支援 `-1` / `0` / `1..127`。
-  * [`move_generator.py`](move_generator.py) & [`parallel_warmup.py`](parallel_warmup.py)：新增零 NRT `generate_quiet_checks_raw`（`chess_fn_gen_qchecks`，含兵/子力直將與閃將、騎士欠升變與王閃將）。
-  * [`search.py`](search.py) & [`constants.py`](constants.py)：`ENABLE_QS_QUIET_CHECKS = True`，`_quiescence_search_raw` 於 `q_ply == 0` 在吃子未截斷後搜尋靜態將軍（`SEE >= 0`）並區分 TT 深度 `0 / -1`；`_qs_in_check_raw` 修復舊有敗著吃子後跳過所有安全安靜逃將的問題（改為 SF11 `evasionPrunable`）。
-  * [`core.py`](core.py)：Perft JIT 函式改 `cache=False` 消除遞迴 `.nbc` 暖載崩潰。
-* **關鍵實測**：`parallel_warmup 36.27s` (`warnings=0`, `0` `.numba.unresolved$`)；`unittest` **50 / 50 OK**；Perft d5 Startpos (`4,865,609`) & Kiwipete (`193,690,690`) 通過；`long_warm_bench` `16×16 @ D12 Total = +5.54%`、D12 戰術 `156→159/240 (+3)`、要塞 `10→12/154 (+2)`、`100k NPS +3.5%`；**Game 4 於 `d=9 (12,065 n)` 即看穿 `b5c6 (+626 cp)`（追平 SF11 `d=9`，Wave 5-0 至 `d=14` 仍盲）**。
+* **實測與回退**：雖於 `D12` 戰術（`156→159/240`）與 Game 4（`d=9 b5c6 +626 cp`）有效，但實戰 **SF11 `500ms vs 250ms`（340 局）** 僅 `40.15% (-69.4 ± 25.5 Elo)`（vs Wave 5-0 1,454 局 `43.09%, -48.3 ± 11.4 Elo`）、Colab 62 局 `-5.6 ± 39.6 Elo`（中局節點 `+15.01%`、深度 `-0.28 ply` 且被迫放寬 `_qs_in_check_raw` 逃將剪枝）。現已完整回退至 **Wave 5-0**（保留 `core.py` `cache=False` Perft 修復；`44/44 OK`、`0/0` 等價、Perft d5 全過）。
+* **敗局重新歸因（轉向方向 A）**：對 Wave 5-0 vs SF11 的 `185` 場敗局進行盤面級拆解後，發現 **`61.6%（114 局）` 為中局漸進式局面壓制（jump `< +1.50`）**、**`21.6%（40 局）` 為後盤／殘局落敗**，僅 **`16.8%（31 局）`** 為突發戰術漏算（且我方 PGN 將殺計數為 `39 vs 65`）。因此主瓶頸轉向 HCE 葉節點局面解析度與殘局評估拆解（方向 A）。

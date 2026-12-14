@@ -18,9 +18,15 @@ from chess_engine.classical.engine_types import create_default_search_context, r
 from chess_engine.classical.fen_parser import parse_fen
 from chess_engine.classical.search import iterative_deepening_search
 from chess_engine.classical.transposition_table import clear_transposition_table
-from chess_engine.classical_old import constants as CO
+from chess_engine.classical_old.engine_types import (
+    create_default_search_context as create_old_search_context,
+)
+from chess_engine.classical_old.fen_parser import parse_fen as parse_old_fen
+from chess_engine.classical_old.search import (
+    iterative_deepening_search as old_iterative_deepening_search,
+)
 from tune_search import search_tuner
-from tune_search.search_param_registry import SEARCH_PARAM_SPECS, resolve_names
+from tune_search.search_param_registry import resolve_names
 from tune_search.summarize_run import load_iterations, summarize
 
 
@@ -52,26 +58,23 @@ class _SavedCurrentParamsFile:
 class TestAsyncSPSAAndRuntimeParity(unittest.TestCase):
     def test_wave5_0_bit_identical_parity(self):
         time_cfg = {"optimum_time": 0, "maximum_time": 0}
-        ctx = create_default_search_context(tt_mb=2)
-        self.assertEqual(int(ctx.tune.shape[0]), int(C.TUNE_SIZE))
-        for spec in SEARCH_PARAM_SPECS:
-            if spec.is_runtime:
-                self.assertEqual(
-                    int(getattr(C, spec.source_name)),
-                    int(getattr(CO, spec.source_name)),
-                    f"Constant {spec.source_name} diverged from Wave 5-0 baseline",
-                )
-                self.assertEqual(int(ctx.tune[spec.runtime_index]), int(getattr(CO, spec.source_name)))
         for label, fen in (("startpos", STARTPOS), ("kiwipete", KIWIPETE)):
             with self.subTest(position=label):
-                results = []
-                for _ in range(2):
-                    clear_transposition_table(ctx.transposition_table)
-                    reset_search_context(ctx, reset_shared=True)
-                    pb, ob, gs = parse_fen(fen)
-                    res = iterative_deepening_search(pb, ob, gs, 7, time_cfg, ctx, verbose=False)
-                    results.append((int(res[0]), int(res[1]), int(res[2]), int(res[3]), int(res[5])))
-                self.assertEqual(results[0], results[1])
+                pb_n, ob_n, gs_n = parse_fen(fen)
+                pb_o, ob_o, gs_o = parse_old_fen(fen)
+                ctx_n = create_default_search_context(tt_mb=2)
+                ctx_o = create_old_search_context(tt_mb=2)
+                self.assertEqual(int(ctx_n.tune.shape[0]), int(C.TUNE_SIZE))
+                res_n = iterative_deepening_search(
+                    pb_n, ob_n, gs_n, 7, time_cfg, ctx_n, verbose=False
+                )
+                res_o = old_iterative_deepening_search(
+                    pb_o, ob_o, gs_o, 7, time_cfg, ctx_o, verbose=False
+                )
+                self.assertEqual(
+                    (int(res_n[0]), int(res_n[1]), int(res_n[2]), int(res_n[3]), int(res_n[5])),
+                    (int(res_o[0]), int(res_o[1]), int(res_o[2]), int(res_o[3]), int(res_o[5])),
+                )
 
     def test_runtime_tune_mutation_live_effect(self):
         time_cfg = {"optimum_time": 0, "maximum_time": 0}
