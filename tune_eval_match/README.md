@@ -100,11 +100,16 @@ python -u tools/run_eval_param_match.py \
 
 ---
 
-## 6. 實驗紀錄與防假陽性經驗（2026-11-20）
+## 6. 實驗紀錄與核心實戰經驗
 
 * **`king_weights`（11 維，2026-11-19 ~ 20）❌ 已捨棄**：
   * 設定：L1 `games=300`、`nodes=80k`、`101` iters；L2 `games=500`、`nodes=200k`、`l2_min_score=0.510`、`l2_sprt=null`。
   * 結果：L1 `avg |score_plus - 0.5| = 0.0159`（低於 300 局隨機誤差）、最終 `drift_z` 全部 `|z| <= 1.41`；L2 在 `iter 49`（`0.517, +11.8±20.1 Elo`）與 `iter 99`（`0.516, +11.1±19.1 Elo`）靠 500 局抽樣波動擦邊過關，但 400k 驗證至 `g=500` 僅得 **`0.4790`（`-14.6 ± 18.3 Elo`, `LLR[0,10]=-2.26`）**。
+* **`hce_core_async` Async SPSA（26 維，`v3 @ 200k, r_scale=3.0`，2026-12-15 ~ 16）✅ 階段驗證有效**：
+  * **錯誤示範（僅抽 4 維拼裝 `b861772`）**：從 8,328 pairs 單抽 4 個高移動維度（`SAFE_CHECK_QUEEN=431`, `KING_DANGER_OUT_MG_NUM=136`, `SPACE_BONUS_DIVISOR=11`, `THREAT_SAFE_PAWN_MG=73`），遺漏 `SAFE_CHECK_KNIGHT=414` 等降權補償軸並觸發 `king_danger² × KING_DANGER_OUT_MG_NUM` 平方共振（中局戰術盤面 `p95` 偏移達 `57.1 cp`），於 `500ms × 2T` 實戰 1,074 局退步 **`-11.7 ± 11.0 Elo`（`LLR=-2.64`）**。
+  * **正確做法（完整 26 維 `latest` 整包套用 `cf2579b` @ 10,342 pairs）**：於 **`200k` 固定節點（1,000 局）** 取得 **`+14.6 ± 13.1 Elo`**（`215W-612D-173L, 52.10%`, `LLR[0,+10]=+2.17`），並於 **`500ms × 2T`（進行中 266 局）** 維持 **`+13.1 ± 22.0 Elo`**（`42W-192D-32L, 51.9%`），較 4 維組翻轉 `+25 Elo` 且跨時控零衰減。
+  * **同組 0-ply 反例**：同一包完整 26 維在 0-ply `eval_only_match`（2,000 局，和棋率僅 11%）反呈 **`-10.8 ± 9.4 Elo`**，確認搜尋耦合型 HCE 權重不可用 0-ply 對戰當作門檻。
 * **實務規範**：
-  1. 避免在已飽和的 `king_weights` 上用低局數（`300`）做高維擾動，優先選擇未調優區塊（如 `--block space`、`imbalance`、`threats_mg`）。
-  2. L2 建議開啟 **`--l2-sprt 0,10`**（或至少 `--l2-games 1000`），避免 500 局 `±19 Elo` 誤差造成多次檢定假陽性（Winner's Curse）。
+  1. **完整維度整包送測**：切忌從 SPSA 結果手動抽取 3–4 個耦合項；採 SF Fishtest 風格整包 `latest_params` 一起驗證。
+  2. **跳過 0-ply 直接做搜尋實戰驗證**：HCE SPSA 候選應以 `200k` 固定節點與 `500ms` 錦標賽實戰為準；訓練深度建議 `>= 200k` 搭配 `r_scale=3.0`（或高局數批次 `--l2-sprt 0,10`）。
+  3. **多開與續跑紀律**：多開務必使用不同 `--seed` 與 `--opening-seed`；`--resume` 須維持原 `nodes`/`r_scale`/`concurrency` 一致，並將 `--iters` 設為剩餘所需對數（`SCHEDULE_ITERS - done_iters`）。

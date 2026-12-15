@@ -2002,3 +2002,43 @@
 * [`summarize_run.py`](../../tune_eval_match/summarize_run.py) & [`fishtest_hce_spsa_colab_runner.ipynb`](../../tune_eval_match/fishtest_hce_spsa_colab_runner.ipynb)：實作 Drive FUSE 斷行自動搶救、`RW1s%`、`drift_z`、顯著門檻過濾候選（`significant_params`）、尺度飄移警報（`scale_drift_summary`）、多路 **Stouffer `meta_z`** 共識與 8 核 Colab 一鍵執行／SPRT／匯出工作台；新增 [`tests/test_async_hce_spsa.py`](../../tests/test_async_hce_spsa.py) 驗證全數行為。
 * 同步與驗證：`tuner.sync_constants_snapshot`、`tuner.codegen.generate_tunable_eval`、`parallel_warmup --workers 8` **`24.05s`**（`cache_files=606`, `warnings=0`, `0` `.numba.unresolved$`）、`test_time_limit.py` `100.94 ms`、`unittest` 8 套件 **100 / 100 OK**；`classical_old/` 維持凍結（Wave 5-0）。
 
+---
+
+## Wave 6-1：Fishtest Async HCE SPSA（`hce_core_async` 26 維）首輪階段驗證與方法論教訓（2026-12-15 ~ 16，進行中）
+
+### 1. 基準同步與 Async HCE SPSA 系統修正（Commit `d68bd44`）
+* **經授權同步 `classical_old/`**：執行 `python tools/sync_classical_old.py --sync-code` 同步 7 支檔案，將 Wave 6-0 的 SF11 `kingRing` 雙兵統計順序修正與 `50` / `128` 槽位可調管線納入凍結基準（預設權重下搜尋行為與 `classical/` 完全一致）。
+* **`penta` 視角與日誌修正**（[`tune_eval_match/spsa_match.py`](../../tune_eval_match/spsa_match.py)）：修正 `match["penta"]` 原以 `pts_minus` 視角計算導致報表左右鏡像的問題，統一改為 `pts_plus * 2.0`（對齊 `score_plus` / `mean_score`）；`start`/`resume` 紀錄同步寫入 `"seed"`。
+* **跟進 Stockfish Fishtest `last` 候選輸出**（[`tune_eval_match/summarize_run.py`](../../tune_eval_match/summarize_run.py)、[`export_constants.py`](../../tune_eval_match/export_constants.py)、[`tools/run_eval_param_match.py`](../../tools/run_eval_param_match.py)、[`fishtest_hce_spsa_colab_runner.ipynb`](../../tune_eval_match/fishtest_hce_spsa_colab_runner.ipynb)）：實證爬坡期 `tail_avg` 會產生 lag bias 並將有效推進拉回原點，改以 SF 風格最新 `theta`（`latest_params` / `latest_significant_params` 及多跑 `meta_latest_*`）為主候選；Colab Cell 5 補入獨立 `SEED` / `OPENING_SEED` 欄位與預設 `R_SCALE = 3.0`。
+
+### 2. 三路 Async HCE SPSA 觀測與階段共識（2026-12-15）
+* **三路匯總（合計 `14,148` pairs / `28,296` 局，`opening_seed=20260804`）**：
+  * `hce_core_v1`（`80k, r=2.0`）：`4,384 / 40,000` pairs（`mean_score = 0.5031, z = +0.83`）— 斷線待續。
+  * `hce_core_v2_n200k`（`200k, r=2.0`）：`1,965 / 40,000` pairs（`mean_score = 0.5109, z = +2.12`）— 斷線。
+  * `hce_core_v3_n200k`（`200k, r=3.0`）：續跑至 **`10,342 / 40,000` pairs（`25.86%`, 20,684 局, `mean_score = 0.5019, z = +0.83`）**。
+* **三路 Stouffer `meta_z` 共識（14,148 pairs）**：
+  * 三跑 `ALL+` 強訊號（`|meta_z| > 3.0`）：`KING_DANGER_OUT_MG_NUM`（`+4.33`, `120→136`）、`WEAK_QUEEN_MG`（`+3.55`, `21→26`）、`SAFE_CHECK_QUEEN`（`+3.10`, `356→401`）。
+  * 次強同向軸：`SAFE_CHECK_KNIGHT`（`-1.77`, `463→430`）、`SPACE_BONUS_DIVISOR`（`-1.74`, `15→13`）、`KING_ATTACK_WEIGHT_Q`（`+1.47`, `20→24`）、`SPACE_SCALE_DIVISOR`（`-1.45`, `6→5`）、`PASSED_DYNAMICS_MULT`（`+1.42`, `4→5` 對齊 SF11）。
+  * 初期大樣本後成功濾除偽訊號：`KING_PROTECTOR_EG` 與 `KING_DANGER_OUT_EG_NUM` 皆轉為方向分歧（`mix`）。
+
+### 3. 實戰對照實驗：4 維殘缺抽樣（❌）vs 完整 26 維整包套用（✅）
+
+> 基準皆為 `d68bd44` `classical_old/`。
+
+| 候選組態 | 測試環境 | 局數（對） | 戰績 (W-D-L / 得分率) | Pentanomial `[LL,LD,DD/WL,WD,WW]` | Elo (95% CI) | SPRT LLR (`[0,+5]`) | 結論 |
+| :--- | :--- | ---: | :--- | :--- | :---: | :---: | :--- |
+| **`b861772`（僅抽 4 維）**<br>`SAFE_CHECK_QUEEN=431`, `KING_DANGER_OUT_MG_NUM=136`, `SPACE_BONUS_DIVISOR=11`, `THREAT_SAFE_PAWN_MG=73` | Colab `500ms × 2T, 64MB TT` | 1,074 (537) | `134-770-170` (`48.3%`) | — | **`-11.7 ± 11.0`** | `-2.64` | ❌ 單邊王安全共振失衡 |
+| **`cf2579b`（`v3 @ 10,342 pairs` 完整 26 維 `latest`）** | **本地 `200k` 固定節點**（[`n200k_v3_26d_vs_old.pgn`](../../tournament_analysis/n200k_v3_26d_vs_old.pgn)） | 1,000 (500) | **`215-612-173` (`52.10%`)** | **`[11, 111, 223, 135, 20]`** | **`+14.6 ± 13.1`** | **`+1.37`** (`[0,+10]=+2.17`, `[-5,0]=+1.93`, `[-3,+3]=+1.98`) | ✅ 95% CI 全大於 0 |
+| **`cf2579b`（同上完整 26 維）** | Colab `500ms × 2T, 64MB TT`（[`copy 7.ipynb`](../../tournament_colab_runner_se_multicut%20copy%207.ipynb)，進行中） | 266 (133) | **`42-192-32` (`51.9%`)** | — | **`+13.1 ± 22.0`** | **`+0.46`** | ⏳ 穩定遷移至長時控（較 4 維翻轉 `+25 Elo`） |
+| **`cf2579b`（同上完整 26 維）** | 0-ply 純靜態（[`eval_only_v3_26d_vs_old.pgn`](../../tournament_analysis/eval_only_v3_26d_vs_old.pgn)） | 2,000 (1,000) | `859-220-921` (`48.45%`) | `[93, 62, 731, 42, 72]` | `-10.8 ± 9.4` | `-2.89` | ⚠️ 證實 0-ply 無法評測搜尋耦合權重 |
+
+* **4 維退步機制拆解**（250 盤面 `hist_diag_puzzles_500.epd` 靜態分析）：[`evaluation.py`](evaluation.py) 中局王安全採 `king_danger² × KING_DANGER_OUT_MG_NUM` 平方乘法模型；單抽 `SAFE_CHECK_QUEEN (356→431, std=11.59 cp)` 與 `KING_DANGER_OUT_MG_NUM (120→136, std=13.69 cp)` 造成乘積共振（合併 `std = 23.54 cp`、`p95 = 57.1 cp`、`max = 110 cp`，28.8% 局面偏移 ≥ 15 cp），同時卻捨棄了 `v3` 用於對沖平衡的 `SAFE_CHECK_KNIGHT (463→410)` 與 `KING_DANGER_THRESHOLD (66→64)`，導致長時控虛假棄子與剪枝門檻錯位。
+
+### 4. 核心工程與調參經驗總結
+1. **SPSA 必須「整包套用與送測」**：高耦合區塊（特別是平方放大的王安全）不可只挑 3–4 個高 `z` 軸拆出，必須連同補償／降權軸一起送實戰。
+2. **嚴禁以 0-ply `eval_only_match` 作為 SPSA 權重門檻**：0-ply 和棋率僅 11%、缺乏搜尋保護，`eval_only`（`-10.8 Elo`）會誤殺真實搜尋明確 `+14.6 Elo` 的動態評價改進；應以 `200k` 固定節點 + `500ms` 實戰為準。
+3. **跟進 SF Fishtest 採用 `latest` 而非 `tail_avg`**：參數還在單調爬坡期時，50% 線性尾部平均會將進度拉回原點；取最新 `theta` 搭配小學習率更能即時保留有效方向。
+4. **訓練節點不可過淺**：`80k` 容易在早盤過度拉高靜態王攻係數，而 `200k + r_scale=3.0`（即便是 25.8% 進度的 `10,342 pairs`）已證明能以幾乎零衰減遷移到 `500ms × 2T`（`+14.6 → +13.1 Elo`）。
+5. **多開與續跑紀律**：多開獨立 run 必須各自指定不同 `--seed` 與 `--opening-seed`；`--resume` 時須維持原 `nodes`、`r_scale`、`concurrency` 一致，且 `--iters` 代表「本輪新增 pairs」（應設為 `SCHEDULE_ITERS - done_iters`）。
+
+
