@@ -79,6 +79,10 @@ python -m tune_eval_match.summarize_run tournament_analysis/hce_core_v1/spsa_log
   --out-candidate tournament_analysis/hce_core_v1/latest_candidate.json \
   --out-sig tournament_analysis/hce_core_v1/latest_significant_candidate.json
 
+# 2b. 深度統計檢定＋9 張視覺化圖表分析器（相容 HCE / Search SPSA；自動去重、t0 錨定、Omnibus χ²、BH-FDR、H1/H2 一致性）
+python tools/analyze_spsa_log.py tournament_analysis/hce_core_v1/spsa_log.jsonl \
+  --out-dir tournament_analysis/spsa_report_v1
+
 # 3. 獨立 SPRT 驗證（對戰現行或 classical_old 基準，0 重編譯）
 python -u tools/run_eval_param_match.py \
   --params-json tournament_analysis/hce_core_v1/latest_significant_candidate.json \
