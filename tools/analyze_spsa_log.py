@@ -199,12 +199,14 @@ def resolve_param_meta(
     name: str,
     iters: Sequence[dict[str, Any]],
     start_params: dict[str, Any],
+    *,
+    block: str | None = None,
 ) -> ParamMeta:
     """Resolve parameter spec from HCE or Search registry, anchored on true log t0."""
     spec = None
     source = "fallback"
     try:
-        spec = get_hce_spec(name)
+        spec = get_hce_spec(name, block=block)
         source = "hce"
     except KeyError:
         try:
@@ -378,7 +380,8 @@ def compute_deep_stats(
     names = list(iters[0]["params"])
     D = len(names)
     start_params = hdr_first.get("current_params") or hdr_first.get("theta") or {}
-    metas = {n: resolve_param_meta(n, iters, start_params) for n in names}
+    block_name = hdr_first.get("block") or hdr_last.get("block")
+    metas = {n: resolve_param_meta(n, iters, start_params, block=block_name) for n in names}
 
     if rolling_window <= 0:
         rolling_window = max(50, min(1000, max(10, T // 20)))

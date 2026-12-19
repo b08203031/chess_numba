@@ -64,6 +64,7 @@ from tune_eval_match.param_config import (
     ALL_PARAM_SPECS,
     ASYNC_CANONICAL_R_END,
     BLOCKS,
+    async_c_end,
     async_r_end,
     get_spec,
     set_active_block,
@@ -416,6 +417,40 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
             self.assertGreater(cons["meta_latest_params"][names[0]], cons["meta_averaged_params"][names[0]])
             self.assertEqual(cons["meta_latest_significant_params"][names[0]], cons["meta_latest_params"][names[0]])
             self.assertEqual(cons["meta_latest_significant_params"][names[1]], spec1.default)
+
+    def test_round2_clean_blocks_and_block_scoped_overrides(self):
+        expected_dims = {
+            "ks_danger_v2": 12,
+            "threats_core_v1": 15,
+            "endgame_passed_clean": 12,
+        }
+        try:
+            for bname, dim in expected_dims.items():
+                self.assertIn(bname, BLOCKS)
+                self.assertEqual(len(BLOCKS[bname]), dim)
+                set_active_block(bname)
+                for pname in BLOCKS[bname]:
+                    spec = get_spec(pname)
+                    self.assertGreaterEqual(spec.default, spec.minimum, msg=f"{bname}.{pname}")
+                    self.assertLessEqual(spec.default, spec.maximum, msg=f"{bname}.{pname}")
+
+            # Verify calibrated c_end overrides apply only to ks_danger_v2
+            set_active_block("ks_danger_v2")
+            self.assertEqual(async_c_end("KING_DANGER_WEAK_SQ"), 8.0)
+            self.assertEqual(get_spec("KING_DANGER_WEAK_SQ").step, 8.0)
+            self.assertEqual(async_c_end("KING_DANGER_ATTACK_ON_KING_SQ"), 4.0)
+            self.assertEqual(async_c_end("KING_DANGER_UNSAFE_CHECK"), 7.0)
+            self.assertEqual(async_c_end("KING_DANGER_OUT_MG_NUM"), 5.0)
+
+            # Switching to legacy block restores ALL_PARAM_SPECS values
+            set_active_block("g4")
+            self.assertEqual(async_c_end("KING_DANGER_WEAK_SQ"), 12.0)
+            self.assertEqual(get_spec("KING_DANGER_WEAK_SQ").step, 12.0)
+            # Explicit block= overrides active block independently
+            self.assertEqual(get_spec("KING_DANGER_WEAK_SQ", block="ks_danger_v2").step, 8.0)
+            self.assertEqual(async_c_end("KING_DANGER_WEAK_SQ", block="ks_danger_v2"), 8.0)
+        finally:
+            set_active_block("threats_mg")
 
 
 if __name__ == "__main__":

@@ -183,6 +183,20 @@ def _block(names: Sequence[str]) -> Dict[str, ParamSpec]:
     return {name: ALL_PARAM_SPECS[name] for name in names}
 
 
+def _block_with_overrides(
+    names: Sequence[str],
+    overrides: Dict[str, Tuple[float, float, float]] | None = None,
+) -> Dict[str, ParamSpec]:
+    out: Dict[str, ParamSpec] = {}
+    ov = overrides or {}
+    for name in names:
+        fb, lo, hi, c, r = ALL_PARAM_SPECS[name]
+        if name in ov:
+            lo, hi, c = ov[name]
+        out[name] = (fb, lo, hi, c, r)
+    return out
+
+
 BLOCK_THREATS_MG = _block([
     "THREAT_SAFE_PAWN_MG",
     "THREAT_KNIGHT_ON_QUEEN_MG",
@@ -422,7 +436,75 @@ BLOCK_HCE_CORE_ASYNC = _block([
     "THREAT_SAFE_PAWN_MG",
 ])
 
+# Round-2+ curated zero-discrete-bomb blocks (calibrated c_end / bounds per block)
+BLOCK_KS_DANGER_V2 = _block_with_overrides(
+    [
+        "KING_DANGER_WEAK_SQ",
+        "KING_DANGER_ATTACK_ON_KING_SQ",
+        "KING_DANGER_UNSAFE_CHECK",
+        "KING_DANGER_OUT_MG_NUM",
+        "KING_DANGER_OFFSET",
+        "KING_DANGER_KNIGHT_DEF",
+        "EG_SAFETY_SCALE",
+        "SPACE_THRESHOLD",
+        "KING_DANGER_BLOCKERS",
+        "BLOCKED_STORM",
+        "KING_DANGER_NO_QUEEN",
+        "BLOCKED_STORM_EG",
+    ],
+    overrides={
+        "KING_DANGER_WEAK_SQ": (40, 300, 8),
+        "KING_DANGER_ATTACK_ON_KING_SQ": (10, 140, 4),
+        "KING_DANGER_UNSAFE_CHECK": (10, 220, 7),
+        "KING_DANGER_OUT_MG_NUM": (60, 280, 5),
+        "KING_DANGER_OFFSET": (-150, 150, 12),
+        "KING_DANGER_KNIGHT_DEF": (0, 220, 10),
+        "EG_SAFETY_SCALE": (30, 200, 8),
+        "SPACE_THRESHOLD": (2000, 12000, 400),
+        "KING_DANGER_BLOCKERS": (0, 140, 6),
+        "BLOCKED_STORM": (-130, 10, 6),
+        "KING_DANGER_NO_QUEEN": (150, 1100, 30),
+        "BLOCKED_STORM_EG": (-110, 20, 5),
+    },
+)
+
+BLOCK_THREATS_CORE_V1 = _block([
+    "THREAT_HANGING_MG",
+    "THREAT_SLIDER_ON_QUEEN_MG",
+    "THREAT_BY_MINOR_P_MG",
+    "THREAT_PAWN_PUSH_MG",
+    "THREAT_KNIGHT_ON_QUEEN_MG",
+    "THREAT_BY_ROOK_P_MG",
+    "THREAT_BY_MINOR_R_MG",
+    "THREAT_BY_ROOK_B_MG",
+    "THREAT_HANGING_EG",
+    "THREAT_BY_ROOK_P_EG",
+    "THREAT_SLIDER_ON_QUEEN_EG",
+    "THREAT_PAWN_PUSH_EG",
+    "THREAT_BY_MINOR_P_EG",
+    "THREAT_KNIGHT_ON_QUEEN_EG",
+    "THREAT_BY_KING_EG",
+])
+
+BLOCK_ENDGAME_PASSED_CLEAN = _block([
+    "PASSED_RANK3_EG",
+    "PASSED_RANK4_MG",
+    "PASSED_RANK4_EG",
+    "PASSED_RANK5_MG",
+    "PASSED_RANK5_EG",
+    "PASSED_RANK6_MG",
+    "PASSED_RANK6_EG",
+    "PASSED_FILE_BONUS_MG",
+    "PASSED_FILE_BONUS_EG",
+    "INITIATIVE_OFFSET_EG",
+    "INITIATIVE_PASSED_WEIGHT_EG",
+    "KING_PAWN_DIST_PENALTY_EG",
+])
+
 BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
+    "ks_danger_v2": BLOCK_KS_DANGER_V2,
+    "threats_core_v1": BLOCK_THREATS_CORE_V1,
+    "endgame_passed_clean": BLOCK_ENDGAME_PASSED_CLEAN,
     "threats_mg": BLOCK_THREATS_MG,
     "threats_eg": BLOCK_THREATS_EG,
     "threats": BLOCK_THREATS,
@@ -444,6 +526,9 @@ BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
 }
 
 BLOCK_ORDER = (
+    "ks_danger_v2",
+    "threats_core_v1",
+    "endgame_passed_clean",
     "hce_core_async",
     "hce_ks_space",
     "hce_pieces",
@@ -522,9 +607,19 @@ def r_end(name: str) -> float:
     return float(EVAL_MATCH_PARAMS[name][4])
 
 
-def async_c_end(name: str) -> float:
+def _resolve_raw_spec(name: str, block: str | None = None) -> ParamSpec:
+    if block is not None:
+        bkey = block.strip().lower()
+        if bkey in BLOCKS and name in BLOCKS[bkey]:
+            return BLOCKS[bkey][name]
+    if name in EVAL_MATCH_PARAMS:
+        return EVAL_MATCH_PARAMS[name]
+    return ALL_PARAM_SPECS[name]
+
+
+def async_c_end(name: str, block: str | None = None) -> float:
     """Fishtest async SPSA terminal perturbation amplitude ``c_end``."""
-    return float(ALL_PARAM_SPECS[name][3])
+    return float(_resolve_raw_spec(name, block=block)[3])
 
 
 def async_r_end(name: str) -> float:
@@ -534,11 +629,11 @@ def async_r_end(name: str) -> float:
     return float(ASYNC_CANONICAL_R_END)
 
 
-def get_spec(name: str, constants_module=None) -> EvalParamSpec:
+def get_spec(name: str, constants_module=None, block: str | None = None) -> EvalParamSpec:
     """Return full parameter spec with live default read from ``constants_module``."""
     if name not in ALL_PARAM_SPECS or name not in EVAL_PARAM_INDEX:
         raise KeyError(f"Unknown eval param: {name}")
-    _d, lo, hi, c, batch_r = ALL_PARAM_SPECS[name]
+    _d, lo, hi, c, batch_r = _resolve_raw_spec(name, block=block)
     live = params_from_weights(default_eval_weights(constants_module), [name])[name]
     return EvalParamSpec(
         name=name,

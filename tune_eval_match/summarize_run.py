@@ -110,6 +110,8 @@ def summarize(
     tail_fraction: float = 0.5,
     weight_mode: str = "linear",
     z_threshold: float = 2.0,
+    *,
+    block: str | None = None,
 ) -> dict[str, Any]:
     """Summarize iteration rows into drift statistics and Polyak-Ruppert candidates."""
     if not iterations:
@@ -138,7 +140,7 @@ def summarize(
     scale_moves: list[tuple[str, float]] = []
 
     for name in names:
-        spec = get_spec(name)
+        spec = get_spec(name, block=block)
         tail_values = [_theta_of(r, names)[name] for r in tail]
         if weight_mode == "linear":
             weights = list(range(1, len(tail_values) + 1))
@@ -223,7 +225,14 @@ def analyze_run(
         raise ValueError(f"No iteration records in {path}")
     hdr = starts[0] if starts else {}
     last_hdr = starts[-1] if starts else hdr
-    res = summarize(iters, tail_fraction=tail_fraction, weight_mode=weight_mode, z_threshold=z_threshold)
+    block_name = last_hdr.get("block") or hdr.get("block")
+    res = summarize(
+        iters,
+        tail_fraction=tail_fraction,
+        weight_mode=weight_mode,
+        z_threshold=z_threshold,
+        block=block_name,
+    )
 
     ts = [float(r["timestamp"]) for r in iters if "timestamp" in r]
     active_wall = sum(dt for a, b in zip(ts, ts[1:]) if 0.0 <= (dt := b - a) <= 300.0)
@@ -259,7 +268,7 @@ def analyze_run(
     rw_sd_pct: dict[str, float] = {}
     for row in res["params"]:
         name = row["name"]
-        spec = get_spec(name)
+        spec = get_spec(name, block=block_name)
         c_end = float(spec.step)
         r_eff = spec.canonical_r_end * r_scale
         a_base = (r_eff * (c_end ** 2)) * ((A + N) ** alpha)
@@ -317,8 +326,9 @@ def multi_run_consensus(run_infos: Sequence[dict[str, Any]], *, z_threshold: flo
     meta_sig: dict[str, int] = {}
     meta_last: dict[str, int] = {}
     meta_last_sig: dict[str, int] = {}
+    ref_block = ref.get("hdr", {}).get("block")
     for name in ref_names:
-        spec = get_spec(name)
+        spec = get_spec(name, block=ref_block)
         zs = [float(m[name]["drift_z"]) for m in by_name]
         mz = sum(math.sqrt(n) * z for n, z in zip(weights_n, zs)) / denom_z
         sgn = "ALL+" if all(z > 0 for z in zs) else ("ALL-" if all(z < 0 for z in zs) else "mix")
@@ -423,12 +433,19 @@ def format_diagnostics(info: dict[str, Any], *, extra_infos: Sequence[dict[str, 
             z_cols = " ".join(f"{z:+8.2f}" for z in crow["zs"])
             lines.append(f"{crow['name']:30s} {z_cols} {crow['sign']:>5s} {crow['meta_z']:+8.2f}")
 
+    info_block = info.get("hdr", {}).get("block")
     lines.append(f"\nLatest candidate (SF style) : {res['latest_params']}")
-    latest_sig_only = {k: v for k, v in res["latest_significant_params"].items() if v != get_spec(k).default}
+    latest_sig_only = {
+        k: v for k, v in res["latest_significant_params"].items()
+        if v != get_spec(k, block=info_block).default
+    }
     lines.append(f"Latest significant (|z|>={res['z_threshold']:.1f}): {latest_sig_only}")
     lines.append(f"Averaged candidate (tail)   : {res['averaged_params']}")
     if len(all_runs) > 1:
-        cons_sig_only = {k: v for k, v in cons["meta_latest_significant_params"].items() if v != get_spec(k).default}
+        cons_sig_only = {
+            k: v for k, v in cons["meta_latest_significant_params"].items()
+            if v != get_spec(k, block=info_block).default
+        }
         lines.append(f"Consensus latest (SF style) : {cons['meta_latest_params']}")
         lines.append(f"Consensus latest sig (|z|>={res['z_threshold']:.1f}): {cons_sig_only}")
     return "\n".join(lines)

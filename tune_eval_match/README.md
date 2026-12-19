@@ -29,7 +29,10 @@
 
 | `--block` | 維度 | 內容說明 |
 | :--- | ---: | :--- |
-| **`hce_core_async`** | 26 | **核心交叉組合包（首選）**：高槓桿 `KING_ATTACK_WEIGHT_*`、`SAFE_CHECK_*`、`KING_DANGER_OUT_{MG,EG}_NUM`、`SPACE_*`、`MINOR_BEHIND_PAWN`、`TRAPPED_ROOK`、`KING_PROTECTOR`、`BISHOP_PAIR_BONUS`、`WEAK_QUEEN_MG`、通路兵與 `IMBALANCE_SCALE_MG`、`THREAT_SAFE_PAWN_MG` |
+| **`ks_danger_v2`** | 12 | **Round 2 首選（無離散炸彈）**：王安全非線性內部係數（`WEAK_SQ`/`ATTACK_ON_KING_SQ`/`UNSAFE_CHECK`/`BLOCKERS`/`KNIGHT_DEF`/`OFFSET`/`NO_QUEEN`/`EG_SAFETY_SCALE`/`BLOCKED_STORM*`/`SPACE_THRESHOLD`）＋ `KING_DANGER_OUT_MG_NUM` 尺度錨點（區塊內校準 `c_end` 與邊界） |
+| **`threats_core_v1`** | 15 | **Round 2 次選（無離散炸彈）**：中殘局高覆蓋率威脅項（排除 `<0.5 cp` 冷門項與 `THREAT_RESTRICTED_PIECE_*`） |
+| **`endgame_passed_clean`** | 12 | **Round 2 第三輪（無離散炸彈）**：去除 8 顆小整數乘數炸彈後的通路兵 Rank 3–6、File Bonus 與殘局主動權 |
+| `hce_core_async` | 26 | Round 1 核心交叉組合包（`KING_ATTACK_WEIGHT_*`、`SAFE_CHECK_*`、`KING_DANGER_OUT_{MG,EG}_NUM`、`SPACE_*`、`MINOR_BEHIND_PAWN`、`TRAPPED_ROOK`、`KING_PROTECTOR`、`BISHOP_PAIR_BONUS`、`WEAK_QUEEN_MG`、通路兵與 `IMBALANCE_SCALE_MG`、`THREAT_SAFE_PAWN_MG`） |
 | `hce_ks_space` | 22 | 完整王安全（攻擊權重、安全將軍、danger 係數與二次輸出尺度）＋空間（`SPACE_THRESHOLD/BONUS/SCALE`） |
 | `hce_pieces` / `pieces` | 24 | 12 組棋子與協調特徵（`KING_PROTECTOR`、`MINOR_BEHIND_PAWN`、`BISHOP_PAWNS_PENALTY`、`LONG_DIAGONAL_BISHOP`、`TRAPPED_ROOK`、`ROOK_ON_QUEEN_FILE`、`WEAK_QUEEN`、`REACHABLE_OUTPOST`、`BISHOP_PAIR_BONUS/PAWN_SCALE`、`ROOK_ON_SEMI_OPEN/OPEN`） |
 | `hce_endgame_passed` | 23 | `passed` (10) ＋ `passed_rank` (8) ＋ `initiative` (5：`KING_PAWN_DIST_PENALTY_EG` 與 `INITIATIVE_*`) |
@@ -113,6 +116,9 @@ python -u tools/run_eval_param_match.py \
   * **錯誤示範（僅抽 4 維拼裝 `b861772`）**：從 8,328 pairs 單抽 4 個高移動維度（`SAFE_CHECK_QUEEN=431`, `KING_DANGER_OUT_MG_NUM=136`, `SPACE_BONUS_DIVISOR=11`, `THREAT_SAFE_PAWN_MG=73`），遺漏 `SAFE_CHECK_KNIGHT=414` 等降權補償軸並觸發 `king_danger² × KING_DANGER_OUT_MG_NUM` 平方共振（中局戰術盤面 `p95` 偏移達 `57.1 cp`），於 `500ms × 2T` 實戰 1,074 局退步 **`-11.7 ± 11.0 Elo`（`LLR=-2.64`）**。
   * **正確做法（完整 26 維 `latest` 整包套用 `cf2579b` @ 10,342 pairs）**：於 **`200k` 固定節點（1,000 局）** 取得 **`+14.6 ± 13.1 Elo`**（`215W-612D-173L, 52.10%`, `LLR[0,+10]=+2.17`），並於 **`500ms × 2T`（進行中 266 局）** 維持 **`+13.1 ± 22.0 Elo`**（`42W-192D-32L, 51.9%`），較 4 維組翻轉 `+25 Elo` 且跨時控零衰減。
   * **同組 0-ply 反例**：同一包完整 26 維在 0-ply `eval_only_match`（2,000 局，和棋率僅 11%）反呈 **`-10.8 ± 9.4 Elo`**，確認搜尋耦合型 HCE 權重不可用 0-ply 對戰當作門檻。
+* **`hce_core_v3_n200k` 40k 收官教訓（`39,751` unique pairs, `80.56h`, 2026-12-18）**：
+  * 最終 `Omnibus χ²=19.97 (dof=26, ratio=0.77, p=0.793)`、`0/26` 維 `|z|>=2.0`、`H1/H2 r=-0.342`：實質收益集中在早期 `~10k–15k` pairs，`r_scale=3.0 × 40k` 使零訊號軸 `RW1σ` 達 `1.71 × c_end` 造成前半超調回吐；此外 `PASSED_DYNAMICS_MULT`（`±1 = 14.15 cp`）獨佔全組 `±c_end` 變異數 55.6%，且末段 `KING_PROTECTOR_{MG,EG}` 亦因 `round()` 量化跳變失真。
+  * **Round 2 設計準則**：(1) 排除所有 `std(±1) >= 1.5 cp` 小整數炸彈與 `<0.5 cp` 死軸，改採 12–15 維策展區塊（`ks_danger_v2` → `threats_core_v1` → `endgame_passed_clean`）；(2) 收斂超參數為 `SCHEDULE_ITERS=25000`、`R_SCALE=1.8`（`RW1σ ≈ 0.8 × c_end`、0% 開局重複）；(3) `fishtest_hce_spsa_colab_runner.ipynb` 改為自動計算剩餘局數續跑並內嵌 `tools/analyze_spsa_log.py` 深度診斷與 9 張圖表。
 * **實務規範**：
   1. **完整維度整包送測**：切忌從 SPSA 結果手動抽取 3–4 個耦合項；採 SF Fishtest 風格整包 `latest_params` 一起驗證。
   2. **跳過 0-ply 直接做搜尋實戰驗證**：HCE SPSA 候選應以 `200k` 固定節點與 `500ms` 錦標賽實戰為準；訓練深度建議 `>= 200k` 搭配 `r_scale=3.0`（或高局數批次 `--l2-sprt 0,10`）。
