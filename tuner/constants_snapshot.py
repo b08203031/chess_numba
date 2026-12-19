@@ -148,7 +148,7 @@ QUEEN_MOBILITY_BONUS = np.array([
     [73, 92],
     [77, 93],
 ], dtype=np.int32)
-BISHOP_PAIR_BONUS = np.array([14, 9], dtype=np.int32)
+BISHOP_PAIR_BONUS = np.array([15, 9], dtype=np.int32)
 BISHOP_PAIR_PAWN_SCALE = np.array([17, 32], dtype=np.int32)
 ROOK_ON_SEMI_OPEN_FILE_BONUS = np.array([16, 2], dtype=np.int32)
 ROOK_ON_OPEN_FILE_BONUS = np.array([30, 18], dtype=np.int32)
@@ -213,11 +213,11 @@ _MG_SCALE_DEN = 128
 def _sf_danger_to_ours(sf_val: int) -> np.int32:
     return np.int32(int(sf_val) * _MG_SCALE_NUM // _MG_SCALE_DEN)
 
-KING_ATTACK_WEIGHTS = np.array([0, 0, 58, 26, 23, 30], dtype=np.int32)
-SAFE_CHECK_QUEEN = 445
-SAFE_CHECK_ROOK = 482
-SAFE_CHECK_BISHOP = 392
-SAFE_CHECK_KNIGHT = 444
+KING_ATTACK_WEIGHTS = np.array([0, 0, 55, 28, 20, 32], dtype=np.int32)
+SAFE_CHECK_QUEEN = 432
+SAFE_CHECK_ROOK = 484
+SAFE_CHECK_BISHOP = 408
+SAFE_CHECK_KNIGHT = 436
 KING_DANGER_WEAK_SQ = 136
 KING_DANGER_UNSAFE_CHECK = 80
 KING_DANGER_BLOCKERS = 43
@@ -226,10 +226,10 @@ KING_DANGER_NO_QUEEN = 539
 KING_DANGER_NO_QUEEN_ROOKLESS = 867
 KING_DANGER_KNIGHT_DEF = 79
 KING_DANGER_OFFSET = 0
-KING_DANGER_THRESHOLD = 71
-KING_DANGER_OUT_MG_NUM = np.int32(141)
+KING_DANGER_THRESHOLD = 74
+KING_DANGER_OUT_MG_NUM = np.int32(136)
 KING_DANGER_OUT_MG_DEN = np.int32(4096 * _MG_SCALE_NUM)
-KING_DANGER_OUT_EG_NUM = np.int32(17526)
+KING_DANGER_OUT_EG_NUM = np.int32(17389)
 KING_DANGER_OUT_EG_DEN = np.int32(_MG_SCALE_NUM * 16 * 213)
 EG_SAFETY_SCALE = 110
 SHELTER_STRENGTH = np.array([
@@ -266,10 +266,10 @@ THREAT_HANGING = np.array([33, 17], dtype=np.int32)
 THREAT_RESTRICTED_PIECE = np.array([3, 3], dtype=np.int32)
 THREAT_PAWN_PUSH = np.array([23, 19], dtype=np.int32)
 KING_PROTECTOR = np.array([2, 1], dtype=np.int32)
-MINOR_BEHIND_PAWN = np.array([6, 18], dtype=np.int32)
+MINOR_BEHIND_PAWN = np.array([5, 17], dtype=np.int32)
 BISHOP_PAWNS_PENALTY = np.array([0, 3], dtype=np.int32)
 BISHOP_PAWNS_CENTER_BLOCKED_FACTOR = 1
-TRAPPED_ROOK = np.array([15, 2], dtype=np.int32)
+TRAPPED_ROOK = np.array([14, 1], dtype=np.int32)
 LONG_DIAGONAL_BISHOP = np.array([22, 8], dtype=np.int32)
 ROOK_ON_QUEEN_FILE = np.array([3, 3], dtype=np.int32)
 WEAK_QUEEN = np.array([28, 2], dtype=np.int32)
@@ -292,7 +292,7 @@ IMBALANCE_QUADRATIC_THEIRS = np.array([
     [100, 187, -40, 163, 430, 0],
 ], dtype=np.int32)
 IMBALANCE_DIVISOR = 20
-IMBALANCE_SCALE_MG = 59
+IMBALANCE_SCALE_MG = 56
 IMBALANCE_SCALE_EG = 80
 # --- Search Constants / 搜尋常量 ---
 INFINITY = 32000
