@@ -281,10 +281,10 @@ class TestSearchCoreContracts(unittest.TestCase):
         bad_quiets_end = search.index('return NO_MOVE', bad_quiets)
         self.assertNotIn('for j in range(current_idx + 1, quiets_end):', search[bad_quiets:bad_quiets_end])
 
-        # Step 2: write-path trunc_div only; score_quiets hot path untouched
+        # Step 2: write-path trunc_div only; score_quiets uses division-free LPH magic shift
         score_quiets_idx = heuristics.index('def _score_quiets_raw(')
-        self.assertIn('in_lph, lph_div = ply < LOW_PLY_HISTORY_SIZE, 1 + ply', heuristics[score_quiets_idx:])
-        self.assertIn('LPH_ORDER_SCALE * lph_p[move & LOW_PLY_HISTORY_MASK] // lph_div', heuristics[score_quiets_idx:])
+        self.assertIn('in_lph = 0 <= ply < LOW_PLY_HISTORY_SIZE', heuristics[score_quiets_idx:])
+        self.assertIn('>> np.int64(_LPH_SHIFT)', heuristics[score_quiets_idx:])
         self.assertNotIn('trunc_div(', heuristics[score_quiets_idx:])
 
         # Step 3: < 64 quiet buffer cap, quiet promotion guards, LPH trunc_div

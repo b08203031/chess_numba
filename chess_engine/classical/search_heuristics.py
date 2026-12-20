@@ -408,21 +408,39 @@ def _score_quiet_check_bonus_ptr(
     return np.int32(0)
 
 
+# Exact floor-division magic constants for signed int16 LPH scaling:
+# ((v * mul + bias) >> 24) == (LPH_ORDER_SCALE * v) // d for d in {1..5}.
+_LPH_SHIFT = 24
+_LPH_MAX_ABS = 32768 * abs(int(LPH_ORDER_SCALE))
+
+
+def _lph_magic(divisor):
+    k = _LPH_MAX_ABS // divisor + 1
+    m = ((1 << _LPH_SHIFT) + divisor - 1) // divisor
+    return int(LPH_ORDER_SCALE) * m, k * divisor * m - (k << _LPH_SHIFT)
+
+
+_LPH_MUL_1, _LPH_BIAS_1 = _lph_magic(1)
+_LPH_MUL_2, _LPH_BIAS_2 = _lph_magic(2)
+_LPH_MUL_3, _LPH_BIAS_3 = _lph_magic(3)
+_LPH_MUL_4, _LPH_BIAS_4 = _lph_magic(4)
+_LPH_MUL_5, _LPH_BIAS_5 = _lph_magic(5)
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _score_one_quiet_core(
-    move, gs_ptr, hist_p, ph_p, ph_state, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+    move, gs_ptr, hist_p, ph_p, ph_bg, ph_is_dirty, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
     lph_score, killer_1, killer_2, counter_move,
     pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
-    check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-    threat_pawn, threat_rook_lvl, threat_queen_lvl, t,
+    checks, threat_pawn, threat_rook_lvl, threat_queen_lvl, has_threat, t,
 ):
-    """Score one quiet move with precomputed LPH bonus and out-of-line check SEE."""
+    """Score one quiet move with precomputed LPH bonus, inline check filter, and out-of-line check SEE."""
+    check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn = checks
     to_sq, from_sq = get_to_square(move), get_from_square(move)
     agg = mb_get_ptr(gs_ptr, from_sq)
     rel_pt = agg - 6 if agg >= 6 else agg
     agg_to = (np.int64(agg) << 6) | np.int64(to_sq)
-    ph_bg = np.int32(ph_state >> np.int64(1))
-    if (ph_state & np.int64(1)) != np.int64(0):
+    if ph_is_dirty:
         raw_ph = ph_p[agg_to]
         ph_val = ph_bg if raw_ph == PAWN_HIST_UNINIT else np.int32(raw_ph)
     else:
@@ -439,20 +457,28 @@ def _score_one_quiet_core(
         + lph_score
     )
     to_bb = np.uint64(1) << np.uint64(to_sq)
-    if move == killer_1:
-        score += int(t[TUNE_ORDER_KILLER_1])
-    elif move == killer_2:
-        score += (int(t[TUNE_ORDER_KILLER_1]) + int(t[TUNE_ORDER_COUNTER])) // 2
-    elif move == counter_move:
-        score += int(t[TUNE_ORDER_COUNTER])
+    if move == killer_1 or move == killer_2 or move == counter_move:
+        if move == killer_1:
+            score += int(t[TUNE_ORDER_KILLER_1])
+        elif move == killer_2:
+            score += (int(t[TUNE_ORDER_KILLER_1]) + int(t[TUNE_ORDER_COUNTER])) // 2
+        else:
+            score += int(t[TUNE_ORDER_COUNTER])
     elif (check_sq_all & to_bb) != np.uint64(0):
-        score += _call_score_quiet_chk_sym(
-            pb_ptr, ob_ptr, side_to_move, np.int64(from_sq), np.int64(to_sq), np.int64(rel_pt), np.int64(agg),
-            pinned_white, pinned_black,
-            check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-            np.int64(t[TUNE_CHECK_SEE_THR]),
-        )
-    if (threat_pawn | threat_rook_lvl | threat_queen_lvl) != np.uint64(0) and KNIGHT <= rel_pt <= QUEEN:
+        if rel_pt == KNIGHT: is_chk = (check_sq_knight & to_bb) != np.uint64(0)
+        elif rel_pt == BISHOP: is_chk = (check_sq_bishop & to_bb) != np.uint64(0)
+        elif rel_pt == ROOK: is_chk = (check_sq_rook & to_bb) != np.uint64(0)
+        elif rel_pt == QUEEN: is_chk = (check_sq_queen & to_bb) != np.uint64(0)
+        elif rel_pt == PAWN: is_chk = (check_sq_pawn & to_bb) != np.uint64(0)
+        else: is_chk = False
+        if is_chk:
+            score += _call_score_quiet_chk_sym(
+                pb_ptr, ob_ptr, side_to_move, np.int64(from_sq), np.int64(to_sq), np.int64(rel_pt), np.int64(agg),
+                pinned_white, pinned_black,
+                check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
+                np.int64(t[TUNE_CHECK_SEE_THR]),
+            )
+    if has_threat and KNIGHT <= rel_pt <= QUEEN:
         threat_bb = threat_rook_lvl if rel_pt == ROOK else (threat_queen_lvl if rel_pt == QUEEN else threat_pawn)
         from_bb = np.uint64(1) << np.uint64(from_sq)
         if (threat_bb & (from_bb | to_bb)) != np.uint64(0):
@@ -493,46 +519,44 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
     ch4_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 6, 4)
 
     threat_pawn, threat_rook_lvl, threat_queen_lvl = _compute_threat_by_lesser_masks(piece_bbs, side_to_move, all_occ)
+    has_threat = (threat_pawn | threat_rook_lvl | threat_queen_lvl) != np.uint64(0)
     hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
     bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
     ph_p = int_to_ptr(ptrs[RP_PAWN_HIST] + np.int64(pawn_key_idx) * np.int64(1536), np.int16)
     ph_is_dirty = int_to_ptr(ptrs[RP_PAWN_DIRTY], np.uint8)[pawn_key_idx] != np.uint8(0)
-    ph_state = (np.int64(np.int32(ptrs[RP_PAWN_BG])) << np.int64(1)) | (np.int64(1) if ph_is_dirty else np.int64(0))
+    ph_bg = np.int32(ptrs[RP_PAWN_BG])
     t = _ctx_tune(ptrs)
-    in_lph, lph_div = ply < LOW_PLY_HISTORY_SIZE, 1 + ply
+    in_lph = 0 <= ply < LOW_PLY_HISTORY_SIZE
     lph_p = int_to_ptr(ptrs[RP_LPH] + (np.int64(ply) * np.int64(LOW_PLY_HISTORY_MOVE_SLOTS * 2) if in_lph else np.int64(0)), np.int16)
 
+    checks = (check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn)
     if not in_lph:
         for i in range(start_idx, end_idx):
             scores[i] = _score_one_quiet_core(
-                moves[i], gs_ptr, hist_p, ph_p, ph_state, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
-                0, killer_1, killer_2, counter_move,
+                moves[i], gs_ptr, hist_p, ph_p, ph_bg, ph_is_dirty, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+                np.int32(0), killer_1, killer_2, counter_move,
                 pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
-                check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-                threat_pawn, threat_rook_lvl, threat_queen_lvl, t,
+                checks, threat_pawn, threat_rook_lvl, threat_queen_lvl, has_threat, t,
             )
     else:
+        if ply == 0:
+            lph_mul, lph_bias = np.int64(_LPH_MUL_1), np.int64(_LPH_BIAS_1)
+        elif ply == 1:
+            lph_mul, lph_bias = np.int64(_LPH_MUL_2), np.int64(_LPH_BIAS_2)
+        elif ply == 2:
+            lph_mul, lph_bias = np.int64(_LPH_MUL_3), np.int64(_LPH_BIAS_3)
+        elif ply == 3:
+            lph_mul, lph_bias = np.int64(_LPH_MUL_4), np.int64(_LPH_BIAS_4)
+        else:
+            lph_mul, lph_bias = np.int64(_LPH_MUL_5), np.int64(_LPH_BIAS_5)
         for i in range(start_idx, end_idx):
             move = moves[i]
-            lph_s = LPH_ORDER_SCALE * lph_p[move & LOW_PLY_HISTORY_MASK]
-            if ply == 0:
-                lph_t = lph_s
-            elif ply == 1:
-                lph_t = lph_s >> 1
-            elif ply == 2:
-                lph_t = lph_s // 3
-            elif ply == 3:
-                lph_t = lph_s >> 2
-            elif ply == 4:
-                lph_t = lph_s // 5
-            else:
-                lph_t = LPH_ORDER_SCALE * lph_p[move & LOW_PLY_HISTORY_MASK] // lph_div
+            lph_t = np.int32((np.int64(lph_p[move & LOW_PLY_HISTORY_MASK]) * lph_mul + lph_bias) >> np.int64(_LPH_SHIFT))
             scores[i] = _score_one_quiet_core(
-                move, gs_ptr, hist_p, ph_p, ph_state, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+                move, gs_ptr, hist_p, ph_p, ph_bg, ph_is_dirty, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
                 lph_t, killer_1, killer_2, counter_move,
                 pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
-                check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn,
-                threat_pawn, threat_rook_lvl, threat_queen_lvl, t,
+                checks, threat_pawn, threat_rook_lvl, threat_queen_lvl, has_threat, t,
             )
 
 

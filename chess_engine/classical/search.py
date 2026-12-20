@@ -52,6 +52,7 @@ from chess_engine.classical.engine_types import (
     _call_penalize_tt_sym, _call_store_tt_sym, _ld_lmp_cnt, _ld_mg_mat,
 )
 from chess_engine.classical.evaluation import _call_eval_pos, _call_eval_pos_sym, _evaluate_position_jit, _evaluate_position_raw
+from chess_engine.classical.material import _trunc_div_pow2
 from chess_engine.classical.move import (PROMO_KNIGHT, SPECIAL_MOVE_FLAG_CASTLING, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_NORMAL, SPECIAL_MOVE_FLAG_PROMOTION, get_from_square, get_promotion_piece, get_special_move_flag, get_to_square, move_to_uci)
 from chess_engine.classical.move_generator import (
     KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKS, RANK_2, RANK_7, _is_in_check_raw, generate_evasion_captures_raw, generate_evasion_quiets_raw,
@@ -994,6 +995,8 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
                 int_to_ptr(ptrs[RP_COUNTER], np.uint16)[int(ss[ply - 1]['piece']) * 64 + int(get_to_square(ss[ply - 1]['move']))] = best_move
             if quiet_moves_tried_count > 0:
                 actual_malus = malus * int(t[TUNE_HIST_MALUS_SCALE]) // HISTORY_QUIET_MALUS_SCALE_DEN
+                hist_decay = int(t[TUNE_HIST_MALUS_DECAY])
+                in_lph = ply < LOW_PLY_HISTORY_SIZE
                 q_moves_p = int_to_ptr(ptrs[RP_QM_TRIED] + np.int64(ply) * np.int64(128), np.uint16)
                 q_pieces_p = int_to_ptr(ptrs[RP_QP_TRIED] + np.int64(ply) * np.int64(64), np.int8)
                 for q_idx in range(quiet_moves_tried_count):
@@ -1002,12 +1005,14 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
                     bad_from, bad_to = get_from_square(bad_move), get_to_square(bad_move)
                     qh_i = (np.int64(bad_aggressor) << 6) | np.int64(bad_to)
                     qb_i = (np.int64(bad_from) << 6) | np.int64(bad_to)
-                    hist_p[qh_i] = _apply_gravity(hist_p[qh_i], -actual_malus, HISTORY_MAX_MAIN)
-                    bfly_p[qb_i] = _apply_gravity(bfly_p[qb_i], -actual_malus, HISTORY_MAX_BUTTERFLY)
-                    update_pawn_history_raw(ptrs, pawn_key_idx, bad_aggressor, bad_to, -actual_malus)
-                    update_continuation_histories_all_raw(ctx_ptr, ply, bad_move, bad_aggressor, -actual_malus)
-                    update_low_ply_history(lph_tbl, ply, bad_move, -actual_malus)
-                    actual_malus = actual_malus * int(t[TUNE_HIST_MALUS_DECAY]) // HISTORY_QUIET_MALUS_DECAY_DEN
+                    neg_malus = -actual_malus
+                    hist_p[qh_i] = _apply_gravity(hist_p[qh_i], neg_malus, HISTORY_MAX_MAIN)
+                    bfly_p[qb_i] = _apply_gravity(bfly_p[qb_i], neg_malus, HISTORY_MAX_BUTTERFLY)
+                    update_pawn_history_raw(ptrs, pawn_key_idx, bad_aggressor, bad_to, neg_malus)
+                    update_continuation_histories_all_raw(ctx_ptr, ply, bad_move, bad_aggressor, neg_malus)
+                    if in_lph:
+                        update_low_ply_history(lph_tbl, ply, bad_move, neg_malus)
+                    actual_malus = actual_malus * hist_decay // HISTORY_QUIET_MALUS_DECAY_DEN
     elif final_flag == TT_FLAG_ALPHA and not is_exclusion_search and ply > 0 and legal_moves_tried > FAIL_LOW_MIN_LEGAL_MOVES:
         prev_move, prev_piece = ss[ply - 1]['move'], ss[ply - 1]['piece']
         if prev_move != NO_MOVE and prev_piece != -1:
@@ -1149,7 +1154,8 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
     depth = _unpack_hi_i32(ns[18])
     alpha = _unpack_hi_i32(ns[19])
     t = _ctx_tune(ptrs)
-    limit = _ld_lmp_cnt(min(depth, MAX_PLY - 1)) // (2 - (1 if improving else 0))
+    lmp_raw = _ld_lmp_cnt(min(depth, MAX_PLY - 1))
+    limit = lmp_raw if improving else (lmp_raw >> 1)
     if quiet_move_counter >= max((limit * int(t[TUNE_LMP_SCALE])) // 100, LMP_MIN_LIMIT): return True
     hist_val = c1_raw = c2_raw = np.int32(0)
     if see_piece != -1:
@@ -1186,7 +1192,7 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
         r = compute_lmr_reduction_1024(depth, mc, improving, int(t[TUNE_LMR_TABLE_SCALE]), int(t[TUNE_LMR_NOT_IMP])) + int(t[TUNE_LMR_BASE_OFFSET]) + (int(t[TUNE_STEP15_TTPV_RED]) if tt_pv else 0)
         dyn_div = LMR_STAT_SCORE_DIV + max(0, depth - LMR_DIVISOR_MIN_DEPTH) * int(t[TUNE_LMR_DIV_STEP])
         r_dyn = r - trunc_div((hist_val * 2 + c1_raw + c2_raw) * int(t[TUNE_LMR_HIST_SCALE]), dyn_div)
-        lmr_d = (depth - 1) - trunc_div(r_dyn, 1024)
+        lmr_d = (depth - 1) - _trunc_div_pow2(r_dyn, 10)
     if lmr_d < FP_MAX_LMR_DEPTH and tt_refined_eval != -INFINITY:
         margin = int(t[TUNE_FP_BASE]) + int(t[TUNE_FP_MULT]) * lmr_d + (dissonance // 2 if dissonance > FP_DISSONANCE_THRESHOLD else 0)
         if tt_refined_eval + margin < alpha: return True
@@ -1264,7 +1270,7 @@ def _compute_lmr_reduction_jit(pb_ptr, ob_ptr, ctx_ptr, ply, move, lmr_flags, mo
     r -= trunc_div(lmr_stat_score * int(t[TUNE_LMR_HIST_SCALE]), dyn_div)
     if not is_pv and not cut_node:
         r += trunc_div(r * LMR_ALLNODE_SCALE_NUM, LMR_ALLNODE_SCALE_DENOM_BASE * depth + LMR_ALLNODE_SCALE_DENOM_OFFSET)
-    d = max(1, min(search_depth - trunc_div(r, 1024), search_depth + LMR_D_MAX_EXTRA))
+    d = max(1, min(search_depth - _trunc_div_pow2(r, 10), search_depth + LMR_D_MAX_EXTRA))
     lmr = search_depth - d
     is_giving_check_after_move = False
     if lmr > 0:
@@ -1964,20 +1970,15 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
     root_cand_valid, root_cand_move, root_cand_score = False, NO_MOVE, np.int32(-INFINITY)
     best_moved_piece, best_is_capture, best_victim_type = np.int8(-1), False, np.int8(-1)
     quiet_move_counter = legal_moves_tried = searched_legal_moves = pruned_moves = quiet_moves_tried_count = capture_moves_tried_count = 0
-    q_moves_row = int_to_ptr(ptrs[RP_QM_TRIED] + np.int64(ply) * np.int64(128), np.uint16)
-    q_pieces_row = int_to_ptr(ptrs[RP_QP_TRIED] + np.int64(ply) * np.int64(64), np.int8)
-    cap_moves_row = int_to_ptr(ptrs[RP_CM_TRIED] + np.int64(ply) * np.int64(128), np.uint16)
-    cap_agg_row = int_to_ptr(ptrs[RP_CA_TRIED] + np.int64(ply) * np.int64(64), np.int8)
-    cap_vic_row = int_to_ptr(ptrs[RP_CV_TRIED] + np.int64(ply) * np.int64(64), np.int8)
-    cap_to_row = int_to_ptr(ptrs[RP_CT_TRIED] + np.int64(ply) * np.int64(64), np.int8)
     moves_row_p = int_to_ptr(ptrs[RP_MOVES] + np.int64(ply) * np.int64(512), np.uint16)
     scores_row_p = int_to_ptr(ptrs[RP_SCORES] + np.int64(ply) * np.int64(1024), np.int32)
-    bad_caps_row_p = int_to_ptr(ptrs[RP_BAD_CAPS] + np.int64(ply) * np.int64(512), np.uint16)
     ss[ply]['mp_stage'] = STAGE_TT_MOVE
     ss[ply]['mp_current_idx'] = ss[ply]['mp_captures_end'] = ss[ply]['mp_quiets_end'] = ss[ply]['mp_bad_captures_count'] = ss[ply]['mp_bad_captures_idx'] = 0
     opponent_pieces_bb = occupancy_bbs[1] if side_to_move_s == 0 else occupancy_bbs[0]
     t_search = _ctx_tune(ptrs)
-    lmp_limit = max(((_ld_lmp_cnt(min(depth, MAX_PLY - 1)) // (2 - (1 if improving else 0))) * int(t_search[TUNE_LMP_SCALE])) // 100, LMP_MIN_LIMIT)
+    lmp_raw = _ld_lmp_cnt(min(depth, MAX_PLY - 1))
+    lmp_base = lmp_raw if improving else (lmp_raw >> 1)
+    lmp_limit = max((lmp_base * int(t_search[TUNE_LMP_SCALE])) // 100, LMP_MIN_LIMIT)
     skip_quiets = False
     while True:
         move, mp_st = NO_MOVE, ss[ply]['mp_stage']
@@ -2002,7 +2003,7 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
             if move == NO_MOVE and mp_st == STAGE_BAD_CAPTURES:
                 bc_i, bc_n = ss[ply]['mp_bad_captures_idx'], ss[ply]['mp_bad_captures_count']
                 if bc_i < bc_n:
-                    move = bad_caps_row_p[bc_i]
+                    move = int_to_ptr(ptrs[RP_BAD_CAPS] + np.int64(ply) * np.int64(512), np.uint16)[bc_i]
                     ss[ply]['mp_bad_captures_idx'] = bc_i + 1
                 else:
                     mp_st = STAGE_BAD_QUIETS
@@ -2128,11 +2129,14 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
         ss[ply]['move_count'], ss[ply]['move_is_capture'] = searched_legal_moves, is_capture
         if is_quiet_move:
             if quiet_moves_tried_count < 64:
-                q_moves_row[quiet_moves_tried_count], q_pieces_row[quiet_moves_tried_count] = move, moved_piece_type
+                int_to_ptr(ptrs[RP_QM_TRIED] + np.int64(ply) * np.int64(128), np.uint16)[quiet_moves_tried_count] = move
+                int_to_ptr(ptrs[RP_QP_TRIED] + np.int64(ply) * np.int64(64), np.int8)[quiet_moves_tried_count] = moved_piece_type
                 quiet_moves_tried_count += 1
         elif is_capture and moved_piece_type != -1 and cap_raw != -1 and capture_moves_tried_count < 64:
-            cap_moves_row[capture_moves_tried_count], cap_agg_row[capture_moves_tried_count] = move, moved_piece_type
-            cap_vic_row[capture_moves_tried_count], cap_to_row[capture_moves_tried_count] = (cap_raw - 6 if cap_raw >= 6 else cap_raw), to_sq
+            int_to_ptr(ptrs[RP_CM_TRIED] + np.int64(ply) * np.int64(128), np.uint16)[capture_moves_tried_count] = move
+            int_to_ptr(ptrs[RP_CA_TRIED] + np.int64(ply) * np.int64(64), np.int8)[capture_moves_tried_count] = moved_piece_type
+            int_to_ptr(ptrs[RP_CV_TRIED] + np.int64(ply) * np.int64(64), np.int8)[capture_moves_tried_count] = cap_raw - 6 if cap_raw >= 6 else cap_raw
+            int_to_ptr(ptrs[RP_CT_TRIED] + np.int64(ply) * np.int64(64), np.int8)[capture_moves_tried_count] = to_sq
             capture_moves_tried_count += 1
         evaluation = 0
         if searched_legal_moves == 1:

@@ -866,7 +866,7 @@ def _compute_initiative(mg, eg, piece_bbs, passed_count, white_king_sq, black_ki
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
-def _compute_initiative_ew(mg, eg, piece_bbs, passed_count, white_king_sq, black_king_sq, ew, npm):
+def _compute_initiative_ew(mg, eg, piece_bbs, passed_count, pawn_count, white_king_sq, black_king_sq, ew, npm):
     """Compute SF11-style initiative complexity adjustment with runtime ew overrides."""
     wf, bf, wr, br = white_king_sq & 7, black_king_sq & 7, white_king_sq >> 3, black_king_sq >> 3
     outflank = abs(wf - bf) - abs(wr - br)
@@ -875,11 +875,10 @@ def _compute_initiative_ew(mg, eg, piece_bbs, passed_count, white_king_sq, black
     both_fl = ((pawns & QUEEN_SIDE_BB) != np.uint64(0)) and ((pawns & KING_SIDE_BB) != np.uint64(0))
     both_v = np.int32(1) if both_fl else np.int32(0)
     unwin_v = np.int32(1) if ((passed_count == 0) and (outflank < 0) and not both_fl) else np.int32(0)
-    pcnt = count_bits(pawns)
 
-    mg_c = (INITIATIVE_PASSED_WEIGHT_MG * passed_count + INITIATIVE_PAWN_WEIGHT_MG * pcnt + INITIATIVE_OUTFLANKING_WEIGHT_MG * outflank + INITIATIVE_INFILTRATION_WEIGHT_MG * inf_v + INITIATIVE_BOTH_FLANKS_WEIGHT_MG * both_v - INITIATIVE_ALMOST_UNWIN_WEIGHT_MG * unwin_v + ew[_EW_INIT_OFF_MG])
+    mg_c = (INITIATIVE_PASSED_WEIGHT_MG * passed_count + INITIATIVE_PAWN_WEIGHT_MG * pawn_count + INITIATIVE_OUTFLANKING_WEIGHT_MG * outflank + INITIATIVE_INFILTRATION_WEIGHT_MG * inf_v + INITIATIVE_BOTH_FLANKS_WEIGHT_MG * both_v - INITIATIVE_ALMOST_UNWIN_WEIGHT_MG * unwin_v + ew[_EW_INIT_OFF_MG])
     no_npm_v = np.int32(1) if npm == 0 else np.int32(0)
-    eg_c = (ew[_EW_INIT_PASS_EG] * passed_count + ew[_EW_INIT_PAWN_EG] * pcnt + INITIATIVE_OUTFLANKING_WEIGHT_EG * outflank + INITIATIVE_INFILTRATION_WEIGHT_EG * inf_v + INITIATIVE_BOTH_FLANKS_WEIGHT_EG * both_v + INITIATIVE_NO_NPM_WEIGHT_EG * no_npm_v - INITIATIVE_ALMOST_UNWIN_WEIGHT_EG * unwin_v + ew[_EW_INIT_OFF_EG])
+    eg_c = (ew[_EW_INIT_PASS_EG] * passed_count + ew[_EW_INIT_PAWN_EG] * pawn_count + INITIATIVE_OUTFLANKING_WEIGHT_EG * outflank + INITIATIVE_INFILTRATION_WEIGHT_EG * inf_v + INITIATIVE_BOTH_FLANKS_WEIGHT_EG * both_v + INITIATIVE_NO_NPM_WEIGHT_EG * no_npm_v - INITIATIVE_ALMOST_UNWIN_WEIGHT_EG * unwin_v + ew[_EW_INIT_OFF_EG])
     mg_s = np.int32(1) if mg > 0 else (np.int32(-1) if mg < 0 else np.int32(0))
     eg_s = np.int32(1) if eg > 0 else (np.int32(-1) if eg < 0 else np.int32(0))
     return mg_s * max(min(mg_c + INITIATIVE_MG_OFFSET, np.int32(0)), -abs(mg)), eg_s * max(eg_c, -abs(eg))
@@ -978,7 +977,7 @@ def _evaluate_position_raw(pb_ptr, ob_ptr, gs_ptr, lazy, ctx_ptr):
     mg_score += mg_amt_ks + mg_coord
     eg_score += eg_amt_ks + eg_coord
     mg_score += _evaluate_space_ew(piece_bbs, w_att, b_att, w_pa, b_pa, piece_counts, npm, ew)
-    mg_init, eg_init = _compute_initiative_ew(mg_score, eg_score, piece_bbs, passed_cnt, white_king_sq, black_king_sq, ew, npm)
+    mg_init, eg_init = _compute_initiative_ew(mg_score, eg_score, piece_bbs, passed_cnt, c0 + c6, white_king_sq, black_king_sq, ew, npm)
     mg_score += mg_init
     eg_score += eg_init
 
