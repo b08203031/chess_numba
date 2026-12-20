@@ -68,7 +68,7 @@ PINNED_UNCOMPUTED_SENTINEL = np.uint64(18446744073709551615)
 UNSTOPPABLE_PAWN_BONUS = 800
 KING_PAWN_PROXIMITY_FACTOR = 3
 SPACE_THRESHOLD = 6000
-SPACE_BONUS_DIVISOR = 9
+SPACE_BONUS_DIVISOR = 10
 SPACE_SCALE_DIVISOR = 5
 KNIGHT_MOBILITY_BONUS = np.array([
     [-17, -26],
@@ -144,7 +144,7 @@ QUEEN_MOBILITY_BONUS = np.array([
     [73, 92],
     [77, 93],
 ], dtype=np.int32)
-BISHOP_PAIR_BONUS = np.array([15, 9], dtype=np.int32)
+BISHOP_PAIR_BONUS = np.array([12, 9], dtype=np.int32)
 BISHOP_PAIR_PAWN_SCALE = np.array([17, 32], dtype=np.int32)
 ROOK_ON_SEMI_OPEN_FILE_BONUS = np.array([16, 2], dtype=np.int32)
 ROOK_ON_OPEN_FILE_BONUS = np.array([30, 18], dtype=np.int32)
@@ -160,7 +160,7 @@ PASSED_PAWN_BONUS = np.array([
 ], dtype=np.int32)
 PASSED_FILE_BONUS = np.array([11, 6], dtype=np.int32)
 CANDIDATE_PASSER_DIVISOR = 2
-PASSED_PATH_SAFE_NONE_ATTACK = 8
+PASSED_PATH_SAFE_NONE_ATTACK = 9
 PASSED_PATH_SAFE_EDGE_ATTACK = 6
 PASSED_PATH_SAFE_BLOCK_ONLY = 2
 PASSED_PATH_SUPPORT_BONUS = 3
@@ -209,11 +209,11 @@ _MG_SCALE_DEN = 128
 def _sf_danger_to_ours(sf_val: int) -> np.int32:
     return np.int32(int(sf_val) * _MG_SCALE_NUM // _MG_SCALE_DEN)
 
-KING_ATTACK_WEIGHTS = np.array([0, 0, 55, 28, 20, 32], dtype=np.int32)
-SAFE_CHECK_QUEEN = 432
-SAFE_CHECK_ROOK = 484
-SAFE_CHECK_BISHOP = 408
-SAFE_CHECK_KNIGHT = 436
+KING_ATTACK_WEIGHTS = np.array([0, 0, 55, 22, 32, 24], dtype=np.int32)
+SAFE_CHECK_QUEEN = 446
+SAFE_CHECK_ROOK = 458
+SAFE_CHECK_BISHOP = 373
+SAFE_CHECK_KNIGHT = 410
 KING_DANGER_WEAK_SQ = 136
 KING_DANGER_UNSAFE_CHECK = 80
 KING_DANGER_BLOCKERS = 43
@@ -222,10 +222,10 @@ KING_DANGER_NO_QUEEN = 539
 KING_DANGER_NO_QUEEN_ROOKLESS = 867
 KING_DANGER_KNIGHT_DEF = 79
 KING_DANGER_OFFSET = 0
-KING_DANGER_THRESHOLD = 74
-KING_DANGER_OUT_MG_NUM = np.int32(136)
+KING_DANGER_THRESHOLD = 64
+KING_DANGER_OUT_MG_NUM = np.int32(141)
 KING_DANGER_OUT_MG_DEN = np.int32(4096 * _MG_SCALE_NUM)
-KING_DANGER_OUT_EG_NUM = np.int32(17389)
+KING_DANGER_OUT_EG_NUM = np.int32(18096)
 KING_DANGER_OUT_EG_DEN = np.int32(_MG_SCALE_NUM * 16 * 213)
 EG_SAFETY_SCALE = 110
 SHELTER_STRENGTH = np.array([
@@ -252,7 +252,7 @@ KING_SHELTER_FEEDBACK_DEN = np.int32(8)
 KING_FLANK_DEFENSE_MULT = np.int32(4)
 PAWNLESS_FLANK = np.array([-12, -56], dtype=np.int32)
 FLANK_ATTACKS = np.array([-2, 0], dtype=np.int32)
-THREAT_SAFE_PAWN = np.array([72, 45], dtype=np.int32)
+THREAT_SAFE_PAWN = np.array([74, 45], dtype=np.int32)
 THREAT_KNIGHT_ON_QUEEN = np.array([8, 6], dtype=np.int32)
 THREAT_SLIDER_ON_QUEEN = np.array([28, 9], dtype=np.int32)
 THREAT_BY_MINOR = np.array([[6, 15], [24, 27], [42, 29], [51, 41], [43, 73], [0, 0]], dtype=np.int32)
@@ -261,14 +261,14 @@ THREAT_BY_KING = np.array([18, 33], dtype=np.int32)
 THREAT_HANGING = np.array([33, 17], dtype=np.int32)
 THREAT_RESTRICTED_PIECE = np.array([3, 3], dtype=np.int32)
 THREAT_PAWN_PUSH = np.array([23, 19], dtype=np.int32)
-KING_PROTECTOR = np.array([2, 1], dtype=np.int32)
-MINOR_BEHIND_PAWN = np.array([5, 17], dtype=np.int32)
+KING_PROTECTOR = np.array([3, 1], dtype=np.int32)
+MINOR_BEHIND_PAWN = np.array([6, 20], dtype=np.int32)
 BISHOP_PAWNS_PENALTY = np.array([0, 3], dtype=np.int32)
 BISHOP_PAWNS_CENTER_BLOCKED_FACTOR = 1
-TRAPPED_ROOK = np.array([14, 1], dtype=np.int32)
+TRAPPED_ROOK = np.array([12, -1], dtype=np.int32)
 LONG_DIAGONAL_BISHOP = np.array([22, 8], dtype=np.int32)
 ROOK_ON_QUEEN_FILE = np.array([3, 3], dtype=np.int32)
-WEAK_QUEEN = np.array([28, 2], dtype=np.int32)
+WEAK_QUEEN = np.array([24, 2], dtype=np.int32)
 SCALE_FACTOR_NORMAL = 64
 SCALE_FACTOR_DRAW = 0
 IMBALANCE_QUADRATIC_OURS = np.array([
@@ -288,7 +288,7 @@ IMBALANCE_QUADRATIC_THEIRS = np.array([
     [100, 187, -40, 163, 430, 0],
 ], dtype=np.int32)
 IMBALANCE_DIVISOR = 20
-IMBALANCE_SCALE_MG = 56
+IMBALANCE_SCALE_MG = 55
 IMBALANCE_SCALE_EG = 80
 # --- Search Constants / 搜尋常量 ---
 INFINITY = 32000
