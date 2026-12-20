@@ -29,9 +29,9 @@
 
 | `--block` | 維度 | 內容說明 |
 | :--- | ---: | :--- |
-| **`ks_danger_v2`** | 12 | **Round 2 首選（無離散炸彈）**：王安全非線性內部係數（`WEAK_SQ`/`ATTACK_ON_KING_SQ`/`UNSAFE_CHECK`/`BLOCKERS`/`KNIGHT_DEF`/`OFFSET`/`NO_QUEEN`/`EG_SAFETY_SCALE`/`BLOCKED_STORM*`/`SPACE_THRESHOLD`）＋ `KING_DANGER_OUT_MG_NUM` 尺度錨點（區塊內校準 `c_end` 與邊界） |
-| **`threats_core_v1`** | 15 | **Round 2 次選（無離散炸彈）**：中殘局高覆蓋率威脅項（排除 `<0.5 cp` 冷門項與 `THREAT_RESTRICTED_PIECE_*`） |
-| **`endgame_passed_clean`** | 12 | **Round 2 第三輪（無離散炸彈）**：去除 8 顆小整數乘數炸彈後的通路兵 Rank 3–6、File Bonus 與殘局主動權 |
+| **`threats_core_v1`** | 15 | **Round 2 目前主跑（無離散炸彈）**：從乾淨基準 `cf2579b` 起跑之中殘局高覆蓋率威脅項（排除 `<0.5 cp` 冷門項與 `THREAT_RESTRICTED_PIECE_*`；建議 `100k nodes`） |
+| **`endgame_passed_clean`** | 12 | **Round 2 下一輪候選（無離散炸彈）**：去除 8 顆小整數乘數炸彈後的通路兵 Rank 3–6、File Bonus 與殘局主動權 |
+| **`ks_danger_v2`** | 12 | **Round 2 已驗證平頂結案（不採用）**：王安全非線性內部係數＋ `KING_DANGER_OUT_MG_NUM` 錨點（`11,899` 對 `χ²/dof=0.83`，5,238 局合併 `+0.43 ± 5.01 Elo`，詳見 §6） |
 | `hce_core_async` | 26 | Round 1 核心交叉組合包（`KING_ATTACK_WEIGHT_*`、`SAFE_CHECK_*`、`KING_DANGER_OUT_{MG,EG}_NUM`、`SPACE_*`、`MINOR_BEHIND_PAWN`、`TRAPPED_ROOK`、`KING_PROTECTOR`、`BISHOP_PAIR_BONUS`、`WEAK_QUEEN_MG`、通路兵與 `IMBALANCE_SCALE_MG`、`THREAT_SAFE_PAWN_MG`） |
 | `hce_ks_space` | 22 | 完整王安全（攻擊權重、安全將軍、danger 係數與二次輸出尺度）＋空間（`SPACE_THRESHOLD/BONUS/SCALE`） |
 | `hce_pieces` / `pieces` | 24 | 12 組棋子與協調特徵（`KING_PROTECTOR`、`MINOR_BEHIND_PAWN`、`BISHOP_PAWNS_PENALTY`、`LONG_DIAGONAL_BISHOP`、`TRAPPED_ROOK`、`ROOK_ON_QUEEN_FILE`、`WEAK_QUEEN`、`REACHABLE_OUTPOST`、`BISHOP_PAIR_BONUS/PAWN_SCALE`、`ROOK_ON_SEMI_OPEN/OPEN`） |
@@ -119,7 +119,22 @@ python -u tools/run_eval_param_match.py \
 * **`hce_core_v3_n200k` 40k 收官教訓（`39,751` unique pairs, `80.56h`, 2026-12-18）**：
   * 最終 `Omnibus χ²=19.97 (dof=26, ratio=0.77, p=0.793)`、`0/26` 維 `|z|>=2.0`、`H1/H2 r=-0.342`：實質收益集中在早期 `~10k–15k` pairs，`r_scale=3.0 × 40k` 使零訊號軸 `RW1σ` 達 `1.71 × c_end` 造成前半超調回吐；此外 `PASSED_DYNAMICS_MULT`（`±1 = 14.15 cp`）獨佔全組 `±c_end` 變異數 55.6%，且末段 `KING_PROTECTOR_{MG,EG}` 亦因 `round()` 量化跳變失真。
   * **Round 2 設計準則**：(1) 排除所有 `std(±1) >= 1.5 cp` 小整數炸彈與 `<0.5 cp` 死軸，改採 12–15 維策展區塊（`ks_danger_v2` → `threats_core_v1` → `endgame_passed_clean`）；(2) 收斂超參數為 `SCHEDULE_ITERS=25000`、`R_SCALE=1.8`（`RW1σ ≈ 0.8 × c_end`、0% 開局重複）；(3) `fishtest_hce_spsa_colab_runner.ipynb` 改為自動計算剩餘局數續跑並內嵌 `tools/analyze_spsa_log.py` 深度診斷與 9 張圖表。
-* **實務規範**：
+* **`cf2579b` 基準確認與 `7979d41` 複驗（2026-12-19 ~ 20）**：
+  * `cf2579b`（10.3k 完整 26 維 `latest`）為實戰驗證最強基準（見上節）。
+  * `7979d41`（40k guarded 26 維 `latest`）對戰 `cf2579b`（`500ms × 2T`）：早期快照 `copy.ipynb` 252 局一度達 `+17.9 ± 21.0 Elo`（`37W-191D-24L, 52.6%, LLR=+0.66`），但長局 `copy 8.ipynb` 1,218 局反轉為 **`-7.7 ± 10.1 Elo`**（`151W-889D-178L, 48.9%, LLR=-2.09`）；兩場合併 **1,470 局**為 **`-3.31 ± 9.15 Elo`**（`188W-1080D-202L, 49.52%`）。故 `classical_old/` 已回退鎖定 `cf2579b`（`6057f90`）。
+* **`ks_danger_v2_n200k`（12 維，`200k nodes, r_scale=1.8`, 2026-12-19 ~ 20）❌ 平頂結案不採用**：
+  * **SPSA 診斷**：跑至 `11,899 / 25,000` unique pairs（23,798 局，`active=24.03h`, `495 pairs/h`, `speedup=7.97x`, `RW_budget_spent=70.4%`）。`10,099` 對時尚呈微弱同向（`χ²=12.47, ratio=1.04, Half-Split r=+0.380`），至 `11,899` 對全數崩跌為 **`Omnibus χ²=9.98 (dof=12, ratio=0.83, p=0.618)`**、**`Half-Split r=+0.042 (p=0.896)`**、`disp_cos=-0.132`、`sign_agree=6/12`、`0/12` 軸 `|z|>=2.0`（`q_FDR = 0.577~0.995`），`EG_SAFETY_SCALE`（H1 `+1.91` → H2 `-0.52`）等領頭軸全數回吐，證實該 12 軸已處於平坦區。
+  * **三場實戰驗證（`c741129` = `7979d41 + ks_danger_v2@10,099` vs `cf2579b`）**：
+    * 本地 `200k nodes`（1T, `d=18.95`, 2,000 局 / 1,000 對）：**`+1.56 ± 8.62 Elo`**（`355W-1299D-346L, 50.22%, Draw=65.0%`）
+    * 本地 `505ms`（1T, `d=22.13`, `461k` nodes, 2,198 局 / 1,099 對，檔名 `300ms_c741129_vs_cf2579b.pgn`）：**`+4.11 ± 7.39 Elo`**（`326W-1572D-300L, 50.59%, Draw=71.5%`）
+    * Colab `500ms × 2T`（1,040 局 / 520 對）：**`-9.69 ± 11.07 Elo`**（`142W-727D-171L, 48.61%, Draw=69.9%`）
+    * **逆變異加權合併（5,238 局 / 2,619 對）**：**`+0.43 ± 5.01 Elo`**（`50.06%`, `SPRT[0,+5] LLR=-1.59`, `[-5,0] LLR=+2.20`, `[-3,+3] LLR=+0.36`）；Cochran's $Q=4.23$（`df=2, p=0.1207`）無統計異質性。
+  * **關鍵結論**：三場看似分歧，實為真實差距接近 `0 Elo` 下的正常抽樣波動（`n200k` 單場內 500 局分段即從 `-9.0` 擺盪至 `+13.2 Elo`）；同深度 `200k` 沒變強、更深 `505ms` 也沒退步，排除「`200k` 訓練太淺」假設。此外 `c741129` 還疊加了 `7979d41` 的微幅負債，且 11/12 參數在 `cf2579b` 與 `7979d41` 上原本相同，故無需用 `cf2579b` 重跑 `ks_danger_v2`；已將 `classical/constants.py` 回退至乾淨 `cf2579b` 並轉投 `threats_core_v1`。
+* **實務規範（7 大核心經驗）**：
   1. **完整維度整包送測**：切忌從 SPSA 結果手動抽取 3–4 個耦合項；採 SF Fishtest 風格整包 `latest_params` 一起驗證。
-  2. **跳過 0-ply 直接做搜尋實戰驗證**：HCE SPSA 候選應以 `200k` 固定節點與 `500ms` 錦標賽實戰為準；訓練深度建議 `>= 200k` 搭配 `r_scale=3.0`（或高局數批次 `--l2-sprt 0,10`）。
-  3. **多開與續跑紀律**：多開務必使用不同 `--seed` 與 `--opening-seed`；`--resume` 須維持原 `nodes`/`r_scale`/`concurrency` 一致，並將 `--iters` 設為剩餘所需對數（`SCHEDULE_ITERS - done_iters`）。
+  2. **跳過 0-ply，大樣本跨場統計決策**：HCE SPSA 候選不看 0-ply；至少累積 **`>= 1,000` 局**（建議 `2,000+` 局或 SPRT 邊界），多場併看時以逆變異加權合併 CI 與 Cochran's Q 判讀，嚴禁憑 `<500` 局波動決定同步基準。
+  3. **診斷早停止損**：當 `RW_budget_spent >= 65%` 且 `Omnibus χ²/dof <= 1.0`、`0` 軸 `|drift_z| >= 2.0`、`Half-Split r <= 0.1` 時，即判定該區塊處於平頂並停損換題，不硬燒剩餘排程。
+  4. **節點數與學習率平衡**：HCE SPSA 優先採 **`80k–100k nodes`**（`d≈16–17`、速度約 `200k` 的 `2×`，單位時間信噪比更高）搭配 **`r_scale = 1.5–1.8`** 與 `SCHEDULE_ITERS = 25000`（`RW1σ ≈ 0.8 × c_end`，抑制超調回吐）；訓練完成後再用 `200k` 與 `500ms` 驗證跨深度泛化。
+  5. **乾淨最強起點原則**：每輪新 SPSA 開跑前，務必將 `classical/constants.py` 鎖回已驗證最強基準（避免背負未驗證候選的 `-2~-3 Elo` 負債污染訊號）。
+  6. **區塊優先順序與禁用清單**：優先投入動態威脅（`threats_core_v1`）與通路兵／殘局（`endgame_passed_clean`）等靜態 Texel 易失真模組；嚴禁納入 `std(±1) >= 1.5 cp` 小整數乘數炸彈或 `<0.5 cp` 死軸。
+  7. **多開與續跑紀律**：多開務必使用不同 `--seed` 與 `--opening-seed`；`--resume` 須維持原 `nodes`/`r_scale`/`SCHEDULE_ITERS`/`concurrency` 一致，並將 `--iters` 設為剩餘所需對數（`SCHEDULE_ITERS - done_iters`）。
