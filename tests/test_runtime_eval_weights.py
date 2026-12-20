@@ -203,15 +203,21 @@ class TestRuntimeEvalWeights(unittest.TestCase):
             int(_evaluate_position_jit(p_imb, o_imb, g_imb, False, ctx_imb1)[0]),
         )
 
-        # Unstoppable pawn bonus in multi-pawn KP (2 white pawns -> sf = 36 + 7*2 = 50; 100*50/64 = 78.125 -> 78 or 79)
+        # SF11-style multi-pawn KP: square-rule UNSTOPPABLE_PAWN_BONUS is inactive; unified eval uses live passed/tempo weights.
         p_up, o_up, g_up = parse_fen("7k/8/8/P7/8/8/6P1/K7 w - - 0 1")
         ctx_up0 = make_test_context()
         ctx_up1 = make_test_context()
         ctx_up1.eval_weights[EW_UNSTOPPABLE_PAWN_BONUS] += np.int32(100)
-        self.assertIn(
-            int(_evaluate_position_jit(p_up, o_up, g_up, False, ctx_up1)[0])
+        self.assertEqual(
+            int(_evaluate_position_jit(p_up, o_up, g_up, False, ctx_up1)[0]),
+            int(_evaluate_position_jit(p_up, o_up, g_up, False, ctx_up0)[0]),
+        )
+        ctx_up2 = make_test_context()
+        ctx_up2.eval_weights[EW_PASS_R4_EG] += np.int32(64)
+        self.assertEqual(
+            int(_evaluate_position_jit(p_up, o_up, g_up, False, ctx_up2)[0])
             - int(_evaluate_position_jit(p_up, o_up, g_up, False, ctx_up0)[0]),
-            (78, 79),
+            50,
         )
 
     def test_param_config_blocks_use_live_constants_within_bounds(self):

@@ -217,29 +217,35 @@ class TestEndgameConformance(unittest.TestCase):
 
     # ----- King-Pawn Endgame Hardening Tests -----
     def test_kpsk_scale_factor_draw(self):
-        # Two rook pawns blocked by defending king in front -> theoretical draw (SF11 KPsK)
+        # Two rook pawns blocked by defending king in front -> theoretical draw (SF11 KPsK: v=0 + Tempo)
+        from chess_engine.classical.constants import TEMPO_BONUS
         fen = "8/k7/8/P7/P7/8/8/7K w - - 0 1"
         piece_bbs, occupancy_bbs, game_state = parse_fen(fen)
+        sf = get_endgame_scale_factor(piece_bbs, occupancy_bbs, game_state, np.int32(0), np.int32(200))
         val, _, _ = evaluate_position(piece_bbs, occupancy_bbs, game_state)
-        self.assertEqual(val, 0)
+        self.assertEqual(int(sf), int(SCALE_FACTOR_DRAW))
+        self.assertEqual(int(val), int(TEMPO_BONUS))
 
     def test_kpkp_scale_factor_draw(self):
-        # Symmetrical blocked pawns (e4 vs e5, kings e2 vs e7) -> theoretical draw (SF11 KPKP)
-        # Endgame<KPKP> returns SCALE_FACTOR_DRAW (0), which short-circuits pure K+P eval to 0.
+        # Symmetrical blocked pawns (e4 vs e5, kings e2 vs e7) -> theoretical draw (SF11 KPKP: v=0 + Tempo)
+        from chess_engine.classical.constants import TEMPO_BONUS
         fen = "8/4k3/8/4p3/4P3/8/4K3/8 w - - 0 1"
         piece_bbs, occupancy_bbs, game_state = parse_fen(fen)
+        sf = get_endgame_scale_factor(piece_bbs, occupancy_bbs, game_state, np.int32(0), np.int32(100))
         val, _, _ = evaluate_position(piece_bbs, occupancy_bbs, game_state)
-        self.assertEqual(val, 0)
+        self.assertEqual(int(sf), int(SCALE_FACTOR_DRAW))
+        self.assertEqual(int(val), int(TEMPO_BONUS))
 
     def test_kpkp_asymmetric_bitbase_draw(self):
         # Asymmetrical KPKP: White has centralized Ke3 vs Black Kd8 (raw eval > 0),
-        # but probing KPK bitbase without Black's e5 pawn (Ke3+Pe4 vs Kd8, Black to move) is a draw.
+        # but probing KPK bitbase without Black's e5 pawn (Ke3+Pe4 vs Kd8, Black to move) is a draw (SF11: v=0 + Tempo).
+        from chess_engine.classical.constants import TEMPO_BONUS
         fen = "3k4/8/8/4p3/4P3/4K3/8/8 b - - 0 1"
         piece_bbs, occupancy_bbs, game_state = parse_fen(fen)
         sf = get_endgame_scale_factor(piece_bbs, occupancy_bbs, game_state, np.int32(0), np.int32(100))
         val, _, _ = evaluate_position(piece_bbs, occupancy_bbs, game_state)
         self.assertEqual(int(sf), int(SCALE_FACTOR_DRAW))
-        self.assertEqual(val, 0)
+        self.assertEqual(int(val), int(TEMPO_BONUS))
 
     def test_krpkb_corner_trapped_king_returns_48(self):
         # SF11 Endgame<KRPKB>: rook pawn on 5th rank, same-color bishop, weak king in corner (d == 0).
@@ -495,29 +501,22 @@ class TestEndgameConformance(unittest.TestCase):
         self.assertGreater(diff_black, 0, f"Black doubled pawn should still be slightly better due to extra material ({diff_black} cp)")
 
     def test_king_on_path_blocks_unstoppable_pawn(self):
-        # 1. Advanced pawn: White Ka5 blocks Pa4. Black Kf4 is at distance 5 from a8.
-        # With Ka5 blocking, Pa4 needs (4 + 1) = 5 steps, so Black king (dist 5) can catch it -> no unstoppable bonus.
-        # If White king is moved away to b1, Pa4 needs 4 steps -> unstoppable bonus granted!
-        fen_blocked = "8/7p/8/K7/P4k2/8/8/8 w - - 0 1"
-        fen_free = "8/7p/8/8/P4k2/8/8/1K6 w - - 0 1"
-        v_blocked, _, _ = evaluate_position(*parse_fen(fen_blocked))
-        v_free, _, _ = evaluate_position(*parse_fen(fen_free))
-        self.assertGreater(v_free - v_blocked, 700, "Unblocked pawn must score unstoppable bonus (+800 cp) over blocked pawn")
+        # SF11-style multi-pawn KP: no +800 square-rule spike; continuous passed-pawn/king-activity eval + INITIATIVE_NO_NPM_WEIGHT_EG.
+        from chess_engine.classical.evaluation import _compute_initiative
+        fen_race = "8/p2K4/4p3/2P1k3/6p1/8/7P/8 b - - 1 34"
+        v_race, _, _ = evaluate_position(*parse_fen(fen_race))
+        self.assertLess(abs(int(v_race)), 250, f"SF11-style KP race must not emit +800 unstoppable spike (got {v_race})")
 
-        # 2. Starting pawn: White Ka3 blocks Pa2.
-        # With Ka3 stepping aside, Pa2 can double push: 1 (king) + 5 (pawn) = 6 steps to queen.
-        # If Black king is at distance 6 (g4), Black can catch it -> no unstoppable bonus.
-        # If Black king is at distance 7 (h4), Black cannot catch it -> unstoppable bonus granted!
-        fen_start_catchable = "8/7p/8/8/6k1/K7/P7/8 w - - 0 1"
-        fen_start_unstoppable = "8/7p/8/8/7k/K7/P7/8 w - - 0 1"
-        v_catchable, _, _ = evaluate_position(*parse_fen(fen_start_catchable))
-        v_unstoppable, _, _ = evaluate_position(*parse_fen(fen_start_unstoppable))
-        self.assertGreater(v_unstoppable - v_catchable, 700, "Pa2 with Ka3 on path must queen in 6 steps and be unstoppable against dist 7 king")
+        # Verify continuous SF11-like score (no giant jump) when comparing free vs blocked pawn positions.
+        v_blocked, _, _ = evaluate_position(*parse_fen("8/7p/8/K7/P4k2/8/8/8 w - - 0 1"))
+        v_free, _, _ = evaluate_position(*parse_fen("8/7p/8/8/P4k2/8/8/1K6 w - - 0 1"))
+        self.assertLess(abs(int(v_free) - int(v_blocked)), 250, "SF11-style KP omits +800 square-rule step discontinuity")
 
-        # 3. Mirror test for Black: Black pawn a7 with Ka6 on path vs White king at distance 7 (h5).
-        fen_black_unstoppable = "8/p7/k7/7K/8/8/7P/8 b - - 0 1"
-        v_b, _, _ = evaluate_position(*parse_fen(fen_black_unstoppable))
-        self.assertGreater(v_b, 500, "Black a7 pawn with Ka6 on path must queen in 6 steps and be unstoppable against dist 7 king (scaled by sf)")
+        # Verify INITIATIVE_NO_NPM_WEIGHT_EG (+29 EG) activates only when npm == 0.
+        pb_r, _, _ = parse_fen(fen_race)
+        _, eg_npm0 = _compute_initiative(np.int32(0), np.int32(200), pb_r, np.int32(2), np.int8(51), np.int8(36), np.int32(0))
+        _, eg_npm1 = _compute_initiative(np.int32(0), np.int32(200), pb_r, np.int32(2), np.int8(51), np.int8(36), np.int32(1))
+        self.assertEqual(int(eg_npm0 - eg_npm1), 29, "INITIATIVE_NO_NPM_WEIGHT_EG must add +29 EG complexity when npm == 0")
 
     def test_kbpsk_wrong_bishop_distance_2_draw(self):
         # White dark-squared bishop + a3 pawn vs Black king on c7 (distance 2 from a8 light square)

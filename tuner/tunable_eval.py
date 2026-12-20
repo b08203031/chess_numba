@@ -2418,7 +2418,7 @@ def _evaluate_space_ew(
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
-def _compute_initiative(mg, eg, piece_bbs, passed_count, white_king_sq, black_king_sq, theta):
+def _compute_initiative(mg, eg, piece_bbs, passed_count, white_king_sq, black_king_sq, npm, theta):
     """
     Computes initiative correction based on complexity (SF11-style).
     """
@@ -2443,10 +2443,10 @@ def _compute_initiative(mg, eg, piece_bbs, passed_count, white_king_sq, black_ki
     pawn_count = count_bits(pawns)
 
     # Convert booleans to int32 to ensure static JIT typing
-    # Note: Pure pawn endgame is intercepted at L1633 before full eval, so pure_pawn_endgame is always 0.
     infiltration_val = np.int32(1) if infiltration else np.int32(0)
     pawns_on_both_flanks_val = np.int32(1) if pawns_on_both_flanks else np.int32(0)
     almost_unwinnable_val = np.int32(1) if almost_unwinnable else np.int32(0)
+    no_npm_val = np.int32(1) if npm == 0 else np.int32(0)
 
     # Compute MG complexity (weights scaled by 0.78)
     mg_complexity = (
@@ -2466,6 +2466,7 @@ def _compute_initiative(mg, eg, piece_bbs, passed_count, white_king_sq, black_ki
         + get_int(theta, IDX_INITIATIVE_OUTFLANKING_WEIGHT_EG) * outflanking
         + get_int(theta, IDX_INITIATIVE_INFILTRATION_WEIGHT_EG) * infiltration_val
         + get_int(theta, IDX_INITIATIVE_BOTH_FLANKS_WEIGHT_EG) * pawns_on_both_flanks_val
+        + INITIATIVE_NO_NPM_WEIGHT_EG * no_npm_val
         - get_int(theta, IDX_INITIATIVE_ALMOST_UNWIN_WEIGHT_EG) * almost_unwinnable_val
         + get_int(theta, IDX_INITIATIVE_OFFSET_EG)
     )
@@ -2536,30 +2537,6 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy, search_co
         if hit_special:
             val = np.int32(special_score) if side_to_move == 0 else np.int32(-special_score)
             return val, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
-
-    # --- Multi-pawn pure king-and-pawn endgame (not covered by single-pawn KPK) ---
-    all_pieces_except_pawns_and_kings = (
-        piece_bbs[1] | piece_bbs[2] | piece_bbs[3] | piece_bbs[4] |
-        piece_bbs[7] | piece_bbs[8] | piece_bbs[9] | piece_bbs[10]
-    )
-    if all_pieces_except_pawns_and_kings == 0:
-        castling_rights = np.uint8(game_state[1])
-        score, wp_cnt, bp_cnt, wk_sq, bk_sq = _evaluate_king_pawn_endgame(
-            piece_bbs, occupancy_bbs, game_state, castling_rights, search_context, ew, use_ew, theta
-        )
-        sf = get_endgame_scale_factor_with_counts(
-            piece_bbs, occupancy_bbs, game_state, np.int32(0), score,
-            wp_cnt, 0, 0, 0, 0, bp_cnt, 0, 0, 0, 0, wk_sq, bk_sq,
-        )
-        if sf == SCALE_FACTOR_DRAW:
-            return np.int32(0), PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
-
-        if sf != SCALE_FACTOR_NORMAL:
-            score = _trunc_div(score * sf, SCALE_FACTOR_NORMAL)
-        tempo = _ew_get(ew, use_ew, _EW_TEMPO, get_int(theta, IDX_TEMPO_BONUS))
-        final_score = np.int32(score + tempo) if side_to_move == 0 else np.int32(-score + tempo)
-        final_score = _apply_rule50_damping(final_score, game_state)
-        return final_score, PINNED_UNCOMPUTED_SENTINEL, PINNED_UNCOMPUTED_SENTINEL
 
     # Precompute King Squares for evaluation components
     white_king_sq = get_lsb_index(piece_bbs[5])
@@ -2777,7 +2754,7 @@ def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, lazy, search_co
     mg_score += mg_space
 
     # --- 8.75 Initiative (space evaluation is enabled above; stale "disabled" notes removed) ---
-    mg_init, eg_init = _compute_initiative(mg_score, eg_score, piece_bbs, passed_count, white_king_sq, black_king_sq, theta)
+    mg_init, eg_init = _compute_initiative(mg_score, eg_score, piece_bbs, passed_count, white_king_sq, black_king_sq, npm, theta)
     mg_score += mg_init
     eg_score += eg_init
 
