@@ -1375,6 +1375,23 @@ def _evaluate_king_attackers(king_sq, color, piece_bbs, occupancy_bbs, enemy_att
     return kingDanger
 
 
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
+def _king_blockers_tunable(king_bb, king_sq, all_occ, e_bi, e_rk, e_q):
+    """Compute SF11 blockers_for_king(Us): pinned own pieces and enemy discovered-check blockers."""
+    if not king_bb:
+        return np.uint64(0)
+    blockers_all = np.uint64(0)
+    snipers = (ROOK_RAYS[king_sq] & (e_rk | e_q)) | (BISHOP_RAYS[king_sq] & (e_bi | e_q))
+    occ_no_snipers = all_occ ^ snipers
+    while snipers:
+        sniper_sq = get_lsb_index(snipers)
+        b = SQUARES_BETWEEN[king_sq, sniper_sq] & occ_no_snipers
+        if b != np.uint64(0) and (b & (b - np.uint64(1))) == np.uint64(0):
+            blockers_all |= b
+        snipers &= snipers - np.uint64(1)
+    return blockers_all
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
 def evaluate_king_safety(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
                          white_attacks2, black_attacks2, pinned_white, pinned_black,
@@ -1427,13 +1444,16 @@ def evaluate_king_safety(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
     # get_int(theta, IDX_EG_SAFETY_SCALE): fixed-point 100 == 1.0 (constants.get_int(theta, IDX_EG_SAFETY_SCALE) is 100)
     eg_safe_scale = _ew_get(ew, use_ew, _EW_EG_SAFE_SCALE, np.int32(get_int(theta, IDX_EG_SAFETY_SCALE)))
 
+    w_blockers = _king_blockers_tunable(wk_bb, white_king_sq, occupancy_bbs[2], bb_bb, br_bb, bq_bb)
+    b_blockers = _king_blockers_tunable(bk_bb, black_king_sq, occupancy_bbs[2], wb_bb, wr_bb, wq_bb)
+
     # Pure mobility them-us (W-B): white king sees black-white = -mg_mobility_pure
     w_danger = _evaluate_king_attackers(
         white_king_sq, 0, piece_bbs, occupancy_bbs, black_attacks, white_attacks, white_king_zone,
         w_attacker_weight, w_attacker_count, w_king_attacks_count,
         black_knight_attacks, black_bishop_attacks, black_rook_attacks, black_queen_attacks,
         white_attacks2, black_attacks2, white_queen_attacks,
-        np.int32(count_bits(pinned_white)),
+        np.int32(count_bits(w_blockers)),
         np.int32(w_flank_attack), np.int32(w_flank_defense),
         np.int32(-mg_mobility_pure), np.int32(white_mg_shield),
         w_knight_def, ew, use_ew,
@@ -1443,7 +1463,7 @@ def evaluate_king_safety(piece_bbs, occupancy_bbs, white_attacks, black_attacks,
         b_attacker_weight, b_attacker_count, b_king_attacks_count,
         white_knight_attacks, white_bishop_attacks, white_rook_attacks, white_queen_attacks,
         black_attacks2, white_attacks2, black_queen_attacks,
-        np.int32(count_bits(pinned_black)),
+        np.int32(count_bits(b_blockers)),
         np.int32(b_flank_attack), np.int32(b_flank_defense),
         np.int32(mg_mobility_pure), np.int32(black_mg_shield),
         b_knight_def, ew, use_ew,
@@ -1578,11 +1598,13 @@ def _evaluate_attacks_mobility_threats_ew(
     black_blocked_low = bp_bb & (all_occ_shl8 | LOW_RANKS_BLACK)
 
     # --- Pin Calculation (must precede mobility area) ---
-    pinned_white = get_pinned_pieces(piece_bbs, occupancy_bbs, 0)  # WHITE
-    pinned_black = get_pinned_pieces(piece_bbs, occupancy_bbs, 1)  # BLACK
+    w_blockers = _king_blockers_tunable(wk_bb, white_king_sq, all_occupancy, bb_bb, br_bb, bq_bb)
+    b_blockers = _king_blockers_tunable(bk_bb, black_king_sq, all_occupancy, wb_bb, wr_bb, wq_bb)
+    pinned_white = w_blockers & white_occupancy
+    pinned_black = b_blockers & black_occupancy
 
-    white_mobility_area = ~(black_pawn_attacks | white_blocked_low | wq_bb | wk_bb | pinned_white)
-    black_mobility_area = ~(white_pawn_attacks | black_blocked_low | bq_bb | bk_bb | pinned_black)
+    white_mobility_area = ~(black_pawn_attacks | white_blocked_low | wq_bb | wk_bb | w_blockers)
+    black_mobility_area = ~(white_pawn_attacks | black_blocked_low | bq_bb | bk_bb | b_blockers)
 
     # --- Accumulators ---
     # mg_mobility / eg_mobility: full piece-feature bag (used in total eval)
