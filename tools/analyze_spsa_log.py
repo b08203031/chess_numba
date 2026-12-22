@@ -361,6 +361,164 @@ def _schedule_rw_variance(
     return rw1s_so_far, rw1s_full, sum_s2_so_far, sum_s2_full
 
 
+def classify_early_stop_verdict(
+    *,
+    rw_budget_spent: float,
+    chi2_ratio: float,
+    sig_z20_count: int,
+    half_split_r: float,
+    fdr_q10_count: int = 0,
+    dof: int = 0,
+) -> dict[str, Any]:
+    """Classify SPSA run health into an explicit early-stop verdict (README §6).
+
+    Thresholds (``rw_budget_spent`` is a fraction in ``[0, 1]``):
+      * ``STOP_PLATEAU`` (red): ``rw_budget_spent >= 0.65`` AND ``chi2_ratio <= 1.0``
+        AND ``sig_z20_count == 0`` AND ``half_split_r <= 0.10``.
+      * ``WARN_WEAK_SIGNAL`` (yellow): ``rw_budget_spent >= 0.50`` AND
+        ``chi2_ratio <= 1.1`` AND ``sig_z20_count == 0``.
+      * ``CONVERGED_SIGNAL`` (green): clear signal (``sig_z20_count >= 1`` OR
+        (``chi2_ratio >= 1.35`` AND ``half_split_r >= 0.25``)) AND
+        ``rw_budget_spent >= 0.65``.
+      * ``CONTINUE_PROMISING`` (green): clear signal with ``rw_budget_spent < 0.65``,
+        OR early phase (``rw_budget_spent < 0.40``).
+      * ``CONTINUE_MONITOR`` (blue): mid-phase or borderline omnibus ratio between
+        early, warning, and promising bands.
+    """
+    budget = float(rw_budget_spent)
+    budget_pct = 100.0 * budget
+    ratio = float(chi2_ratio)
+    sig_cnt = int(sig_z20_count)
+    r_val = float(half_split_r)
+    fdr_cnt = int(fdr_q10_count)
+    notes: list[str] = []
+    triggered: list[str] = []
+
+    if dof > 0 and dof < 3:
+        notes.append(f"dof={dof} < 3: H1/H2 Pearson r is fixed at 0.0 (too few dimensions).")
+
+    has_clear_signal = (sig_cnt >= 1) or (ratio >= 1.35 and r_val >= 0.25)
+
+    if budget >= 0.65 and ratio <= 1.0 and sig_cnt == 0 and r_val <= 0.10:
+        code = "STOP_PLATEAU"
+        level = "red"
+        severity = "ALERT"
+        tag = "[STOP / RED ALERT]"
+        title = "平頂停損警示 — 建議立即停止並切換參數區塊"
+        recommendation = (
+            "Stop immediately and switch to the next curated block "
+            "(per tune_eval_match/README.md §6)."
+        )
+        triggered = [
+            f"rw_budget_spent={budget_pct:.1f}% >= 65%",
+            f"chi2_ratio={ratio:.2f} <= 1.00",
+            "sig_z20_count=0",
+            f"half_split_r={r_val:+.3f} <= +0.10",
+        ]
+    elif budget >= 0.50 and ratio <= 1.1 and sig_cnt == 0:
+        code = "WARN_WEAK_SIGNAL"
+        level = "yellow"
+        severity = "CAUTION"
+        tag = "[WARN / YELLOW CAUTION]"
+        title = "弱訊號警戒 — 請於下一個檢查點密切觀察"
+        recommendation = (
+            "Watch closely at the next checkpoint; prepare to stop early if "
+            "RW budget reaches 65% without signal recovery."
+        )
+        triggered = [
+            f"rw_budget_spent={budget_pct:.1f}% >= 50%",
+            f"chi2_ratio={ratio:.2f} <= 1.10",
+            "sig_z20_count=0",
+        ]
+    elif has_clear_signal and budget >= 0.65:
+        code = "CONVERGED_SIGNAL"
+        level = "green"
+        severity = "OK"
+        tag = "[OK / GREEN SIGNAL]"
+        title = "訊號收斂明確 — 建議完成後整包送測 SPRT 驗證"
+        recommendation = (
+            "Clear signal in late budget phase; keep running to schedule end "
+            "or run full-vector latest_candidate SPRT verification (>= 1,000-2,000 games)."
+        )
+        if sig_cnt >= 1:
+            triggered.append(f"sig_z20_count={sig_cnt} >= 1")
+        if ratio >= 1.35 and r_val >= 0.25:
+            triggered.append(f"chi2_ratio={ratio:.2f} >= 1.35 & half_split_r={r_val:+.3f} >= +0.25")
+        triggered.append(f"rw_budget_spent={budget_pct:.1f}% >= 65%")
+        if sig_cnt >= 1 and r_val <= 0.0 and dof >= 3:
+            notes.append(
+                f"Caution: half_split_r={r_val:+.3f} <= 0 despite |z|>=2.0 axis; verify H1/H2 stability."
+            )
+    elif has_clear_signal:
+        code = "CONTINUE_PROMISING"
+        level = "green"
+        severity = "OK"
+        tag = "[OK / GREEN PROMISING]"
+        title = "具備正向訊號 — 建議繼續執行累積統計精度"
+        recommendation = (
+            "Continue running; clear signal detected before 65% RW budget."
+        )
+        if sig_cnt >= 1:
+            triggered.append(f"sig_z20_count={sig_cnt} >= 1")
+        if ratio >= 1.35 and r_val >= 0.25:
+            triggered.append(f"chi2_ratio={ratio:.2f} >= 1.35 & half_split_r={r_val:+.3f} >= +0.25")
+        if sig_cnt >= 1 and r_val <= 0.0 and dof >= 3:
+            notes.append(
+                f"Caution: half_split_r={r_val:+.3f} <= 0 despite |z|>=2.0 axis; verify H1/H2 stability."
+            )
+    elif budget < 0.40:
+        code = "CONTINUE_PROMISING"
+        level = "green"
+        severity = "OK"
+        tag = "[OK / GREEN EARLY]"
+        title = "早期探索階段 — 建議繼續執行（RW 能量預算 < 40%）"
+        recommendation = (
+            "Continue running; RW budget is still below 40% (too early to judge plateau)."
+        )
+        triggered = [f"rw_budget_spent={budget_pct:.1f}% < 40%"]
+    else:
+        code = "CONTINUE_MONITOR"
+        level = "blue"
+        severity = "INFO"
+        tag = "[INFO / MONITOR]"
+        title = "中段觀察期 — 訊號未定，建議持續監控下一檢查點"
+        recommendation = (
+            "Continue to the next checkpoint and monitor chi2/dof, |drift_z|>=2.0 count, "
+            "and H1/H2 Pearson r."
+        )
+        triggered = [
+            f"rw_budget_spent={budget_pct:.1f}%",
+            f"chi2_ratio={ratio:.2f}",
+            f"sig_z20_count={sig_cnt}",
+            f"half_split_r={r_val:+.3f}",
+        ]
+
+    banner = (
+        f"{tag} {code} | RW={budget_pct:.1f}% | chi2/dof={ratio:.2f} | "
+        f"|z|>=2.0: {sig_cnt} (q<0.10: {fdr_cnt}) | H1/H2 r={r_val:+.3f} | {recommendation}"
+    )
+    return {
+        "code": code,
+        "level": level,
+        "severity": severity,
+        "title": title,
+        "recommendation": recommendation,
+        "should_stop": code == "STOP_PLATEAU",
+        "metrics": {
+            "rw_budget_spent": round(budget, 6),
+            "rw_budget_spent_pct": round(budget_pct, 2),
+            "chi2_ratio": round(ratio, 4),
+            "sig_z20_count": sig_cnt,
+            "fdr_q10_count": fdr_cnt,
+            "half_split_r": round(r_val, 4),
+            "dof": int(dof),
+        },
+        "triggered_rules": triggered,
+        "notes": notes,
+        "banner": banner,
+    }
+
+
 def compute_deep_stats(
     cleaned: dict[str, Any],
     *,
@@ -730,6 +888,20 @@ def compute_deep_stats(
         s2_cum_by_axis[:, j] = np.sqrt(var_wl * s2_cum[k_now_clamped - 1])
 
     global_budget_pct = float(np.mean([r["budget_spent_pct"] for r in param_rows])) if param_rows else 0.0
+    sig_z20_count = sum(1 for r in param_rows if abs(r["drift_z"]) >= 2.0)
+    sig_z25_count = sum(1 for r in param_rows if abs(r["drift_z"]) >= 2.5)
+    sig_z30_count = sum(1 for r in param_rows if abs(r["drift_z"]) >= 3.0)
+    fdr_q10_count = sum(1 for r in param_rows if r["q_val"] < 0.10)
+    fdr_q05_count = sum(1 for r in param_rows if r["q_val"] < 0.05)
+    early_stop_verdict = classify_early_stop_verdict(
+        rw_budget_spent=global_budget_pct / 100.0,
+        chi2_ratio=chi2_ratio,
+        sig_z20_count=sig_z20_count,
+        half_split_r=h1_h2_r,
+        fdr_q10_count=fdr_q10_count,
+        dof=D,
+    )
+    status_banner = early_stop_verdict["banner"]
     eta_h = ((N_total - k_now) / (rate_ps * 3600.0)) if (rate_ps > 0 and k_now < N_total) else 0.0
 
     w_vals = list(workers.values())
@@ -801,6 +973,13 @@ def compute_deep_stats(
         "rw1s_curve": s2_cum_by_axis,
         "param_rows": param_rows,
         "global_budget_pct": global_budget_pct,
+        "sig_z20_count": sig_z20_count,
+        "sig_z25_count": sig_z25_count,
+        "sig_z30_count": sig_z30_count,
+        "fdr_q10_count": fdr_q10_count,
+        "fdr_q05_count": fdr_q05_count,
+        "early_stop_verdict": early_stop_verdict,
+        "status_banner": status_banner,
         "chi2_stat": chi2_stat,
         "chi2_p": chi2_p,
         "chi2_ratio": chi2_ratio,
@@ -1485,8 +1664,19 @@ def format_text_report(
     N = info["N_total"]
     D = info["D"]
     hdr = info["hdr_first"]
+    verdict = info["early_stop_verdict"]
+    banner_rule = "=" * 88
     lines = [
         f"=== Deep SPSA Statistical Analysis: {c['label']} ({hdr.get('block', hdr.get('profile', '?'))}) ===",
+        banner_rule,
+        f"STATUS BANNER : {info['status_banner']}",
+        f"Verdict       : {verdict['code']} ({verdict['level'].upper()}) — {verdict['title']}",
+        f"Triggered     : {', '.join(verdict['triggered_rules'])}",
+    ]
+    for note in verdict["notes"]:
+        lines.append(f"Note          : {note}")
+    lines += [
+        banner_rule,
         f"Source Log : {c['path']} ({c['path'].stat().st_size / (1024*1024):.1f} MB)",
         (
             f"Data Clean : unique={T:,} iters (iter {c['min_iter']}..{c['max_iter']}, "
@@ -1524,11 +1714,11 @@ def format_text_report(
         f"sd_ratio={info['sd_ratio']:.4f} | lag1_ACF={info['lag1_score_acf']:+.4f} | runs_z={info['runs_z']:+.2f} (p={info['runs_p']:.4f})"
     )
 
-    sig_20 = sum(1 for r in info["param_rows"] if abs(r["drift_z"]) >= 2.0)
-    sig_25 = sum(1 for r in info["param_rows"] if abs(r["drift_z"]) >= 2.5)
-    sig_30 = sum(1 for r in info["param_rows"] if abs(r["drift_z"]) >= 3.0)
-    fdr_10 = sum(1 for r in info["param_rows"] if r["q_val"] < 0.10)
-    fdr_05 = sum(1 for r in info["param_rows"] if r["q_val"] < 0.05)
+    sig_20 = info["sig_z20_count"]
+    sig_25 = info["sig_z25_count"]
+    sig_30 = info["sig_z30_count"]
+    fdr_10 = info["fdr_q10_count"]
+    fdr_05 = info["fdr_q05_count"]
     lines.append(
         f"Global Test: Omnibus chi2={info['chi2_stat']:.2f} (dof={D}, ratio={info['chi2_ratio']:.2f}, p={info['chi2_p']:.3e}) | "
         f"|z|>=2.0/2.5/3.0: {sig_20}/{sig_25}/{sig_30} axes | BH-FDR q<0.10/0.05: {fdr_10}/{fdr_05} axes"
@@ -1599,8 +1789,20 @@ def format_markdown_report(
     N = info["N_total"]
     D = info["D"]
     hdr = info["hdr_first"]
+    verdict = info["early_stop_verdict"]
+    alert_map = {"red": "CAUTION", "yellow": "WARNING", "green": "TIP", "blue": "NOTE"}
+    alert_kind = alert_map.get(verdict["level"], "NOTE")
     lines = [
         f"# SPSA 深度統計分析報告 — `{c['label']}`",
+        "",
+        f"> [!{alert_kind}] **{verdict['code']}** — {verdict['title']}",
+        f"> `{info['status_banner']}`",
+        f"> - **觸發條件**：{', '.join(f'`{t}`' for t in verdict['triggered_rules'])}",
+        f"> - **建議處置**：{verdict['recommendation']}",
+    ]
+    for note in verdict["notes"]:
+        lines.append(f"> - **備註**：{note}")
+    lines += [
         "",
         "## 1. 執行摘要與資料清洗",
         "",
@@ -1666,6 +1868,8 @@ def _json_safe_summary(info: dict[str, Any], consensus: dict[str, Any] | None = 
         "profile": info["hdr_first"].get("profile"),
         "block": info["hdr_first"].get("block"),
         "nodes": info["hdr_first"].get("nodes"),
+        "status_banner": info["status_banner"],
+        "early_stop_verdict": info["early_stop_verdict"],
         "progress": {
             "unique_pairs": info["T"],
             "total_pairs": info["N_total"],
@@ -1709,6 +1913,8 @@ def _json_safe_summary(info: dict[str, Any], consensus: dict[str, Any] | None = 
             "sign_tested": info["n_sign_tested"],
             "sign_agree_p": info["sign_agree_p"],
             "rw_budget_spent_pct": round(info["global_budget_pct"], 2),
+            "sig_z20_count": info["sig_z20_count"],
+            "fdr_q10_count": info["fdr_q10_count"],
             "scale_shift_pct": round(info["scale_shift_pct"], 4),
         },
         "params": info["param_rows"],

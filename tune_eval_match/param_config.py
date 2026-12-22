@@ -501,7 +501,30 @@ BLOCK_ENDGAME_PASSED_CLEAN = _block([
     "KING_PAWN_DIST_PENALTY_EG",
 ])
 
+BLOCK_MATERIAL_IMB_V2 = _block_with_overrides(
+    [
+        "MAT_N_MG",
+        "MAT_N_EG",
+        "MAT_B_MG",
+        "MAT_B_EG",
+        "MAT_R_MG",
+        "MAT_R_EG",
+        "MAT_Q_MG",
+        "MAT_Q_EG",
+        "IMBALANCE_SCALE_MG",
+        "IMBALANCE_SCALE_EG",
+        "TEMPO_BONUS",
+        "INITIATIVE_OFFSET_EG",
+    ],
+    overrides={
+        "IMBALANCE_SCALE_MG": (15, 120, 8),
+        "IMBALANCE_SCALE_EG": (25, 150, 10),
+        "INITIATIVE_OFFSET_EG": (-120, 0, 5),
+    },
+)
+
 BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
+    "material_imb_v2": BLOCK_MATERIAL_IMB_V2,
     "ks_danger_v2": BLOCK_KS_DANGER_V2,
     "threats_core_v1": BLOCK_THREATS_CORE_V1,
     "endgame_passed_clean": BLOCK_ENDGAME_PASSED_CLEAN,
@@ -526,6 +549,7 @@ BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
 }
 
 BLOCK_ORDER = (
+    "material_imb_v2",
     "ks_danger_v2",
     "threats_core_v1",
     "endgame_passed_clean",

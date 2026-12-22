@@ -6,7 +6,13 @@ from pathlib import Path
 
 from tools.analyze_spsa_log import (
     _bh_fdr,
+    _json_safe_summary,
+    classify_early_stop_verdict,
     compute_deep_stats,
+    compute_multirun_consensus,
+    format_markdown_report,
+    format_text_report,
+    generate_charts,
     load_and_clean_log,
     main as analyze_main,
 )
@@ -291,6 +297,161 @@ class TestAnalyzeSpsaLog(unittest.TestCase):
             self.assertEqual(summary["progress"]["unique_pairs"], 36)
             self.assertEqual(summary["global_tests"]["dof"], 3)
             self.assertTrue(all(r["source"] == "search" for r in summary["params"]))
+            self.assertIn("early_stop_verdict", summary)
+            self.assertIn("status_banner", summary)
+            self.assertEqual(summary["early_stop_verdict"]["code"], "CONTINUE_PROMISING")
+
+    def test_early_stop_verdict_boundaries(self) -> None:
+        # STOP_PLATEAU: exact boundary & real ks_danger_v2_n200k profile
+        v_stop_exact = classify_early_stop_verdict(
+            rw_budget_spent=0.65, chi2_ratio=1.0, sig_z20_count=0, half_split_r=0.10, dof=12
+        )
+        self.assertEqual(v_stop_exact["code"], "STOP_PLATEAU")
+        self.assertEqual(v_stop_exact["level"], "red")
+        self.assertTrue(v_stop_exact["should_stop"])
+
+        v_ks = classify_early_stop_verdict(
+            rw_budget_spent=0.704, chi2_ratio=0.83, sig_z20_count=0, half_split_r=0.042, dof=12
+        )
+        self.assertEqual(v_ks["code"], "STOP_PLATEAU")
+        self.assertIn("STOP / RED ALERT", v_ks["banner"])
+
+        # WARN_WEAK_SIGNAL: 50%..65% weak, or >=65% with chi2_ratio in (1.0, 1.1] or half_split_r > 0.10
+        v_warn_mid = classify_early_stop_verdict(
+            rw_budget_spent=0.50, chi2_ratio=1.10, sig_z20_count=0, half_split_r=0.0, dof=12
+        )
+        self.assertEqual(v_warn_mid["code"], "WARN_WEAK_SIGNAL")
+        self.assertEqual(v_warn_mid["level"], "yellow")
+        self.assertFalse(v_warn_mid["should_stop"])
+
+        v_warn_late_r = classify_early_stop_verdict(
+            rw_budget_spent=0.70, chi2_ratio=0.90, sig_z20_count=0, half_split_r=0.25, dof=12
+        )
+        self.assertEqual(v_warn_late_r["code"], "WARN_WEAK_SIGNAL")
+
+        v_warn_late_chi = classify_early_stop_verdict(
+            rw_budget_spent=0.70, chi2_ratio=1.05, sig_z20_count=0, half_split_r=-0.10, dof=12
+        )
+        self.assertEqual(v_warn_late_chi["code"], "WARN_WEAK_SIGNAL")
+
+        # CONVERGED_SIGNAL: clear signal at >= 65% RW budget
+        v_conv_sig = classify_early_stop_verdict(
+            rw_budget_spent=0.70, chi2_ratio=1.20, sig_z20_count=1, half_split_r=0.35, dof=12
+        )
+        self.assertEqual(v_conv_sig["code"], "CONVERGED_SIGNAL")
+        self.assertEqual(v_conv_sig["level"], "green")
+        self.assertEqual(v_conv_sig["notes"], [])
+
+        v_conv_chi = classify_early_stop_verdict(
+            rw_budget_spent=0.75, chi2_ratio=1.40, sig_z20_count=0, half_split_r=0.30, dof=12
+        )
+        self.assertEqual(v_conv_chi["code"], "CONVERGED_SIGNAL")
+
+        v_conv_neg_r = classify_early_stop_verdict(
+            rw_budget_spent=0.75, chi2_ratio=1.20, sig_z20_count=1, half_split_r=-0.15, dof=12
+        )
+        self.assertEqual(v_conv_neg_r["code"], "CONVERGED_SIGNAL")
+        self.assertTrue(any("half_split_r" in n for n in v_conv_neg_r["notes"]))
+
+        # CONTINUE_PROMISING: early phase or clear signal before 65%
+        v_early = classify_early_stop_verdict(
+            rw_budget_spent=0.39, chi2_ratio=0.70, sig_z20_count=0, half_split_r=-0.30, dof=12
+        )
+        self.assertEqual(v_early["code"], "CONTINUE_PROMISING")
+        self.assertEqual(v_early["level"], "green")
+
+        v_mid_sig = classify_early_stop_verdict(
+            rw_budget_spent=0.55, chi2_ratio=1.35, sig_z20_count=0, half_split_r=0.25, dof=12
+        )
+        self.assertEqual(v_mid_sig["code"], "CONTINUE_PROMISING")
+        self.assertEqual(v_mid_sig["level"], "green")
+
+        # CONTINUE_MONITOR: neutral mid phase / borderline late chi2
+        v_mon_mid = classify_early_stop_verdict(
+            rw_budget_spent=0.45, chi2_ratio=0.90, sig_z20_count=0, half_split_r=0.0, dof=12
+        )
+        self.assertEqual(v_mon_mid["code"], "CONTINUE_MONITOR")
+        self.assertEqual(v_mon_mid["level"], "blue")
+
+        v_mon_late = classify_early_stop_verdict(
+            rw_budget_spent=0.70, chi2_ratio=1.20, sig_z20_count=0, half_split_r=0.15, dof=12
+        )
+        self.assertEqual(v_mon_late["code"], "CONTINUE_MONITOR")
+
+    def test_end_to_end_plateau_and_signal_reports_and_cell5_exports(self) -> None:
+        # Confirm all Cell 5 imported names remain callable
+        for fn in (
+            _json_safe_summary,
+            compute_deep_stats,
+            compute_multirun_consensus,
+            format_markdown_report,
+            format_text_report,
+            generate_charts,
+            load_and_clean_log,
+        ):
+            self.assertTrue(callable(fn))
+
+        params = [
+            "KING_DANGER_WEAK_SQ",
+            "KING_DANGER_ATTACK_ON_KING_SQ",
+            "KING_DANGER_UNSAFE_CHECK",
+            "KING_DANGER_OUT_MG_NUM",
+        ]
+        t0 = {
+            "KING_DANGER_WEAK_SQ": 136,
+            "KING_DANGER_ATTACK_ON_KING_SQ": 51,
+            "KING_DANGER_UNSAFE_CHECK": 80,
+            "KING_DANGER_OUT_MG_NUM": 120,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "plateau.jsonl"
+            rows = [
+                {
+                    "event": "start",
+                    "timestamp": 1000.0,
+                    "iteration": 0,
+                    "profile": "ks_danger_v2",
+                    "block": "ks_danger_v2",
+                    "nodes": 200000,
+                    "r_scale": 1.8,
+                    "current_params": t0,
+                }
+            ]
+            th = {k: float(v) for k, v in t0.items()}
+            # Alternating +/- steps give zero net drift_z (chi2_ratio == 0.0, H1/H2 r == 0.0)
+            # Omit a_k/c_k so _schedule_rw_variance computes true schedule budget at k=80/100 (>65%)
+            for k in range(1, 81):
+                sgn = 1.0 if k % 2 == 1 else -1.0
+                upd = {p: 0.5 * sgn for p in params}
+                for p in params:
+                    th[p] += upd[p]
+                rec = _make_iter_record(
+                    it=k,
+                    params=params,
+                    theta=th,
+                    raw_updates=upd,
+                    score_plus=0.5,
+                    ts=1000.0 + k * 5.0,
+                    total_pairs=100,
+                )
+                rec.pop("a_k", None)
+                rec.pop("c_k", None)
+                rows.append(rec)
+            log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8", newline="\n")
+
+            info = compute_deep_stats(load_and_clean_log(log_path, warn=False))
+            self.assertGreaterEqual(info["global_budget_pct"], 65.0)
+            self.assertEqual(info["early_stop_verdict"]["code"], "STOP_PLATEAU")
+            self.assertTrue(info["early_stop_verdict"]["should_stop"])
+            txt = format_text_report(info)
+            md = format_markdown_report(info, [])
+            js = _json_safe_summary(info)
+            self.assertIn("STATUS BANNER", txt)
+            self.assertIn("STOP_PLATEAU", txt)
+            self.assertIn("> [!CAUTION] **STOP_PLATEAU**", md)
+            self.assertEqual(js["early_stop_verdict"]["code"], "STOP_PLATEAU")
+            self.assertEqual(js["status_banner"], info["status_banner"])
+            self.assertEqual(js["global_tests"]["sig_z20_count"], 0)
 
 
 if __name__ == "__main__":

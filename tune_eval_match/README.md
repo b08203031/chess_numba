@@ -133,7 +133,8 @@ python -u tools/run_eval_param_match.py \
 * **`threats_core_v1_n100k`（15 維，`100k nodes, r_scale=1.8`, 2026-12-20 ~ 22）❌ 平頂結案不採用**：
   * **SPSA 診斷**：完成 `24,914 / 25,000` unique pairs（49,828 局，`active=25.82h`, `965 pairs/h`, `speedup=7.96x`, `RW_budget_spent=99.6%`），**`Omnibus χ²=13.74 (dof=15, ratio=0.92, p=0.546)`**、**`0/15` 軸 `|z|>=2.0`**（最低 `q_FDR = 0.619`）、**`Half-Split r=-0.358 (p=0.190)`**，呈現標準純隨機漫步。
   * **SPRT 驗證（`sprt_validation_latest.json`, `200k nodes`, 14 軸變動）**：2,000 局 / 1,000 pairs 得 `49.95%`、**`-0.35 ± 8.93 Elo`**、`Penta=[30, 230, 477, 238, 25]`、`SPRT[0,+5] LLR=-0.69`（`inconclusive_at_cap`）、`SPRT[0,+10] LLR=-2.57`、`[-3,+3] LLR=-0.10`、`[-5,0] LLR=+0.52`。
-  * **本機 `500ms` 複驗（`exp/threats-v1-vs-cf2579b` / `053a8b2`，進行中快照）**：2,006 局 / 1,003 pairs 得 `320W-1362D-324L (49.9%, -0.7 ± 8.6 Elo, SPRT[0,+5] LLR=-0.90)`。與 `ks_danger_v2` 兩輪合計逾 7.3 萬局證實現行 HCE 權重已處於平坦高原，建議停止細部 HCE 權重 SPSA 並轉向高 ROI 路線（NNUE、SF19 搜尋機制與結構級 NPS 加速）。
+  * **本機 `500ms` 複驗最終結果（`exp/threats-v1-vs-cf2579b` / `053a8b2`, 1T, TT 64MB）**：**4,000 局（2,000 pairs）** 得 `630W-2735D-635L`（`49.94%`）、**`-0.43 ± 5.80 Elo`**、`Penta=[40, 421, 1085, 412, 42]`、`LLR[0,+5]=-1.67`、`LLR[0,+10]=-6.20`（H0❌）、`[-3,+3]=-0.30`、`[-5,0]=+1.18`（NPS `939,682` vs `939,671`，深度 `22.05` vs `22.04`）。
+  * **跨時控合併（`200k` 2,000 局 + `500ms` 4,000 局 = 6,000 局 / 3,000 pairs）**：Pooled `Penta=[70, 651, 1562, 650, 67]`（`49.94%`），**`IVW Elo = -0.41 ± 4.86 Elo`**（`Cochran Q = 0.000, df=1, p=0.9872`），Pooled `LLR[0,+5]=-2.34`、`LLR[0,+10]=-8.71`（H0❌）→ **正式結案棄用**。與 `ks_danger_v2` 兩輪合計逾 7.3 萬局顯示現有 KS/Threats 權重已達平坦高原；最後一輪特化區塊改推基於 Plan B `f341605` 的 **`material_imb_v2`**（12 維，移除共線 `IMBALANCE_DIVISOR`、納入 `INITIATIVE_OFFSET_EG`）。
 * **實務規範（7 大核心經驗）**：
   1. **完整維度整包送測**：切忌從 SPSA 結果手動抽取 3–4 個耦合項；採 SF Fishtest 風格整包 `latest_params` 一起驗證。
   2. **跳過 0-ply，大樣本跨場統計決策**：HCE SPSA 候選不看 0-ply；至少累積 **`>= 1,000` 局**（建議 `2,000+` 局或 SPRT 邊界），多場併看時以逆變異加權合併 CI 與 Cochran's Q 判讀，嚴禁憑 `<500` 局波動決定同步基準。
