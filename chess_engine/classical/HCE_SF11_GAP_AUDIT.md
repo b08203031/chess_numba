@@ -523,6 +523,15 @@ SF 係數在「pawn MG=128」空間與 SF mobility/shelter 共調。我們材質
 
 **已刪除（過時）：** `EVALUATION_ANALYSIS.md`、`PAWN_EVALUATION_DIFFERENCES.md`、`RESEARCH_REPORT.md`。
 
+### 2026-12-22 實戰驗證與基準同步更新（Plan B `ec1212f`）
+
+* **已合併並同步至 `classical_old/`**：
+  * **純王兵 SF11 對齊（`5271c5f`）**：移除方格捷徑，新增 `INITIATIVE_NO_NPM_WEIGHT_EG = 29`。
+  * **A4 通路兵王距（`382035e`）**：`KING_PROXIMITY_MAX_DIST = 5`、`KING_PROX_MIN_BONUS = -500`、`KING_PROX_MAX_BONUS = 500`。
+  * **A5 閃將阻擋（`382035e`）**：`_king_blockers_inline` 改採 SF11 `slider_blockers`（`all_occ ^ snipers`，納入敵方閃將阻擋子，供 `kingDanger` 與 `mobilityArea` 使用，外部 `pinned` 維持 `blockers & own_occ`）。
+  * 以上連同零搜尋樹改變 NPS 微優化（`9285f04`）組成 **Plan B (`ec1212f`)**，於 Colab `500ms × 2T`（TT 64MB）對戰 `cf2579b` **3,524 局 / 1,762 pairs** 取得 `594W-2398D-532L (50.88%, +6.11 ± 6.15 Elo)`、`SPRT[-5,0] LLR=+4.37`（H1✅）、`SPRT[-3,+3] LLR=+3.72`（H1✅）、`SPRT[0,+5] LLR=+1.83`。
+* **未合併項目**：`9ae6251` Fix-2（`lmr_d >= 0` clamp，滿子力中局淨輸）與 `A1–A3`（含移除重複 `rule50 > 12` 衰減之 `A2`）均未合併入 `main`；詳見 [`CLASSICAL_OPTIMIZATION_EXP_LOG.md`](CLASSICAL_OPTIMIZATION_EXP_LOG.md)。
+
 ---
 
 *本報告為 HCE 與 SF11 對齊之主要技術文件。實作與數值細節以 `stockfish_11` 原始碼與本倉庫 `classical/` 現況為準。*
