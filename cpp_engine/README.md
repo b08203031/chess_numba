@@ -1,0 +1,279 @@
+# Chess C++ Port (from `chess_numba`)
+
+C++17 port of `chess_engine/classical/` targeting zero-download local builds via portable MinGW-w64 (`g++`), exact single-thread parity with the Python/Numba engine, Lazy SMP multithreading, and hotspot-profiled native speed.
+
+## Status — Phase 1–6 Complete (Native C++ HCE + Lazy SMP + PGO + SPSA/SPRT + Assistant)
+
+Implemented and verified:
+- **Phase 1 (Board & Movegen)**:
+  - Bitboard utilities, leaper/pawn/geometry tables, king zones/rings, packed Magic / BMI2 PEXT slider tables (`src/types.h`, `src/bitboard.{h,cpp}`)
+  - 16-bit move encoding matching `move.py` (`src/move.h`)
+  - Position representation, FEN parser, incremental `make_move` / `unmake_move` / `make_null`, Zobrist + eval keys + SWAR packed PSQT + mailbox + Cuckoo repetition tables & `get_tt_key` (`src/position.{h,cpp}`)
+  - Legal/pseudo-legal/evasion/capture/quiet generators preserving exact Python move order (`src/movegen.{h,cpp}`)
+- **Phase 2 (SEE & Full Classical HCE)**:
+  - 138-slot runtime `eval_weights` indices matching `tune_eval_match/eval_weights.py` (`src/eval_weights.h`)
+  - Full `see` and `see_ge` with dynamic pin filtering, EP, promotion, x-ray discovery, and O(1) mailbox lookup (`src/see.{h,cpp}`)
+  - Pawn structure, shelter/storm, 64-byte aligned partial-shield pawn hash table (`16384` entries = 1 MiB/thread), and piece coordination (`src/pawns.{h,cpp}`)
+  - 64-byte aligned material hash table (`8192` entries × 32 B) and SF11 polynomial material imbalance (`src/material.{h,cpp}`)
+  - KPK retrograde bitbase, 10 specialized endgames, 12 specialized scale factors, rule50 decay (`src/endgame.{h,cpp}`)
+  - Tapered HCE with compile-time SWAR tables, cached `PieceSwar` in `EvalContext`, mobility, outposts, threats, king safety, passed pawns, space, initiative, rule50 damping, and lazy cutoff (`src/eval.{h,cpp}`)
+- **Phase 3 (Search, TT, Heuristics & Standalone UCI)**:
+  - 50-slot `search_tune` index map (`src/search_tune.h`)
+  - Ordering, gravity updates, threats, LMR formula, partial insertion sort, repetition & Cuckoo upcoming-repetition detection (`src/heuristics.{h,cpp}`)
+  - Time allocator matching `time_manager.py` (`src/time_manager.h`)
+  - Full iterative deepening, PVS, aspiration windows, NMP, ProbCut, Singular Extensions, LMR/LMP/RFP/razoring/futility/SEE pruning, quiescence search (`src/search.{h,cpp}`)
+  - Standalone UCI loop running search on a background `std::thread` with `std::atomic<bool>` stop handling (`src/uci.{h,cpp}`)
+- **Phase 4 (Lazy SMP Multithreading & Hotspot Optimization)**:
+  - 64-byte aligned lockless atomic Transposition Table (`std::atomic<uint64_t> lo, hi`, `memory_order_relaxed` + 16-bit XOR checksum `0x9E37`) (`src/tt.{h,cpp}`)
+  - SF19 `SharedSearchState` (atomic continuation/pawn/correction histories + `stop_flag`) separated from cache-line-aligned thread-private `alignas(64) SearchContext` with cached direct raw pointers and isolated `alignas(64) published_nodes` (`src/search_context.h`)
+  - Persistent `SearchPool` with reusable `HelperWorker` threads (no per-move spawn cost), aspiration window diversity (`asp_base + (thread_idx & 7)`), combined node-limit accounting, and SF19 `select_best_thread_index` voting (`src/search.{h,cpp}`)
+  - Opt-in zero-overhead RDTSC cycle profiler (`src/profiler.h`, enabled only with `-DPROFILE_HOTSPOTS`)
+  - Whole-program single-partition LTO (`-flto -flto-partition=one`) and deeper PGO training (`suite 4` + `bench 11 1`)
+- **Phase 5 (Native C++ Architectural Optimization)**:
+  - Per-thread 64B-aligned `EvalCache` (`16384` × 32 B = 512 KiB/thread, 6.22% hit rate on top of TT `static_eval`), cached `ew_sig` material table signature, `ThreatSwar` SWAR threat accumulation, `EvalWork` + `template <bool IS_W>` eval helpers, and `if (!snipers) return 0;` early-outs (`src/eval.{h,cpp}`, `src/material.{h,cpp}`)
+  - 8-byte `ExtMove` (`move` + `score`) replacing parallel arrays, `template <bool W>` movegen, prefetched `score_quiets` with 8-way template dispatch `score_quiets_loop<IN_LPH, PH_DIRTY, HAS_THREAT>` (`src/move.h`, `src/movegen.{h,cpp}`, `src/heuristics.{h,cpp}`)
+  - Stack-local `NodeState` in `search_node`, `EvalCache` + `PawnTable` prefetches after `make_move`, fast-path `FLAG_NORMAL` branches in `make_move`/`unmake_move`, and `__builtin_expect` on TT probe (`src/search.cpp`, `src/position.cpp`, `src/tt.cpp`)
+  - Compact shared `pawn_history` (`ACTIVE_PAWN_HISTORY_SIZE = 2048`, 12.0 MiB → 3.0 MiB) verified via Stage 2 A/B testing (`src/search_context.h`)
+- **Phase 6 (SPSA/SPRT Acceleration & Standalone Assistant)**:
+  - Runtime hot-swappable `set_eval_weights` / `set_search_tune` across `SearchPool` and all Lazy SMP helpers (`src/eval.{h,cpp}`, `src/search.{h,cpp}`)
+  - Polyglot `.bin` opening book reader (`src/book.{h,cpp}`) + UCI options `OwnBook`, `BookFile`, `Move Overhead`, `EvalWeights`, `SearchTune` (`src/uci.cpp`)
+  - Persistent `match-worker` stdin/stdout protocol (`src/match_worker.{h,cpp}`, `src/main.cpp`) supporting fixed-nodes and fixed-movetime paired games with 3-fold/50-move/score adjudication
+  - Linux/Colab non-static `-pthread` link support & auto `*.gcda` cleanup after `pgo` (`Makefile`, `build.bat`)
+  - Drop-in C++ Async SPSA & SPRT runners (`tools/cpp_match_backend.py`, `tools/spsa_match_cpp.py`, `tools/sprt_match_cpp.py`) emitting logs 100% compatible with `chess_numba`'s `tools/analyze_spsa_log.py`
+  - Standalone `assistant.py` integration: `chess_numba/assistant.py` now includes an engine-backend combobox (`C++ (cpp_engine)` / `Python/Numba (main.py)`), launching `cpp_engine/chess_cpp.exe` directly and auto-loading `../chess_engine/polyglot.bin`
+  - **Self-contained & extractable**: all C++ sources, Makefiles, parity references, and C++ helper scripts live strictly under `cpp_engine/` with dual-layout auto-detection (no duplicate assets when embedded; rules in `.agents/rules/cpp-engine.md`)
+- **Tooling & Verification**:
+  - `tools/export_tables.py` → `src/tables_generated.h` (exports 138 `eval_weights`, 50 `search_tune`, Zobrist, magics, PST, HCE, and search constants from `chess_numba`)
+  - `tools/gen_reference.py` → `tests/reference_checksums.txt`
+  - `tools/gen_eval_reference.py` → `tests/eval_reference.txt` & `tests/see_reference.txt`
+  - `tools/gen_search_reference.py` → `tests/search_reference.txt`
+  - CLI commands in `src/main.cpp`: `[uci]` (default), `perft`, `divide`, `suite`, `checksum`, `parity`, `eval`, `eval-parity`, `see-parity`, `eval-bench`, `search-parity`, `bench [depth] [threads]`, `bench-time [ms] [threads]`
+
+## Directory Layout
+
+```text
+chess_c++/
+├── Makefile                # Auto-detects C:/mingw_portable/mingw64/bin, -flto -flto-partition=one, -static -pthread
+├── build.bat               # Standalone fallback build script (no make required)
+├── src/
+│   ├── types.h             # Core types, MAX_PLY=128, bit intrinsics, floor_div / floor_div_const, SWAR helpers
+│   ├── move.h              # 16-bit move encode/decode and UCI string
+│   ├── bitboard.{h,cpp}    # Magic/PEXT sliders, rays, lines, king zones/rings
+│   ├── position.{h,cpp}    # Board state, FEN, make/unmake, incremental keys, Cuckoo tables
+│   ├── movegen.{h,cpp}     # Legal/pseudo-legal/evasion/cap/quiet generators
+│   ├── eval_weights.h      # 138-slot runtime eval_weights index map
+│   ├── search_tune.h       # 50-slot runtime search_tune index map
+│   ├── see.{h,cpp}         # SEE and SEE >= threshold (O(1) mailbox lookup)
+│   ├── pawns.{h,cpp}       # Pawn structure, shelter, 1 MiB 64B-aligned pawn hash, coordination
+│   ├── material.{h,cpp}    # 64B-aligned material hash table & imbalance polynomial
+│   ├── endgame.{h,cpp}     # KPK bitbase, 10 special EGs, 12 scale factors
+│   ├── eval.{h,cpp}        # Full tapered HCE evaluation (compile-time SWAR tables + cached PieceSwar)
+│   ├── tt.{h,cpp}          # 64B-aligned 4-way atomic Transposition Table (16-byte XOR-checksum entries)
+│   ├── search_context.h    # SharedSearchState + thread-private alignas(64) SearchContext
+│   ├── heuristics.{h,cpp}  # Ordering, templated gravity, LMR stats, repetition/Cuckoo checks
+│   ├── time_manager.h      # UCI time allocation
+│   ├── search.{h,cpp}      # PVS/LMR/NMP/ProbCut/SE/QS + persistent SearchPool & best-thread voting
+│   ├── uci.{h,cpp}         # Standalone UCI loop (Hash/Threads/OwnBook/BookFile/Move Overhead/EvalWeights/SearchTune)
+│   ├── book.{h,cpp}        # Polyglot .bin opening book reader
+│   ├── match_worker.{h,cpp}# Persistent stdin/stdout self-play worker for SPSA/SPRT
+│   ├── profiler.h          # Opt-in RDTSC cycle profiler (-DPROFILE_HOTSPOTS; zero overhead otherwise)
+│   ├── tables_generated.h  # Auto-generated constants from chess_numba
+│   └── main.cpp            # UCI / perft / parity / eval / search-parity / bench / bench-time / match-worker driver
+├── tests/
+│   ├── reference_checksums.txt
+│   ├── eval_reference.txt
+│   ├── see_reference.txt
+│   └── search_reference.txt
+└── tools/
+    ├── cpp_match_backend.py# Persistent C++ match-worker pool
+    ├── spsa_match_cpp.py   # Standalone C++ Async HCE SPSA tuner (fixed nodes / fixed movetime)
+    ├── sprt_match_cpp.py   # Parallel paired-opening SPRT / fixed-games matcher
+    ├── export_tables.py    # Dual-layout auto-detecting constant exporter
+    ├── gen_reference.py
+    ├── gen_eval_reference.py
+    └── gen_search_reference.py
+```
+
+## Build
+
+On Windows, `Makefile` and `build.bat` automatically use `C:\mingw_portable\mingw64\bin` (WinLibs GCC 12.2.0) when present, avoiding Strawberry Perl's stripped `D:\Perl\c\bin\g++.exe` (which omits `cc1plus.exe`). Note: `-flto -flto-partition=one` is used instead of `-flto=auto` because MinGW `make[1]` chokes on spaces in Windows `%TEMP%` paths when spawning parallel LTRANS jobs.
+
+```powershell
+# Standard optimized build (-O3 -march=native -pthread -flto -flto-partition=one -static)
+mingw32-make
+
+# Profile-guided optimization build (trains on suite 4 + bench 11 1)
+mingw32-make pgo
+
+# Debug build
+mingw32-make debug
+
+# Portable build for other machines / Colab (AVX2 + BMI2)
+mingw32-make ARCH=x86-64-v3
+
+# Opt-in RDTSC hotspot profiler build (no LTO, prints cycle breakdown after bench)
+g++ -std=c++17 -march=native -pthread -O3 -DNDEBUG -DPROFILE_HOTSPOTS src/*.cpp -o chess_cpp_prof.exe -static -pthread
+
+# Fallback without make
+.\build.bat
+```
+
+## Usage & Verification
+
+```powershell
+# Standalone UCI mode (default when launched with no arguments)
+.\chess_cpp.exe
+
+# Re-export tables after changing constants in chess_numba
+python tools/export_tables.py
+
+# Single-thread exact parity checks
+.\chess_cpp.exe parity
+.\chess_cpp.exe suite 5
+.\chess_cpp.exe eval-parity
+.\chess_cpp.exe see-parity
+.\chess_cpp.exe search-parity
+
+# Single-thread & multi-thread benchmarks
+.\chess_cpp.exe bench 10 1
+.\chess_cpp.exe bench 12 1
+.\chess_cpp.exe bench 13 1
+.\chess_cpp.exe bench-time 500 1
+.\chess_cpp.exe bench-time 500 4
+.\chess_cpp.exe bench-time 500 8
+.\chess_cpp.exe eval-bench tests/eval_reference.txt 200
+```
+
+Supported UCI commands: `uci`, `isready`, `setoption name Hash|Threads|Clear Hash|OwnBook|BookFile|Move Overhead|EvalWeights|SearchTune`, `ucinewgame`, `position [startpos|kiwipete|fen ...] [moves ...]`, `go [depth|nodes|movetime|wtime|btime|winc|binc|movestogo|infinite]`, `stop`, `d`, `quit`.
+
+### Fast C++ SPSA & SPRT (Embedded in `chess_numba`)
+
+```powershell
+# Build from chess_numba root (Windows PGO / Linux Colab portable)
+mingw32-make -C cpp_engine pgo
+make -C cpp_engine ARCH=x86-64-v3 pgo
+
+# Native Async HCE SPSA via existing chess_numba CLI (defaults to --backend auto, preferring cpp_engine when built; supports fixed nodes & fixed movetime)
+python -u -m tune_eval_match.spsa_match --async-spsa --block pawn_advance_v1 --iters 20000 --schedule-iterations 20000 --nodes 100000 -c 8 --tt-mb 16
+python -u -m tune_eval_match.spsa_match --async-spsa --block pawn_advance_v1 --iters 2000 --nodes 0 --movetime-ms 20 -c 8 --tt-mb 16
+
+# Standalone scripts inside cpp_engine/tools/ (also work when extracted)
+python -u cpp_engine\tools\spsa_match_cpp.py --block pawn_advance_v1 --iters 20000 --schedule-iterations 20000 --nodes 100000 -c 8 --tt-mb 16
+python -u cpp_engine\tools\sprt_match_cpp.py --mode eval --cand-json path\to\latest_params.json --games 2000 --nodes 100000 -c 8 --tt-mb 16 --sprt 0,10
+
+# Extract to an independent repo anytime (zero C++ edits required)
+# Copy cpp_engine/ to a new folder, run `mingw32-make pgo` (or `make`), and pass `--repo <chess_numba>` if running Python SPSA helpers.
+```
+
+*Observed C++ SPSA/SPRT verification & throughput (i5-12500H, PGO build):*
+- Core parity after Phase 6: `parity` **10/10**, `eval-parity` **718/718 (`max_diff=0`)**, `see-parity` **352/352**, `search-parity` **12/12 EXACT** (`0.0274s`, **1,956,007 NPS**, **1.80× vs Numba**).
+- `spsa_match_cpp.py` `nodes=800, c=2`: **15.20–15.78 pairs/s (30.4–31.6 g/s)**, `4.10M NPS`.
+- `spsa_match_cpp.py` `nodes=50000, c=4`: **0.44 pairs/s (0.89 g/s)**, **4.73M–4.99M aggregate NPS**.
+- `spsa_match_cpp.py` `movetime=20ms, c=2`: **0.28 pairs/s (0.56 g/s)**, `3.22M NPS`.
+- Generated `spsa_log.jsonl` (both fixed-node and fixed-movetime) parsed cleanly via `chess_numba/tools/analyze_spsa_log.py` (`load_and_clean_log` + `compute_deep_stats` + `format_text_report`).
+- `assistant.py` headless smoke passed: `ScreenRecognizer(mode='universal')` loaded local `piece_classifier.onnx`, `EngineProcess` replied `readyok` instantly, `own_book=True` hit `polyglot.bin`, `own_book=False` searched cleanly (`go nodes 5000` → d8).
+
+## Hotspot Profile & Zero-Diff Optimizations
+
+Windows MinGW `gprof` produced empty timer samples, so profiling used the opt-in RDTSC cycle timer in `src/profiler.h` (`-O3 -DPROFILE_HOTSPOTS`, `bench 14 1`, 994,451 nodes, 3.83B inclusive cycles):
+
+| Subsystem | Calls | % of Total | Cyc/Call |
+| :--- | ---: | ---: | ---: |
+| `eval_total` | 669,870 | **36.12%** | 2,066.4 |
+| ↳ `eval_mob` | 643,756 | 7.67% | 456.6 |
+| ↳ `eval_threats` | 643,756 | 4.75% | 282.8 |
+| ↳ `eval_pawn` | 669,723 | 4.10% | 234.8 |
+| ↳ `eval_ks` | 643,756 | 3.97% | 236.3 |
+| ↳ `eval_coord` | 643,756 | 1.83% | 109.0 |
+| ↳ `eval_mat` | 669,723 | 1.58% | 90.7 |
+| ↳ `eval_passed` | 144,395 | 0.58% | 153.2 |
+| `score_quiets` | 151,433 | **6.95%** | 1,760.0 |
+| `see_ge` | 825,773 | **3.65%** | 169.4 |
+| `tt_probe` + `tt_store` | 1,667,770 | **5.19%** | 126.0 / 108.9 |
+| `make_move` + `unmake_move` | 1,718,144 | **4.50%** | 118.8 / 77.0 |
+| `gen_quiets` + `gen_caps` + `gen_evasions` | 369,542 | 2.86% | 423.2 / 216.7 / 213.6 |
+| `update_hist` | 202,180 | 1.56% | 296.1 |
+| `in_check` + `ensure_pin_chk` | 806,715 | 1.46% | 65.4 / 76.8 |
+
+Applied optimizations (all preserving **100% single-thread exact parity**):
+1. **Lazy `ensure_their_pin` / `ensure_their_check`**: removed eager calls before `get_next_move()` in `search_node`; called lazily inside `STAGE_GOOD_CAPTURES` (only on `see_ge`), `STAGE_GEN_QUIETS` (before `score_quiets`), and pre-`make_move` for LMR (fixed pre-existing post-move call site). Also skipped redundant zeroing of `ns.check_sq`/`their_king_bb`/`blockers_for_their_king` before computation.
+2. **Cache-friendly 64-byte aligned hash tables**: `PawnTable` shrunk from `262144` (~15 MiB/thread) to `16384` (1 MiB/thread, `alignas(64) PawnEntry` = 64 B); `MaterialTable` and `TranspositionTable` 64-byte aligned.
+3. **Eliminated runtime 64-bit `idiv`**: added `floor_div_const<D>` (1-cycle arithmetic shift for powers of 2), `apply_gravity_const<LIMIT>` (32-bit overflow-free arithmetic), `ply`-specialized `calc_lph` in `score_quiets`, non-negative 32-bit division in `evaluate_space`, and `floor_div_const<16>` in `evaluate_piece_coordination`.
+4. **O(1) mailbox lookup in `see.cpp`**: replaced linear `find_pt_side` piece scan with `pos.mailbox[sq]`.
+5. **Compile-time SWAR tables & cached `PieceSwar`**: pre-computed mobility/outpost `constexpr` SWAR arrays and moved 8× `pack_swar` setup into `EvalContext::EvalContext()`.
+6. **Single-partition LTO + deeper PGO**: `-flto -flto-partition=one` and PGO training on `suite 4` + `bench 11 1`.
+
+### Phase 5 RDTSC Re-Profile (Stage 1 Zero-Parity-Loss Refactor, `bench 14 1`, 994,451 nodes)
+
+| Subsystem | Phase 4 Cycles | Phase 5 Stage 1 Cycles | Δ Cycles | Phase 5 %Total | Cyc/Call |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `total_search` | 3.83B | **2.99B** | **-22.0%** | 100.00% | — |
+| `eval_total` | 1.38B (2,066.4/call) | **0.97B (1,453.1/call)** | **-29.7%** | 32.58% | 1,453.1 |
+| ↳ `eval_cache_hit / miss` | — | 41,677 / 628,193 (**6.22% hit**) | — | — | — |
+| ↳ `eval_mob` | 7.67% (456.6/call) | 7.28% (359.2/call) | -21.3% | 7.28% | 359.2 |
+| ↳ `eval_threats` | 4.75% (282.8/call) | 3.76% (185.5/call) | -34.4% | 3.76% | 185.5 |
+| ↳ `eval_pawn` | 4.10% (234.8/call) | 3.63% (172.5/call) | -26.5% | 3.63% | 172.5 |
+| ↳ `eval_ks` | 3.97% (236.3/call) | 2.45% (121.1/call) | **-48.8%** | 2.45% | 121.1 |
+| ↳ `eval_coord` | 1.83% (109.0/call) | 1.70% (83.7/call) | -23.2% | 1.70% | 83.7 |
+| ↳ `eval_mat` | 1.58% (90.7/call) | 1.55% (73.9/call) | -18.5% | 1.55% | 73.9 |
+| ↳ `eval_passed` | 0.58% (153.2/call) | 0.52% (117.1/call) | -23.6% | 0.52% | 117.1 |
+| `score_quiets` | 6.95% (1,760.0/call) | 6.29% (1,241.7/call) | **-29.4%** | 6.29% | 1,241.7 |
+| `see_ge` | 3.65% (169.4/call) | 4.02% (145.3/call) | -14.2% | 4.02% | 145.3 |
+| `tt_probe` / `tt_store` | 5.19% (126.0 / 108.9) | 5.53% (107.9 / 86.0) | -14.4% / -21.0% | 5.53% | 107.9 / 86.0 |
+| `make_move` / `unmake_move` | 4.50% (118.8 / 77.0) | 4.00% (91.2 / 65.5) | -23.2% / -14.9% | 4.00% | 91.2 / 65.5 |
+| `update_hist` | 1.56% (296.1/call) | 1.64% (242.9/call) | -18.0% | 1.64% | 242.9 |
+
+### Phase 5 Stage 2 A/B Tests (Non-PGO LTO Baseline = Stage 1)
+
+| Candidate | Change | `search-parity` | `bench 13 t1` (nodes / wall) | `bench-time 500 t1` (NPS / avg_d) | `bench-time 500 t4` (NPS / avg_d) | Verdict |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Stage 1 Baseline** | Zero-parity-loss native refactor | 12/12 EXACT (53,550) | 658,233 / 0.4377s | 1,338,631 / 31.10 | 5,113,345 / 32.80 | Base |
+| **2A-1** | `ACTIVE_PAWN_HISTORY_SIZE = 2048` (12→3 MiB) | **12/12 EXACT** (53,550) | 574,446 / 0.4425s | 1,258,050 / **31.40** | **5,686,709 / 33.50** | **KEPT** |
+| **2A-2** | Merge 5 `cont_hist` slots → 1 (5.6→1.1 MiB) | 0/12 EXACT, 9/12 mv+sc (+6.0% nodes) | 446,789 / 0.3224s* | 1,203,148 / 31.00 | 5,749,594 / 33.20 | **REVERTED** (-0.40/-0.30 ply) |
+| **2B** | `evaluate_ab` (`LAZY_AB_MARGIN=650`, `!is_pv`) | 6/12 EXACT, 12/12 mv+sc (+2.5% nodes) | 607,327 / 0.4499s | 1,237,242 / 31.30 | 5,645,192 / 33.00 | **REVERTED** (slower & -0.10/-0.50 ply) |
+
+*\*`2A-2` wall-time drop came from `qgd` collapsing from 140k → 51k nodes due to history conflation, while fixed-time depth regressed on both `t1` and `t4`.*
+
+## Benchmarks (i5-12500H, Alder Lake, BMI2/PEXT, 4P+8E / 16T)
+
+### Correctness (Single-Thread, Final Phase 5 PGO)
+
+| Check | Result |
+| :--- | :--- |
+| `parity` (board + hashes + PSQT + mailbox + move order) | **10/10 bit-identical** |
+| `suite 5` (5 positions, depths 1–5) | **25/25 OK** (`1.58s` final PGO; kiwipete d5 `0.9150s` / `211.7M NPS`) |
+| `eval-parity` (718 positions, cold & warm tables, full & lazy, pinned BBs, cached & uncached) | **718/718 exact match (`max_diff = 0`)** |
+| `see-parity` (352 moves: `see` + `see_ge` @ `0/-100/+100`) | **352/352 exact match** |
+| `search-parity` (12 positions, depths 7–8, TT=16 MB) | **12/12 exact (`bestmove` + `score` + `snodes` + `qnodes` + `tt_hits`)** |
+| UCI multi-thread smoke (`Threads=4`, `Hash=32`) | `go movetime 300` → d18 (`bestmove e2e4`); `go infinite` + `stop` clean |
+
+*Note: With kept Candidate 2A-1 (`ACTIVE_PAWN_HISTORY_SIZE = 2048`), `search-parity` (d7–8) remains **12/12 EXACT**, while deeper `bench 10/12/13` node counts shift slightly vs Numba (`153,241` / `409,238` / `574,446` vs `153,230` / `409,703` / `658,233`).*
+
+### Single-Thread Search & Eval (Numba vs Phase 3 PGO vs Phase 4 PGO vs Phase 5 PGO)
+
+| Workload | Numba (warm) | Phase 3 PGO | Phase 4 Opt PGO | Phase 5 Native PGO | Speedup vs Numba |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `eval-bench` (warm, 718×200, raw HCE) | 335,927 evals/s | 2,063,165 evals/s | 1,951,737 evals/s | **2,360,095 evals/s** (423.7 ns) | **7.03×** |
+| `eval-bench` (cold, 718×10, raw HCE) | — | 844,368 evals/s | 906,440 evals/s | **1,287,454 evals/s** (776.7 ns) | — |
+| `search-parity` (d7–8, 53,550 nodes) | 0.0492s (1.09M NPS) | 0.0323s (1.66M NPS) | 0.0291s (1.84M NPS) | **0.0278s (1.93M NPS)** | **1.77×** |
+| `bench 10` (d10, 10 pos) | 0.1259s (1.22M NPS) | 0.1100s (1.39M NPS) | 0.0947s (1.62M NPS) | **0.0885s (1.73M NPS)** | **1.42×** |
+| `bench 12` (d12, 10 pos) | 0.3514s (1.17M NPS) | 0.3094s (1.32M NPS) | **0.2675s (1.53M NPS)** | 0.2755s (1.49M NPS) | **1.28×** |
+| `bench 13` (d13, 10 pos) | 0.7612s (0.86M NPS) | 0.7046s (0.93M NPS) | 0.4838s (1.36M NPS) | **0.4142s (1.39M NPS)** | **1.84×** (wall) |
+
+*(Non-PGO Stage 1 `eval-bench` reached `2,737,741` warm / `1,341,780` cold evals/s; PGO optimizes branch layout for `suite 4` + `bench 11 1` search paths.)*
+
+### Lazy SMP Multi-Thread Scaling (`bench-time 500`, 10 positions, TT=16 MB, Phase 5 PGO)
+
+| Threads | Total Nodes | Total Time | Aggregate NPS | Scaling vs `t1` | Avg Depth (Ph4 → Ph5) |
+| :---: | ---: | ---: | ---: | ---: | ---: |
+| **1** | 5,603,323 | 4.5382s | 1,234,712 | 1.00× | 30.80 → **31.30** |
+| **2** | 12,744,011 | 4.5254s | 2,816,136 | 2.28× | 32.40 → **32.70** |
+| **4** | 23,780,633 | 4.5181s | 5,263,408 | 4.26× | 32.90 → 32.60 |
+| **8** | 41,956,183 | 4.5213s | **9,279,635** | **7.52×** | 33.30 → **33.50** |
+
+*Notable depth gains (`t1` → `t8`): `startpos` d18→d20, `pos3` d23→d26 (11.84M NPS), `pos4` d20→d22, `pos5` d18→d19, `kaufman03` d20→d21, `qgd` d15→d18, `endgame_rk` d32→d42 (11.99M NPS).*
+
+## Next Steps
+
+- Run SPRT matches against `classical_old` (or external UCI engines) to validate Elo strength and Lazy SMP scaling in real games.
+- Consider algorithmic C++-native optimizations that intentionally diverge from Python node-for-node parity if further speed is desired (e.g., compact incremental NNUE / attack-state caching, non-atomic-free thread-local history tuning, larger TT hash defaults).

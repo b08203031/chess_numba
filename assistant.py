@@ -98,9 +98,14 @@ class ToolTip(object):
             self.tw = None
 
 
+def _default_cpp_engine_path(script_dir: str) -> str:
+    exe_name = "chess_cpp.exe" if os.name == "nt" else "chess_cpp"
+    return os.path.join(script_dir, "cpp_engine", exe_name)
+
+
 class EngineProcess:
     """
-    Manages the subprocess for the chess engine (main.py).
+    Manages the subprocess for the chess engine (main.py or cpp_engine/chess_cpp).
     Handles UCI communication via stdin/stdout with strict search_id tracking
     so stale bestmove/info outputs from interrupted searches never leak into new searches.
     """
@@ -113,22 +118,31 @@ class EngineProcess:
         self._inflight_search_ids = collections.deque()
 
         script_dir = os.path.dirname(os.path.abspath(__file__))
-        self.engine_path = os.path.join(script_dir, engine_script)
+        self.engine_path = engine_script if os.path.isabs(engine_script) else os.path.join(script_dir, engine_script)
 
     def start(self):
         if self.running:
             return
 
+        if not os.path.isfile(self.engine_path):
+            self.callback_queue.put({"type": "error", "message": f"找不到引擎執行檔: {self.engine_path}"})
+            return
+
         try:
-            cmd = [sys.executable, "-u", self.engine_path]
+            is_python = self.engine_path.lower().endswith(".py")
+            cmd = [sys.executable, "-u", self.engine_path] if is_python else [self.engine_path]
+            popen_kwargs = {}
+            if not is_python and os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             self.process = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                cwd=os.path.dirname(os.path.abspath(__file__)),
+                cwd=os.path.dirname(self.engine_path),
                 text=True,
-                bufsize=1
+                bufsize=1,
+                **popen_kwargs,
             )
             self.running = True
 
@@ -138,7 +152,7 @@ class EngineProcess:
             for t in self.threads:
                 t.start()
 
-            # Initialize UCI; main.py runs warmup_search_jit() on first `isready` and replies `readyok`
+            # Initialize UCI; main.py runs warmup_search_jit() on first `isready`, C++ replies immediately
             self.send_command("uci")
             self.send_command("isready")
 
@@ -294,8 +308,11 @@ class ChessVisionApp(tk.Tk):
         self.best_move_arrow = None
         self.dragging = False
 
-        # Logs Initialization
         script_dir = os.path.dirname(os.path.abspath(__file__))
+        default_backend = "C++ (cpp_engine)" if os.path.isfile(_default_cpp_engine_path(script_dir)) else "Python/Numba (main.py)"
+        self.engine_backend_var = tk.StringVar(value=default_backend)
+
+        # Logs Initialization
         self.logs_dir = os.path.join(script_dir, "logs")
         if not os.path.exists(self.logs_dir):
             os.makedirs(self.logs_dir)
@@ -309,7 +326,7 @@ class ChessVisionApp(tk.Tk):
         self._refresh_ui_snapshot()
 
         # Start engine after UI is ready so `readyok` updates status label cleanly
-        self.engine = EngineProcess(self.message_queue)
+        self.engine = EngineProcess(self.message_queue, self._resolve_engine_path())
         self.engine.start()
 
         # Initialize recognizer asynchronously in background so buttons never hit NoneType
@@ -648,6 +665,20 @@ class ChessVisionApp(tk.Tk):
         ToolTip(cb_time, "秒 (1 = 1秒)\nSeconds (1 = 1s)")
         row_idx += 1
 
+        # Engine Backend Selector
+        ttk.Label(self.tab_auto, text="引擎後端 (Engine):").grid(row=row_idx, column=0, sticky="w")
+        cb_engine = ttk.Combobox(
+            self.tab_auto,
+            textvariable=self.engine_backend_var,
+            values=["C++ (cpp_engine)", "Python/Numba (main.py)"],
+            width=20,
+            state="readonly",
+        )
+        cb_engine.grid(row=row_idx, column=1, columnspan=2, sticky="w")
+        cb_engine.bind("<<ComboboxSelected>>", self.on_engine_backend_changed)
+        ToolTip(cb_engine, "切換 C++ 原生引擎（秒開無 JIT）或 Python/Numba 引擎")
+        row_idx += 1
+
         # CPU Threads (Lazy SMP)
         ttk.Label(self.tab_auto, text="執行緒數 (CPU Threads):").grid(row=row_idx, column=0, sticky="w")
         self.threads_var = tk.StringVar(value="1")
@@ -932,6 +963,26 @@ class ChessVisionApp(tk.Tk):
         if hasattr(self, "engine"):
             self.engine.send_command(f"setoption name OwnBook value {'true' if val else 'false'}")
         print(f"[INFO] 開局書設定為 (OwnBook set to): {val}")
+
+    def _resolve_engine_path(self) -> str:
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        if "C++" in self.engine_backend_var.get():
+            cpp_path = _default_cpp_engine_path(script_dir)
+            if os.path.isfile(cpp_path):
+                return cpp_path
+        return os.path.join(script_dir, "main.py")
+
+    def on_engine_backend_changed(self, event=None):
+        if self.analyzing:
+            self.stop_analysis()
+        if hasattr(self, "engine") and self.engine is not None:
+            self.engine.quit_engine()
+        self.warming_up = True
+        self.lbl_status.config(text="狀態 (Status): 正在切換引擎 (Switching...)", foreground="orange")
+        eng_path = self._resolve_engine_path()
+        self.engine = EngineProcess(self.message_queue, eng_path)
+        self.engine.start()
+        print(f"[INFO] 切換引擎後端至: {eng_path}")
 
     def on_threads_changed(self, event=None):
         threads_val = self.threads_var.get()

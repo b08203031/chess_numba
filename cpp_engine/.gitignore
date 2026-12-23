@@ -1,0 +1,9 @@
+*.exe
+chess_cpp
+*.o
+*.gcda
+*.gcno
+logs/
+__pycache__/
+*.pyc
+spsa_runs/

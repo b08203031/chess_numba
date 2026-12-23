@@ -29,6 +29,7 @@ Apply on every development, refactor, debug, or documentation task.
   * **MUST NOT** run `python tools/sync_classical_old.py --sync` or `--sync-code` without explicit tournament/match verification (對戰驗證) and user approval.
   * During development, only read-only diffs (`--diff` / `--diff-code`) are permitted to observe divergence.
   * `classical_old/` is a **.py-only** battle baseline — **no markdown maintenance** there.
+* **`cpp_engine/` self-contained package isolation (MUST)**: Keep all C++ source, build scripts, tests, and C++ tools strictly bundled inside `cpp_engine/` with zero scattered files and thin CLI/UCI/backend boundaries so `cpp_engine/` can be extracted into a standalone repository at any time (full rules: `.agents/rules/cpp-engine.md`).
 * **Diff sanity check (MUST)**: Run `git diff --stat` before finishing. If a small logic fix results in hundreds or thousands of unexpected line insertions/deletions, inspect immediately for newline doubling or line-ending corruption (`\r\r\n`).
 * **Selective Git staging around active notebooks (MUST)**: Active/dirty Colab notebooks (`tournament_colab_runner_se_multicut.ipynb`, `tuner/texel_tuner_runner.ipynb`, `copy*.ipynb`) frequently reside in the workspace. Never use `git add -A` or `git add .` — stage code, test, and doc paths explicitly so multi-thousand-line notebook outputs are not committed unintentionally.
 

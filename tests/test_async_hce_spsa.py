@@ -258,6 +258,7 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
             log_path = tmp_dir / "spsa_log.jsonl"
             argv_fresh = [
                 "--async-spsa",
+                "--backend", "inprocess",
                 "--block", "hce_core_async",
                 "--iters", "10",
                 "--schedule-iterations", "20",
@@ -301,6 +302,7 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
 
             argv_resume = [
                 "--async-spsa",
+                "--backend", "inprocess",
                 "--block", "hce_core_async",
                 "--iters", "6",
                 "--nodes", "500",
@@ -330,6 +332,7 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
             tmp_dir = Path(tmp)
             rc = spsa_match.main([
                 "--async-spsa",
+                "--backend", "inprocess",
                 "--block", "hce_pieces",
                 "--smoke",
                 "--nodes", "400",
@@ -341,6 +344,27 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
             self.assertEqual(rc, 0)
             _s, iters, _b = load_records(tmp_dir / "spsa_log.jsonl", warn=False)
             self.assertGreaterEqual(len(iters), 2)
+
+    def test_async_hce_cpp_backend_auto_smoke(self):
+        import os
+        cpp_exe = ROOT / "cpp_engine" / ("chess_cpp.exe" if os.name == "nt" else "chess_cpp")
+        if not cpp_exe.is_file():
+            self.skipTest(f"cpp_engine binary not built: {cpp_exe}")
+        with TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            rc = spsa_match.main([
+                "--async-spsa",
+                "--block", "hce_pieces",
+                "--smoke",
+                "--iters", "2",
+                "--schedule-iterations", "4",
+                "--out-dir", str(tmp_dir),
+            ])
+            self.assertEqual(rc, 0)
+            starts, iters, bad = load_records(tmp_dir / "spsa_log.jsonl", warn=False)
+            self.assertEqual(bad, [])
+            self.assertEqual(starts[0].get("backend"), "cpp_match_worker")
+            self.assertEqual(len(iters), 4)
 
     def test_summarize_run_recovery_and_consensus(self):
         names = ["KING_ATTACK_WEIGHT_N", "SPACE_BONUS_DIVISOR"]

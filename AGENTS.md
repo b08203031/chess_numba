@@ -35,6 +35,7 @@
 | [nnue-specification.md](.agents/rules/nnue-specification.md) | `chess_engine/nnue/**/*.py` | 拓撲、HalfKA、累加器、整數推理 |
 | [nnue-training.md](.agents/rules/nnue-training.md) | `chess_engine/nnue/ml_eval/**/*.py` | Factorizer 導出、loss、LR、採樣 |
 | [texel-tuner.md](.agents/rules/texel-tuner.md) | `tuner/**/*.{py,ipynb}` | 無 `K=1.000`、混合/純 WDL `K*` 分離、子桶守衛、Notebook 同步與跨平台路徑 |
+| [cpp-engine.md](.agents/rules/cpp-engine.md) | `cpp_engine/**` | 自包含獨立打包邊界、MinGW/Colab 建置與 LTO/PGO、與 Numba 一致性驗證 |
 
 ### 參考原始碼（倉庫相對路徑）
 
@@ -48,4 +49,5 @@
 * 技術 Markdown **唯一索引** = `README.md` 文件導覽；增刪更名必須同步。
 * **禁止**在根目錄堆積 session / 一次性計畫；考古放 `archive/`。
 * `classical_old/` 僅 `tools/sync_classical_old.py` 同步 **`.py`**，不維護 md。
+* `cpp_engine/` 為**整包自包含子目錄**，禁止將 C++ 檔案散落外部並須保留隨時獨立拆出成獨立倉庫之能力（見 `.agents/rules/cpp-engine.md`）。
 * 詳細約束以 `.agents/rules/*.md` 為準；本檔只做導覽，不重複貼全文。

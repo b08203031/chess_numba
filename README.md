@@ -34,6 +34,7 @@ python tools/run_sts.py --suite v6 --limit n50000 -c 4   # Strategic Test Suite 
 | 目錄 | 職責說明 |
 | :--- | :--- |
 | `chess_engine/` | 核心引擎套件：`classical/`（現行 HCE + 搜尋）、`classical_old/`（凍結對戰快照，僅用 `tools/sync_classical_old.py` 同步 `.py`）、`nnue/`（HalfKAv2_hm + `ml_eval/` 訓練/量化/推理）、`polyglot.bin`。模組詳情見 [chess_engine/README.md](chess_engine/README.md) |
+| `cpp_engine/` | **自包含原生 C++17 移植包**（Lazy SMP、PGO、Polyglot 開局庫、`match-worker` SPSA/SPRT 加速端）；整包集中並維持可隨時獨立拆出成獨立倉庫之邊界，見 [cpp_engine/README.md](cpp_engine/README.md) 與 [.agents/rules/cpp-engine.md](.agents/rules/cpp-engine.md) |
 | `tuner/` | Classical HCE 靜態 Texel / SPSA 調參工作台（`texel_tuner_runner.ipynb`、`data_pipeline/`、`nnue_pipeline/`） |
 | `tune_search/` | 搜尋常數 SPSA 調優器（44 軸 runtime `SearchContext.tune[]` 單次 JIT + UCI compile-time 路徑） |
 | `tune_eval_match/` | 對局式 HCE 評估權重 SPSA（單進程共享 JIT、`SearchContext.eval_weights`） |
@@ -51,6 +52,7 @@ python tools/run_sts.py --suite v6 --limit n50000 -c 4   # Strategic Test Suite 
 ### 1. 核心手冊與 AI 規範（日常優先閱讀）
 * **[AI 助手入口 (`AGENTS.md`)](AGENTS.md)** 與 **`.agents/rules/`**（工作流、Numba JIT、棋盤完整性、搜尋約束、HCE、NNUE、Texel 調參規範）
 * **[引擎核心架構說明書](chess_engine/README.md)**：UCI、分層架構與 `classical` / `classical_old` / `nnue` 模組清單
+* **[原生 C++17 引擎包說明書](cpp_engine/README.md)**：自包含 `cpp_engine/` 架構、MinGW/Colab LTO/PGO 建置、`--backend cpp` SPSA 加速與獨立拆分指南
 * **[Classical HCE 調參手冊](tuner/README.md)**：20M EPD / `val_pgn` / `SF19` 混合標籤、per-dataset `K*` 分離、SPSA `scales^2` 與子桶守衛
 * **[搜尋參數 SPSA 手冊](tune_search/README.md)**：96/44 軸清冊、Fishtest `inprocess` SPSA、L0→L2 SPRT 流程與非對稱峭壁經驗
 * **[對局式 HCE 權重 SPSA](tune_eval_match/README.md)**：單進程共享 JIT 的 `eval_weights`（99 軸含威脅/王安全/空間）對局 SPSA 與 `L1→L2→400k` 驗證

@@ -56,3 +56,14 @@ tuner/tuned_*.py
 !search_param_tuning_runner.ipynb
 !tune_search/fishtest_spsa_colab_runner.ipynb
 ag-*.json
+
+# C++ engine (self-contained package; keep parity test references tracked)
+!cpp_engine/tests/*.txt
+cpp_engine/chess_cpp
+cpp_engine/chess_cpp.exe
+cpp_engine/chess_cpp_prof.exe
+cpp_engine/*.gcda
+cpp_engine/*.gcno
+cpp_engine/src/*.gcda
+cpp_engine/src/*.gcno
+cpp_engine/spsa_runs/

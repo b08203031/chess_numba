@@ -322,6 +322,9 @@ def _save_async_state(
         "log": str(log_path),
         "rng_state": _rng_state_to_json(optimizer.rng),
     }
+    mt_ms = int(getattr(args, "movetime_ms", 0) or 0)
+    if mt_ms > 0:
+        payload["movetime_ms"] = mt_ms
     save_json(path, payload)
 
 
@@ -376,15 +379,32 @@ def _run_async_hce_spsa(args) -> int:
         block_name = set_active_block(args.block)
     names = param_names()
 
+    backend_req = str(getattr(args, "backend", "auto") or "auto")
+    movetime_ms = int(getattr(args, "movetime_ms", 0) or 0)
+    cpp_exe_arg = str(getattr(args, "cpp_exe", "") or "").strip()
+    cpp_default_exe = ROOT / "cpp_engine" / ("chess_cpp.exe" if os.name == "nt" else "chess_cpp")
+    if backend_req == "auto":
+        cpp_ready = (
+            (ROOT / "cpp_engine" / "tools" / "cpp_match_backend.py").is_file()
+            and (Path(cpp_exe_arg).is_file() if cpp_exe_arg else cpp_default_exe.is_file())
+        )
+        backend = "cpp" if cpp_ready else "inprocess"
+    else:
+        backend = backend_req
+
     if args.smoke:
         args.iters = 4
         if not args.schedule_iterations:
             args.schedule_iterations = 8
-        args.nodes = 800
+        if not (backend == "cpp" and movetime_ms > 0):
+            args.nodes = 800
         args.concurrency = max(1, min(int(args.concurrency), 2))
         args.tt_mb = min(int(args.tt_mb), 2)
         args.checkpoint_every = 1
         args.log_every = 1
+
+    if backend == "cpp" and int(args.nodes) <= 0 and movetime_ms <= 0:
+        raise ValueError("--backend cpp requires --nodes > 0 and/or --movetime-ms > 0")
 
     args.concurrency = max(1, int(args.concurrency))
     args.tt_mb = max(1, int(args.tt_mb))
@@ -462,11 +482,6 @@ def _run_async_hce_spsa(args) -> int:
 
     from tune_eval_match.inprocess_match import (  # noqa: E402
         load_openings,
-        make_worker_pool,
-        play_match_pair,
-        set_eval_params,
-        verify_live_weights,
-        warmup_jit,
     )
 
     openings_path = Path(args.openings) if args.openings else None
@@ -474,62 +489,110 @@ def _run_async_hce_spsa(args) -> int:
     openings_seed = int(args.opening_seed) if int(args.opening_seed) != 20261119 else ASYNC_OPENING_SHUFFLE_SEED
     random.Random(openings_seed).shuffle(openings)
 
-    worker_pool = make_worker_pool(args.concurrency, tt_mb=args.tt_mb)
-    warmup_nodes = min(5000, max(1500, int(args.nodes)))
-    warmup_jit(worker_pool[0][0], nodes=warmup_nodes)
-    warmup_jit(worker_pool[0][1], nodes=min(1500, warmup_nodes))
-    for i, (wa, wb) in enumerate(worker_pool[1:], start=1):
-        print(f"[async-hce-spsa] touch worker {i + 1}/{args.concurrency}...", flush=True)
-        warmup_jit(wa, nodes=min(800, warmup_nodes))
-        warmup_jit(wb, nodes=min(800, warmup_nodes))
+    worker_pool = None
+    cpp_pool = None
+    cpp_format_overrides = None
+    play_match_pair = None
+    set_eval_params = None
+    log_backend = "inprocess"
 
-    if not args.no_verify:
-        if not verify_live_weights(worker_pool[0][0]):
-            print("ERROR: eval_weights mutation not visible to Numba — abort.", flush=True)
+    if backend == "cpp":
+        cpp_tools_dir = ROOT / "cpp_engine" / "tools"
+        if not (cpp_tools_dir / "cpp_match_backend.py").is_file():
+            raise FileNotFoundError(
+                f"C++ backend missing at {cpp_tools_dir}; ensure cpp_engine/ is present."
+            )
+        if str(cpp_tools_dir) not in sys.path:
+            sys.path.insert(0, str(cpp_tools_dir))
+        from cpp_match_backend import (  # noqa: E402
+            DEFAULT_ADJUDICATION as CPP_DEFAULT_ADJUDICATION,
+            CppWorkerPool,
+            format_overrides as cpp_format_overrides_fn,
+        )
+
+        cpp_format_overrides = cpp_format_overrides_fn
+        cpp_pool = CppWorkerPool(
+            concurrency=args.concurrency,
+            tt_mb=args.tt_mb,
+            threads=1,
+            exe_path=cpp_exe_arg or None,
+        )
+        if not args.no_verify and not cpp_pool.verify_live():
+            cpp_pool.close()
+            print("ERROR: C++ EvalWeights live mutation check failed — abort.", flush=True)
             return 2
-        set_eval_params(worker_pool[0][0], optimizer.current_params)
+        adjudicate = CPP_DEFAULT_ADJUDICATION if args.adjudicate else None
+        log_backend = "cpp_match_worker"
+    else:
+        from tune_eval_match.inprocess_match import (  # noqa: E402
+            make_worker_pool,
+            play_match_pair as _play_match_pair,
+            set_eval_params as _set_eval_params,
+            verify_live_weights,
+            warmup_jit,
+        )
 
-    adjudicate = {} if args.adjudicate else None
+        play_match_pair = _play_match_pair
+        set_eval_params = _set_eval_params
+        worker_pool = make_worker_pool(args.concurrency, tt_mb=args.tt_mb)
+        warmup_nodes = min(5000, max(1500, int(args.nodes)))
+        warmup_jit(worker_pool[0][0], nodes=warmup_nodes)
+        warmup_jit(worker_pool[0][1], nodes=min(1500, warmup_nodes))
+        for i, (wa, wb) in enumerate(worker_pool[1:], start=1):
+            print(f"[async-hce-spsa] touch worker {i + 1}/{args.concurrency}...", flush=True)
+            warmup_jit(wa, nodes=min(800, warmup_nodes))
+            warmup_jit(wb, nodes=min(800, warmup_nodes))
+
+        if not args.no_verify:
+            if not verify_live_weights(worker_pool[0][0]):
+                print("ERROR: eval_weights mutation not visible to Numba — abort.", flush=True)
+                return 2
+            set_eval_params(worker_pool[0][0], optimizer.current_params)
+        adjudicate = {} if args.adjudicate else None
+
     pairs_to_run = max(0, int(args.iters))
     target_iterations = optimizer.iteration + pairs_to_run
     checkpoint_every = max(1, int(args.checkpoint_every))
     log_every = max(1, int(args.log_every))
 
-    _append_jsonl(
-        log_path,
-        {
-            "event": "resume" if is_resume else "start",
-            "timestamp": time.time(),
-            "iteration": int(optimizer.iteration),
-            "backend": "inprocess",
-            "async_spsa": True,
-            "profile": block_name,
-            "block": block_name,
-            "params": list(names),
-            "games": 2,
-            "nodes": int(args.nodes),
-            "concurrency": int(args.concurrency),
-            "r_scale": float(optimizer.r_scale),
-            "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE,
-            "spsa_schedule": "fishtest_classic",
-            "schedule_total_pairs": int(optimizer.total_pairs),
-            "spsa_iteration": int(optimizer.spsa_iteration),
-            "total_pairs": int(optimizer.total_pairs),
-            "A_ratio": float(optimizer.A_ratio),
-            "A": float(optimizer.A),
-            "alpha": float(optimizer.alpha),
-            "gamma": float(optimizer.gamma),
-            "tt_mb": int(args.tt_mb),
-            "opening_seed": int(openings_seed),
-            "seed": int(args.seed),
-            "state": str(state_path),
-            "log": str(log_path),
-            "current_params": dict(optimizer.current_params),
-        },
+    start_record = {
+        "event": "resume" if is_resume else "start",
+        "timestamp": time.time(),
+        "iteration": int(optimizer.iteration),
+        "backend": log_backend,
+        "async_spsa": True,
+        "profile": block_name,
+        "block": block_name,
+        "params": list(names),
+        "games": 2,
+        "nodes": int(args.nodes),
+        "concurrency": int(args.concurrency),
+        "r_scale": float(optimizer.r_scale),
+        "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE,
+        "spsa_schedule": "fishtest_classic",
+        "schedule_total_pairs": int(optimizer.total_pairs),
+        "spsa_iteration": int(optimizer.spsa_iteration),
+        "total_pairs": int(optimizer.total_pairs),
+        "A_ratio": float(optimizer.A_ratio),
+        "A": float(optimizer.A),
+        "alpha": float(optimizer.alpha),
+        "gamma": float(optimizer.gamma),
+        "tt_mb": int(args.tt_mb),
+        "opening_seed": int(openings_seed),
+        "seed": int(args.seed),
+        "state": str(state_path),
+        "log": str(log_path),
+        "current_params": dict(optimizer.current_params),
+    }
+    if movetime_ms > 0:
+        start_record["movetime_ms"] = movetime_ms
+    _append_jsonl(log_path, start_record)
+    tc_str = f"nodes={args.nodes}" if movetime_ms <= 0 else (
+        f"movetime={movetime_ms}ms" if int(args.nodes) <= 0 else f"nodes={args.nodes},movetime={movetime_ms}ms"
     )
     print(
-        f"[async-hce-spsa] block={block_name} ({len(names)} params) "
-        f"pairs={pairs_to_run} schedule={optimizer.total_pairs} nodes={args.nodes} "
+        f"[async-hce-spsa] backend={log_backend} block={block_name} ({len(names)} params) "
+        f"pairs={pairs_to_run} schedule={optimizer.total_pairs} {tc_str} "
         f"c={args.concurrency} openings={len(openings)} r_scale={optimizer.r_scale} "
         f"adjudicate={bool(args.adjudicate)}",
         flush=True,
@@ -566,7 +629,6 @@ def _run_async_hce_spsa(args) -> int:
         )
 
     def _worker_loop(worker_id: int) -> None:
-        ctx_minus, ctx_plus = worker_pool[worker_id]
         while not stop_event.is_set():
             with state_lock:
                 if stop_event.is_set() or dispatched["count"] >= pairs_to_run:
@@ -578,23 +640,40 @@ def _run_async_hce_spsa(args) -> int:
                 probe = optimizer.sample_pair_probe(k_pair=pair_idx)
 
             t_pair = time.time()
+            pair_nodes = 0
+            pair_plies = None
             try:
-                set_eval_params(ctx_minus, probe["theta_minus"])
-                set_eval_params(ctx_plus, probe["theta_plus"])
-                pts_minus, pts_plus = play_match_pair(
-                    opening,
-                    ctx_minus,
-                    ctx_plus,
-                    nodes=int(args.nodes),
-                    adjudicate=adjudicate,
-                )
+                if cpp_pool is not None:
+                    worker = cpp_pool.workers[worker_id]
+                    ew_minus = cpp_format_overrides(EVAL_PARAM_INDEX, probe["theta_minus"])
+                    ew_plus = cpp_format_overrides(EVAL_PARAM_INDEX, probe["theta_plus"])
+                    pts_minus, pts_plus, g1_plies, g2_plies, pair_nodes, elapsed_pair = worker.play_pair(
+                        opening,
+                        ew_a=ew_minus,
+                        ew_b=ew_plus,
+                        nodes=int(args.nodes),
+                        movetime_ms=movetime_ms,
+                        adjudicate=adjudicate,
+                    )
+                    pair_plies = [int(g1_plies), int(g2_plies)]
+                else:
+                    ctx_minus, ctx_plus = worker_pool[worker_id]
+                    set_eval_params(ctx_minus, probe["theta_minus"])
+                    set_eval_params(ctx_plus, probe["theta_plus"])
+                    pts_minus, pts_plus = play_match_pair(
+                        opening,
+                        ctx_minus,
+                        ctx_plus,
+                        nodes=int(args.nodes),
+                        adjudicate=adjudicate,
+                    )
+                    elapsed_pair = time.time() - t_pair
             except Exception as exc:
                 stop_event.set()
                 tb = traceback.format_exc()
                 with state_lock:
                     errors.append((worker_id, pair_idx, exc, tb))
                 return
-            elapsed_pair = time.time() - t_pair
 
             penta_idx = min(4, max(0, int(round(pts_plus * 2.0))))
             penta = [1 if i == penta_idx else 0 for i in range(5)]
@@ -610,27 +689,30 @@ def _run_async_hce_spsa(args) -> int:
                 "worker_id": int(worker_id),
                 "elapsed_s": round(elapsed_pair, 4),
             }
+            if pair_plies is not None:
+                match_meta["nodes"] = int(pair_nodes)
+                match_meta["plies"] = pair_plies
 
             with state_lock:
                 step_record = optimizer.apply_pair_outcome(
                     probe, pts_plus, match_metadata=match_meta
                 )
-                _append_jsonl(
-                    log_path,
-                    {
-                        "event": "iteration",
-                        "timestamp": time.time(),
-                        "backend": "inprocess",
-                        "async_spsa": True,
-                        "profile": block_name,
-                        "block": block_name,
-                        "params": list(names),
-                        "games": 2,
-                        "nodes": int(args.nodes),
-                        "concurrency": int(args.concurrency),
-                        **step_record,
-                    },
-                )
+                iter_record = {
+                    "event": "iteration",
+                    "timestamp": time.time(),
+                    "backend": log_backend,
+                    "async_spsa": True,
+                    "profile": block_name,
+                    "block": block_name,
+                    "params": list(names),
+                    "games": 2,
+                    "nodes": int(args.nodes),
+                    "concurrency": int(args.concurrency),
+                    **step_record,
+                }
+                if movetime_ms > 0:
+                    iter_record["movetime_ms"] = movetime_ms
+                _append_jsonl(log_path, iter_record)
                 completed["count"] += 1
                 done_now = completed["count"]
                 recent_scores.append(step_record["score_plus"])
@@ -679,6 +761,8 @@ def _run_async_hce_spsa(args) -> int:
     finally:
         with state_lock:
             _persist_all()
+        if cpp_pool is not None:
+            cpp_pool.close()
 
     if errors:
         worker_id, pair_idx, exc, tb = errors[0]
@@ -711,6 +795,12 @@ def main(argv=None) -> int:
     # Async Fishtest SPSA options
     p.add_argument("--async-spsa", action="store_true",
                    help="Fishtest-style async pair-wise SPSA (1 color-swapped pair per update)")
+    p.add_argument("--backend", type=str, default="auto", choices=("auto", "cpp", "inprocess"),
+                   help="Match execution backend: auto (prefer cpp_engine when built, else Numba inprocess), cpp, or inprocess")
+    p.add_argument("--movetime-ms", type=int, default=0,
+                   help="Optional fixed movetime per move in ms (supported by --backend cpp; 0=disabled)")
+    p.add_argument("--cpp-exe", type=str, default="",
+                   help="Optional explicit path to chess_cpp executable (auto-detects cpp_engine/chess_cpp)")
     p.add_argument("--schedule-iterations", type=int, default=0,
                    help="Async SPSA schedule horizon N (keep fixed across --resume runs)")
     p.add_argument("--r-scale", type=float, default=1.5,

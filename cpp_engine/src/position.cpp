@@ -1,0 +1,496 @@
+#include "position.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <vector>
+
+#include "bitboard.h"
+#include "tables_generated.h"
+
+uint64_t CUCKOO_KEYS[CUCKOO_TABLE_SIZE];
+Move CUCKOO_MOVES[CUCKOO_TABLE_SIZE];
+
+namespace {
+
+using gen::CASTLING_RIGHTS_KEYS;
+using gen::EN_PASSANT_FILE_KEYS;
+using gen::PIECE_SQUARE_KEYS;
+using gen::PST_PACKED;
+using gen::SIDE_TO_MOVE_KEY;
+
+int CASTLING_UPDATE[64];
+Bitboard ADJACENT_SQ[64];
+
+inline void xor_hash_keys(int side, int pt, uint64_t diff, uint64_t& pawn_key, uint64_t& minor_key,
+                          uint64_t* np_key) {
+    if (pt == PAWN) {
+        pawn_key ^= diff;
+        return;
+    }
+    if (pt == KNIGHT || pt == BISHOP) minor_key ^= diff;
+    np_key[side] ^= diff;
+}
+
+inline void castle_rook_squares(int side, bool kingside, int& r_from, int& r_to) {
+    if (side == WHITE) {
+        r_from = kingside ? 7 : 0;
+        r_to = kingside ? 5 : 3;
+    } else {
+        r_from = kingside ? 63 : 56;
+        r_to = kingside ? 61 : 59;
+    }
+}
+
+}  // namespace
+
+void zobrist_init() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+
+    for (int sq = 0; sq < 64; ++sq) {
+        CASTLING_UPDATE[sq] = 15;
+        ADJACENT_SQ[sq] = 0;
+        if ((sq & 7) > 0) ADJACENT_SQ[sq] |= sq_bb(sq - 1);
+        if ((sq & 7) < 7) ADJACENT_SQ[sq] |= sq_bb(sq + 1);
+    }
+    CASTLING_UPDATE[0] -= WQ_CASTLE;
+    CASTLING_UPDATE[4] -= WK_CASTLE | WQ_CASTLE;
+    CASTLING_UPDATE[7] -= WK_CASTLE;
+    CASTLING_UPDATE[56] -= BQ_CASTLE;
+    CASTLING_UPDATE[60] -= BK_CASTLE | BQ_CASTLE;
+    CASTLING_UPDATE[63] -= BK_CASTLE;
+
+    // SF19 Cuckoo repetition tables (exact port of zobrist.py::_init_cuckoo_tables).
+    std::memset(CUCKOO_KEYS, 0, sizeof(CUCKOO_KEYS));
+    std::memset(CUCKOO_MOVES, 0, sizeof(CUCKOO_MOVES));
+    int count = 0;
+    for (int pc = 0; pc < 12; ++pc) {
+        const int pt = pc % 6;
+        if (pt == 0) continue;
+        for (int s1 = 0; s1 < 64; ++s1) {
+            const int r1 = s1 >> 3, f1 = s1 & 7;
+            for (int s2 = s1 + 1; s2 < 64; ++s2) {
+                const int r2 = s2 >> 3, f2 = s2 & 7;
+                const int dr = std::abs(r1 - r2), df = std::abs(f1 - f2);
+                bool ok = false;
+                if (pt == 1) ok = (dr == 2 && df == 1) || (dr == 1 && df == 2);
+                else if (pt == 2) ok = (dr == df);
+                else if (pt == 3) ok = (dr == 0 || df == 0);
+                else if (pt == 4) ok = (dr == df || dr == 0 || df == 0);
+                else ok = (dr <= 1 && df <= 1);
+                if (!ok) continue;
+
+                Move move = Move(s1 | (s2 << 6));
+                uint64_t key = PIECE_SQUARE_KEYS[pc][s1] ^ PIECE_SQUARE_KEYS[pc][s2] ^ SIDE_TO_MOVE_KEY;
+                size_t idx = size_t(key & CUCKOO_TABLE_MASK);
+                while (true) {
+                    std::swap(CUCKOO_KEYS[idx], key);
+                    std::swap(CUCKOO_MOVES[idx], move);
+                    if (move == 0) break;
+                    const size_t h1 = size_t(key & CUCKOO_TABLE_MASK);
+                    idx = (idx == h1) ? size_t((key >> 16) & CUCKOO_TABLE_MASK) : h1;
+                }
+                ++count;
+            }
+        }
+    }
+    if (count != 3668) {
+        std::fprintf(stderr, "Expected 3668 cuckoo entries, got %d\n", count);
+        std::abort();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FEN (fen_parser.py semantics, including castling/EP sanitisation)
+// ---------------------------------------------------------------------------
+bool Position::set_fen(const std::string& fen_str) {
+    std::memset(this, 0, sizeof(*this));
+    std::istringstream ss(fen_str);
+    std::vector<std::string> parts;
+    for (std::string tok; ss >> tok;) parts.push_back(tok);
+    if (parts.size() < 2) return false;
+
+    const std::string pieces_chars = "PNBRQKpnbrqk";
+    int rank = 7, file = 0;
+    for (char ch : parts[0]) {
+        if (ch == '/') {
+            --rank;
+            file = 0;
+        } else if (ch >= '1' && ch <= '8') {
+            file += ch - '0';
+        } else {
+            size_t idx = pieces_chars.find(ch);
+            if (idx == std::string::npos || rank < 0 || file > 7) return false;
+            pieces[idx] |= sq_bb(rank * 8 + file);
+            ++file;
+        }
+    }
+    side = parts[1] == "w" ? WHITE : BLACK;
+
+    auto has_piece = [&](int p, int sq) { return (pieces[p] >> sq) & 1ULL; };
+
+    int raw_castle = 0;
+    if (parts.size() > 2 && parts[2] != "-") {
+        for (char ch : parts[2]) {
+            if (ch == 'K') raw_castle |= WK_CASTLE;
+            if (ch == 'Q') raw_castle |= WQ_CASTLE;
+            if (ch == 'k') raw_castle |= BK_CASTLE;
+            if (ch == 'q') raw_castle |= BQ_CASTLE;
+        }
+    }
+    static const int REQ[4][5] = {{1, 5, 4, 3, 7}, {2, 5, 4, 3, 0}, {4, 11, 60, 9, 63}, {8, 11, 60, 9, 56}};
+    castling = 0;
+    for (const auto& r : REQ)
+        if ((raw_castle & r[0]) && has_piece(r[1], r[2]) && has_piece(r[3], r[4])) castling |= r[0];
+
+    Bitboard all = 0;
+    for (int p = 0; p < 12; ++p) all |= pieces[p];
+
+    ep = NO_SQ;
+    if (parts.size() > 3 && parts[3] != "-" && parts[3].size() == 2) {
+        int f = parts[3][0] - 'a', r = parts[3][1] - '1';
+        if (f >= 0 && f < 8 && r >= 0 && r < 8) {
+            int ep_idx = r * 8 + f;
+            int exp_rank = side == WHITE ? 5 : 2;
+            int step = side == WHITE ? -8 : 8;
+            int pushed_p = side == WHITE ? 6 : 0;
+            int cap_p = side == WHITE ? 0 : 6;
+            int pawn_sq = ep_idx + step;
+            bool has_cap = (f > 0 && has_piece(cap_p, pawn_sq - 1)) || (f < 7 && has_piece(cap_p, pawn_sq + 1));
+            if (r == exp_rank && has_piece(pushed_p, pawn_sq) && !((all >> ep_idx) & 1) &&
+                !((all >> (ep_idx - step)) & 1) && has_cap)
+                ep = ep_idx;
+        }
+    }
+
+    halfmove = 0;
+    if (parts.size() > 4) {
+        try {
+            int hm = std::stoi(parts[4]);
+            halfmove = hm < 0 ? 0 : (hm > 255 ? 255 : hm);
+        } catch (...) {
+        }
+    }
+
+    occ[WHITE] = pieces[0] | pieces[1] | pieces[2] | pieces[3] | pieces[4] | pieces[5];
+    occ[BLACK] = pieces[6] | pieces[7] | pieces[8] | pieces[9] | pieces[10] | pieces[11];
+    occ[2] = occ[WHITE] | occ[BLACK];
+    if (occ[WHITE] & occ[BLACK]) return false;
+
+    key = compute_hash();
+    pawn_key = minor_key = np_key[0] = np_key[1] = psqt = 0;
+    std::memset(mailbox, -1, sizeof(mailbox));
+    for (int p = 0; p < 12; ++p) {
+        int pt = p % 6, color = p < 6 ? WHITE : BLACK;
+        for (Bitboard b = pieces[p]; b; b &= b - 1) {
+            int sq = lsb(b);
+            mailbox[sq] = int8_t(p);
+            psqt += PST_PACKED[p][sq];
+            xor_hash_keys(color, pt, PIECE_SQUARE_KEYS[p][sq], pawn_key, minor_key, np_key);
+        }
+    }
+    return true;
+}
+
+std::string Position::fen() const {
+    const char* pc = "PNBRQKpnbrqk";
+    std::string s;
+    for (int r = 7; r >= 0; --r) {
+        int empty = 0;
+        for (int f = 0; f < 8; ++f) {
+            int p = mailbox[r * 8 + f];
+            if (p < 0) {
+                ++empty;
+                continue;
+            }
+            if (empty) s += char('0' + empty), empty = 0;
+            s += pc[p];
+        }
+        if (empty) s += char('0' + empty);
+        if (r) s += '/';
+    }
+    s += side == WHITE ? " w " : " b ";
+    std::string c;
+    if (castling & WK_CASTLE) c += 'K';
+    if (castling & WQ_CASTLE) c += 'Q';
+    if (castling & BK_CASTLE) c += 'k';
+    if (castling & BQ_CASTLE) c += 'q';
+    s += c.empty() ? "-" : c;
+    s += ' ';
+    s += ep == NO_SQ ? "-" : square_name(ep);
+    s += ' ' + std::to_string(halfmove) + " 1";
+    return s;
+}
+
+// compute_initial_hash (Polyglot-compatible; EP key only if capturable, STM key when WHITE).
+uint64_t Position::compute_hash() const {
+    uint64_t k = 0;
+    for (int p = 0; p < 12; ++p)
+        for (Bitboard b = pieces[p]; b; b &= b - 1) k ^= PIECE_SQUARE_KEYS[p][lsb(b)];
+    k ^= CASTLING_RIGHTS_KEYS[castling];
+    if (ep != NO_SQ) {
+        int ep_file = ep & 7, ep_rank = ep >> 3;
+        if ((side == WHITE && ep_rank == 5) || (side == BLACK && ep_rank == 2)) {
+            int pawn_sq = side == WHITE ? ep - 8 : ep + 8;
+            Bitboard our_pawns = side == WHITE ? pieces[0] : pieces[6];
+            Bitboard adj = 0;
+            if (ep_file > 0) adj |= sq_bb(pawn_sq - 1);
+            if (ep_file < 7) adj |= sq_bb(pawn_sq + 1);
+            if (our_pawns & adj) k ^= EN_PASSANT_FILE_KEYS[ep_file];
+        }
+    }
+    if (side == WHITE) k ^= SIDE_TO_MOVE_KEY;
+    return k;
+}
+
+// ---------------------------------------------------------------------------
+// make / unmake (board_operations.make_move_undo_raw / unmake_move_undo_raw)
+// ---------------------------------------------------------------------------
+MoveResult Position::make_move(Move m, UndoEntry& u) {
+    const int us = side, them = us ^ 1;
+    u.key = key;
+    u.pawn_key = pawn_key;
+    u.minor_key = minor_key;
+    u.np_key_w = np_key[WHITE];
+    u.np_key_b = np_key[BLACK];
+    u.psqt = psqt;
+    u.halfmove = halfmove;
+    u.castling = uint8_t(castling);
+    u.ep = uint8_t(ep);
+
+    const int from = move_from(m), to = move_to(m), flag = move_flag(m);
+    const int moving_idx = mailbox[from];
+    const int moving_pt = moving_idx - 6 * us;
+    const int cap_idx = mailbox[to];
+    int captured_pt = -1;
+
+    const Bitboard from_bit = sq_bb(from), to_bit = sq_bb(to), mask = from_bit | to_bit;
+    const uint64_t zdiff = PIECE_SQUARE_KEYS[moving_idx][from] ^ PIECE_SQUARE_KEYS[moving_idx][to];
+    key ^= zdiff;
+    pieces[moving_idx] ^= mask;
+    occ[us] ^= mask;
+    occ[2] ^= mask;
+    mailbox[from] = -1;
+    mailbox[to] = int8_t(moving_idx);
+    psqt = psqt - PST_PACKED[moving_idx][from] + PST_PACKED[moving_idx][to];
+    xor_hash_keys(us, moving_pt, zdiff, pawn_key, minor_key, np_key);
+
+    bool is_capture = false;
+    if (cap_idx >= 0) {
+        is_capture = true;
+        captured_pt = cap_idx - 6 * them;
+        const uint64_t ck = PIECE_SQUARE_KEYS[cap_idx][to];
+        pieces[cap_idx] &= ~to_bit;
+        occ[them] &= ~to_bit;
+        occ[2] ^= to_bit;
+        key ^= ck;
+        psqt -= PST_PACKED[cap_idx][to];
+        xor_hash_keys(them, captured_pt, ck, pawn_key, minor_key, np_key);
+    }
+
+    if (__builtin_expect(flag != FLAG_NORMAL, 0)) {
+        if (flag == FLAG_PROMOTION) {
+            const int promo_pt = move_promo(m) + 1;
+            const int promo_idx = us * 6 + promo_pt;
+            pieces[moving_idx] ^= to_bit;
+            pieces[promo_idx] |= to_bit;
+            mailbox[to] = int8_t(promo_idx);
+            const uint64_t from_k = PIECE_SQUARE_KEYS[moving_idx][to];
+            const uint64_t promo_k = PIECE_SQUARE_KEYS[promo_idx][to];
+            key ^= from_k ^ promo_k;
+            psqt = psqt - PST_PACKED[moving_idx][to] + PST_PACKED[promo_idx][to];
+            pawn_key ^= from_k;
+            xor_hash_keys(us, promo_pt, promo_k, pawn_key, minor_key, np_key);
+        } else if (flag == FLAG_EN_PASSANT) {
+            is_capture = true;
+            captured_pt = PAWN;
+            const int cap_pawn_idx = them * 6 + PAWN;
+            const int cap_sq = to + (us == BLACK ? 8 : -8);
+            const Bitboard cap_mask = sq_bb(cap_sq);
+            pieces[cap_pawn_idx] &= ~cap_mask;
+            occ[them] &= ~cap_mask;
+            occ[2] ^= cap_mask;
+            mailbox[cap_sq] = -1;
+            const uint64_t ep_k = PIECE_SQUARE_KEYS[cap_pawn_idx][cap_sq];
+            key ^= ep_k;
+            pawn_key ^= ep_k;
+            psqt -= PST_PACKED[cap_pawn_idx][cap_sq];
+        } else {  // FLAG_CASTLING
+            int r_from, r_to;
+            castle_rook_squares(us, to > from, r_from, r_to);
+            const int r_idx = us * 6 + ROOK;
+            const Bitboard r_mask = sq_bb(r_from) | sq_bb(r_to);
+            const uint64_t r_zdiff = PIECE_SQUARE_KEYS[r_idx][r_from] ^ PIECE_SQUARE_KEYS[r_idx][r_to];
+            pieces[r_idx] ^= r_mask;
+            occ[us] ^= r_mask;
+            occ[2] ^= r_mask;
+            mailbox[r_from] = -1;
+            mailbox[r_to] = int8_t(r_idx);
+            key ^= r_zdiff;
+            psqt = psqt - PST_PACKED[r_idx][r_from] + PST_PACKED[r_idx][r_to];
+            xor_hash_keys(us, ROOK, r_zdiff, pawn_key, minor_key, np_key);
+        }
+    }
+
+    if (castling) {
+        const int new_castle = castling & CASTLING_UPDATE[from] & CASTLING_UPDATE[to];
+        if (new_castle != castling) {
+            key ^= CASTLING_RIGHTS_KEYS[castling] ^ CASTLING_RIGHTS_KEYS[new_castle];
+            castling = new_castle;
+        }
+    }
+
+    int new_ep = NO_SQ;
+    if (moving_pt == PAWN) {
+        if (us == WHITE && to - from == 16 && (pieces[6] & ADJACENT_SQ[to]))
+            new_ep = from + 8;
+        else if (us == BLACK && from - to == 16 && (pieces[0] & ADJACENT_SQ[to]))
+            new_ep = from - 8;
+    }
+    if (ep != new_ep) {
+        if (ep != NO_SQ) key ^= EN_PASSANT_FILE_KEYS[ep & 7];
+        if (new_ep != NO_SQ) key ^= EN_PASSANT_FILE_KEYS[new_ep & 7];
+        ep = new_ep;
+    }
+
+    key ^= SIDE_TO_MOVE_KEY;
+    side = them;
+    halfmove = (moving_pt == PAWN || is_capture) ? 0 : halfmove + 1;
+
+    u.moving_pt = int8_t(moving_pt);
+    u.captured_pt = int8_t(captured_pt);
+    return {int8_t(moving_pt), int8_t(captured_pt)};
+}
+
+void Position::unmake_move(Move m, const UndoEntry& u) {
+    const int us = side ^ 1, opp = side;
+    const int from = move_from(m), to = move_to(m), flag = move_flag(m);
+    const Bitboard from_bit = sq_bb(from), to_bit = sq_bb(to), mask = from_bit | to_bit;
+    const int captured_pt = u.captured_pt;
+
+    if (__builtin_expect(flag == FLAG_NORMAL, 1)) {
+        const int moving_idx = us * 6 + u.moving_pt;
+        pieces[moving_idx] ^= mask;
+        occ[us] ^= mask;
+        occ[2] ^= mask;
+        mailbox[from] = int8_t(moving_idx);
+        mailbox[to] = -1;
+        if (captured_pt != -1) {
+            const int cap_idx = opp * 6 + captured_pt;
+            pieces[cap_idx] |= to_bit;
+            occ[opp] |= to_bit;
+            occ[2] ^= to_bit;
+            mailbox[to] = int8_t(cap_idx);
+        }
+    } else if (flag == FLAG_PROMOTION) {
+        const int pawn_idx = us * 6 + PAWN;
+        const int promo_idx = us * 6 + move_promo(m) + 1;
+        pieces[promo_idx] &= ~to_bit;
+        pieces[pawn_idx] |= from_bit;
+        occ[us] ^= mask;
+        occ[2] ^= captured_pt != -1 ? from_bit : mask;
+        mailbox[from] = int8_t(pawn_idx);
+        mailbox[to] = -1;
+        if (captured_pt != -1) {
+            const int cap_idx = opp * 6 + captured_pt;
+            pieces[cap_idx] |= to_bit;
+            occ[opp] |= to_bit;
+            mailbox[to] = int8_t(cap_idx);
+        }
+    } else {
+        const int moving_idx = us * 6 + u.moving_pt;
+        pieces[moving_idx] ^= mask;
+        occ[us] ^= mask;
+        occ[2] ^= mask;
+        mailbox[from] = int8_t(moving_idx);
+        mailbox[to] = -1;
+        if (flag == FLAG_EN_PASSANT) {
+            const int cap_pawn_idx = opp * 6 + PAWN;
+            const int cap_sq = to + (us == BLACK ? 8 : -8);
+            const Bitboard cap_mask = sq_bb(cap_sq);
+            pieces[cap_pawn_idx] |= cap_mask;
+            occ[opp] |= cap_mask;
+            occ[2] ^= cap_mask;
+            mailbox[cap_sq] = int8_t(cap_pawn_idx);
+        } else {  // FLAG_CASTLING
+            int r_from, r_to;
+            castle_rook_squares(us, to > from, r_from, r_to);
+            const int r_idx = us * 6 + ROOK;
+            const Bitboard r_mask = sq_bb(r_from) | sq_bb(r_to);
+            pieces[r_idx] ^= r_mask;
+            occ[us] ^= r_mask;
+            occ[2] ^= r_mask;
+            mailbox[r_to] = -1;
+            mailbox[r_from] = int8_t(r_idx);
+        }
+    }
+
+    side = us;
+    castling = u.castling;
+    ep = u.ep;
+    halfmove = u.halfmove;
+    key = u.key;
+    pawn_key = u.pawn_key;
+    minor_key = u.minor_key;
+    np_key[WHITE] = u.np_key_w;
+    np_key[BLACK] = u.np_key_b;
+    psqt = u.psqt;
+}
+
+// make_null_move: toggle side, clear EP, keep halfmove clock (Python semantics).
+void Position::make_null(UndoEntry& u) {
+    u.key = key;
+    u.ep = uint8_t(ep);
+    if (ep != NO_SQ) key ^= EN_PASSANT_FILE_KEYS[ep & 7];
+    key ^= SIDE_TO_MOVE_KEY;
+    side ^= 1;
+    ep = NO_SQ;
+}
+
+void Position::unmake_null(const UndoEntry& u) {
+    side ^= 1;
+    ep = u.ep;
+    key = u.key;
+}
+
+void Position::pack_game_state(uint64_t out[18]) const {
+    out[0] = uint64_t(side);
+    out[1] = uint64_t(castling);
+    out[2] = uint64_t(ep);
+    out[3] = uint64_t(halfmove);
+    out[4] = key;
+    out[5] = pawn_key;
+    out[6] = minor_key;
+    out[7] = np_key[WHITE];
+    out[8] = np_key[BLACK];
+    out[9] = psqt;
+    for (int i = 10; i < 18; ++i) out[i] = 0;
+    for (int sq = 0; sq < 64; ++sq) out[10 + sq / 8] |= uint64_t(uint8_t(mailbox[sq])) << (8 * (sq % 8));
+}
+
+std::string Position::verify_incremental() const {
+    Bitboard w = 0, b = 0;
+    for (int p = 0; p < 6; ++p) w |= pieces[p];
+    for (int p = 6; p < 12; ++p) b |= pieces[p];
+    if (w != occ[WHITE] || b != occ[BLACK] || (w | b) != occ[2] || (w & b)) return "occupancy";
+    uint64_t pk = 0, mk = 0, npk[2] = {0, 0}, ps = 0;
+    for (int sq = 0; sq < 64; ++sq) {
+        int p = -1;
+        for (int i = 0; i < 12; ++i)
+            if (pieces[i] & sq_bb(sq)) p = i;
+        if (p != mailbox[sq]) return "mailbox";
+        if (p >= 0) {
+            ps += PST_PACKED[p][sq];
+            xor_hash_keys(p < 6 ? WHITE : BLACK, p % 6, PIECE_SQUARE_KEYS[p][sq], pk, mk, npk);
+        }
+    }
+    if (compute_hash() != key) return "zobrist";
+    if (pk != pawn_key) return "pawn_key";
+    if (mk != minor_key) return "minor_key";
+    if (npk[0] != np_key[0] || npk[1] != np_key[1]) return "non_pawn_key";
+    if (ps != psqt) return "psqt";
+    return "";
+}
