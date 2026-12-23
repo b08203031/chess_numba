@@ -103,6 +103,13 @@ _ARRAY_PARAM_MAP: Dict[str, Tuple[str, Tuple[int, ...]]] = {
     "ROOK_ON_OPEN_EG": ("ROOK_ON_OPEN_FILE_BONUS", (1,)),
 }
 
+# Maps pawn PST relative-rank delta params -> (constants_attr_name, rel_rank)
+_PST_RANK_DELTA_MAP: Dict[str, Tuple[str, int]] = {
+    f"PAWN_PST_R{r}_{phase}_DELTA": (f"PST_{phase}", r)
+    for r in range(2, 7)
+    for phase in ("MG", "EG")
+}
+
 for _pt, _sym in enumerate(("P", "N", "B", "R", "Q")):
     _ARRAY_PARAM_MAP[f"THREAT_BY_MINOR_{_sym}_MG"] = ("THREAT_BY_MINOR", (_pt, 0))
     _ARRAY_PARAM_MAP[f"THREAT_BY_MINOR_{_sym}_EG"] = ("THREAT_BY_MINOR", (_pt, 1))
@@ -162,6 +169,11 @@ def build_constants_patch(
             cname, idx = _ARRAY_PARAM_MAP[pname]
             _ensure_const(cname)
             tuned_ns[cname][idx] = iv
+        elif pname in _PST_RANK_DELTA_MAP:
+            if iv != 0:
+                cname, rel_rank = _PST_RANK_DELTA_MAP[pname]
+                _ensure_const(cname)
+                tuned_ns[cname][0, rel_rank * 8 : (rel_rank + 1) * 8] += iv
         else:
             _ensure_const(pname)
             tuned_ns[pname] = iv

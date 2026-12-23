@@ -8,7 +8,7 @@
 ## 1. 為什麼使用單進程共享 JIT？
 
 * Numba `@njit` 會凍結模組層級的全域常數，若每回合重開 UCI 子進程將重新編譯或產生跨進程負擔。
-* `SearchContext.eval_weights`（長度 **`128`** 的 `np.int32[::1]` StructRef 欄位，`0..127` 全滿掛載）在 `nopython` 下為**即時可變陣列**；整個 SPSA 僅編譯一次機器碼，透過 `ThreadPoolExecutor` 平行進行換先對局（Numba 釋放 GIL），更新權重時同步使 `material_table` 與 `pawn_table` 失效（無過期快取殘留）。
+* `SearchContext.eval_weights`（長度 **`138`** 的 `np.int32[::1]` StructRef 欄位：`0..127` 原生 HCE 權重＋`128..137` 一般兵 `PST` 相對橫線 `rel_rank 2..6` MG/EG 偏移，預設全 `0`）在 `nopython` 下為**即時可變陣列**；整個 SPSA 僅編譯一次機器碼，透過 `ThreadPoolExecutor` 平行進行換先對局（Numba 釋放 GIL），更新權重時同步使 `material_table` 與 `pawn_table` 失效（無過期快取殘留）。
 
 ---
 
@@ -21,7 +21,7 @@
 
 ---
 
-## 3. 可調參數區塊 (`--block`) 與 `EVAL_PARAM_INDEX`（0..127 全滿）
+## 3. 可調參數區塊 (`--block`) 與 `EVAL_PARAM_INDEX`（0..137 全滿）
 
 所有參數預設值一律從現行 `chess_engine/classical/constants.py` **即時讀取**，並支援 `--params P1,P2,...` 自訂任意子集。
 
@@ -29,6 +29,8 @@
 
 | `--block` | 維度 | 內容說明 |
 | :--- | ---: | :--- |
+| **`pawn_advance_v1`** | 12 | **兵推進特化正交包（已完成健檢與粗調管線驗證）**：`PAWN_PST_R2..R4_{MG,EG}_DELTA`（6）＋ `PASSED_RANK3_EG` ＋ `PASSED_RANK4..5_{MG,EG}` ＋ `PASSED_RANK6_EG`（6）；剔除 `r=+1.0000` 共線 `PAWN_PST_R6_*`、`r=+0.76..0.84` 重疊 `PAWN_PST_R5_*` 與稀疏 `PASSED_RANK6_MG`（1.2%）。1,600 盤健檢：`total_RMS=7.56 cp`、`std±c=1.60–2.75 cp`、`maxVar=13.2%`、`medCov=24.5%`、`0` 炸彈／死軸／緊邊界（匯出時非零 delta 直接折回 `PST_MG`/`PST_EG`） |
+| **`pawn_rank_pst`** | 10 | 一般兵相對橫線 `rel_rank 2..6`（棋盤第 3–7 線，錨定第 2 線為 `0`）MG/EG 偏移；1,600 盤健檢：`total_RMS=8.02 cp`、`maxVar=19.3%`、`0/0/0` 警示 |
 | **`threats_core_v1`** | 15 | **Round 2 目前主跑（無離散炸彈）**：從乾淨基準 `cf2579b` 起跑之中殘局高覆蓋率威脅項（排除 `<0.5 cp` 冷門項與 `THREAT_RESTRICTED_PIECE_*`；建議 `100k nodes`） |
 | **`endgame_passed_clean`** | 12 | **Round 2 下一輪候選（無離散炸彈）**：去除 8 顆小整數乘數炸彈後的通路兵 Rank 3–6、File Bonus 與殘局主動權 |
 | **`ks_danger_v2`** | 12 | **Round 2 已驗證平頂結案（不採用）**：王安全非線性內部係數＋ `KING_DANGER_OUT_MG_NUM` 錨點（`11,899` 對 `χ²/dof=0.83`，5,238 局合併 `+0.43 ± 5.01 Elo`，詳見 §6） |

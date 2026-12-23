@@ -176,6 +176,17 @@ ALL_PARAM_SPECS: Dict[str, ParamSpec] = {
     "INITIATIVE_OFFSET_EG": (-48, -120, 0, 6, 1.5),
     "INITIATIVE_PASSED_WEIGHT_EG": (7, 0, 30, 2, 1.5),
     "INITIATIVE_PAWN_WEIGHT_EG": (4, 0, 25, 2, 1.5),
+    # --- Pawn PST relative-rank deltas (128..137; rel_rank 2..6 = chess ranks 3..7) ---
+    "PAWN_PST_R2_MG_DELTA": (0, -25, 25, 3, 1.5),
+    "PAWN_PST_R2_EG_DELTA": (0, -25, 25, 3, 1.5),
+    "PAWN_PST_R3_MG_DELTA": (0, -30, 30, 3, 1.5),
+    "PAWN_PST_R3_EG_DELTA": (0, -30, 30, 4, 1.5),
+    "PAWN_PST_R4_MG_DELTA": (0, -35, 35, 4, 1.5),
+    "PAWN_PST_R4_EG_DELTA": (0, -40, 40, 5, 1.5),
+    "PAWN_PST_R5_MG_DELTA": (0, -50, 50, 6, 1.5),
+    "PAWN_PST_R5_EG_DELTA": (0, -60, 60, 7, 1.5),
+    "PAWN_PST_R6_MG_DELTA": (0, -70, 70, 10, 1.5),
+    "PAWN_PST_R6_EG_DELTA": (0, -80, 80, 10, 1.5),
 }
 
 
@@ -523,8 +534,58 @@ BLOCK_MATERIAL_IMB_V2 = _block_with_overrides(
     },
 )
 
+BLOCK_PAWN_RANK_PST = _block([
+    "PAWN_PST_R2_MG_DELTA",
+    "PAWN_PST_R2_EG_DELTA",
+    "PAWN_PST_R3_MG_DELTA",
+    "PAWN_PST_R3_EG_DELTA",
+    "PAWN_PST_R4_MG_DELTA",
+    "PAWN_PST_R4_EG_DELTA",
+    "PAWN_PST_R5_MG_DELTA",
+    "PAWN_PST_R5_EG_DELTA",
+    "PAWN_PST_R6_MG_DELTA",
+    "PAWN_PST_R6_EG_DELTA",
+])
+
+# Curated 12-dim orthogonal pawn advancement block (ranks 3-5 general PST deltas
+# + passed-pawn ranks 4-7; drops PAWN_PST_R6_* which are r=+1.0000 collinear with
+# PASSED_RANK6_*, PAWN_PST_R5_* which are r=+0.76..0.84 with PASSED_RANK5_*, and
+# sparse PASSED_RANK6_MG with 1.2% coverage).
+BLOCK_PAWN_ADVANCE_V1 = _block_with_overrides(
+    [
+        "PAWN_PST_R2_MG_DELTA",
+        "PAWN_PST_R2_EG_DELTA",
+        "PAWN_PST_R3_MG_DELTA",
+        "PAWN_PST_R3_EG_DELTA",
+        "PAWN_PST_R4_MG_DELTA",
+        "PAWN_PST_R4_EG_DELTA",
+        "PASSED_RANK3_EG",
+        "PASSED_RANK4_MG",
+        "PASSED_RANK4_EG",
+        "PASSED_RANK5_MG",
+        "PASSED_RANK5_EG",
+        "PASSED_RANK6_EG",
+    ],
+    overrides={
+        "PAWN_PST_R2_MG_DELTA": (-20, 20, 2),
+        "PAWN_PST_R2_EG_DELTA": (-25, 25, 3),
+        "PAWN_PST_R3_MG_DELTA": (-25, 25, 3),
+        "PAWN_PST_R3_EG_DELTA": (-30, 30, 3),
+        "PAWN_PST_R4_MG_DELTA": (-35, 35, 4),
+        "PAWN_PST_R4_EG_DELTA": (-40, 40, 4),
+        "PASSED_RANK3_EG": (0, 75, 5),
+        "PASSED_RANK4_MG": (5, 80, 7),
+        "PASSED_RANK4_EG": (5, 110, 7),
+        "PASSED_RANK5_MG": (20, 160, 10),
+        "PASSED_RANK5_EG": (20, 180, 9),
+        "PASSED_RANK6_EG": (30, 220, 6),
+    },
+)
+
 BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
     "material_imb_v2": BLOCK_MATERIAL_IMB_V2,
+    "pawn_advance_v1": BLOCK_PAWN_ADVANCE_V1,
+    "pawn_rank_pst": BLOCK_PAWN_RANK_PST,
     "ks_danger_v2": BLOCK_KS_DANGER_V2,
     "threats_core_v1": BLOCK_THREATS_CORE_V1,
     "endgame_passed_clean": BLOCK_ENDGAME_PASSED_CLEAN,
@@ -550,6 +611,8 @@ BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
 
 BLOCK_ORDER = (
     "material_imb_v2",
+    "pawn_advance_v1",
+    "pawn_rank_pst",
     "ks_danger_v2",
     "threats_core_v1",
     "endgame_passed_clean",

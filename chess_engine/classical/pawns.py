@@ -103,6 +103,7 @@ _EW_BP_BONUS_MG, _EW_BP_BONUS_EG = 115, 116
 _EW_BP_SCALE_MG, _EW_BP_SCALE_EG = 117, 118
 _EW_ROOK_SEMI_MG, _EW_ROOK_SEMI_EG = 119, 120
 _EW_ROOK_OPEN_MG, _EW_ROOK_OPEN_EG = 121, 122
+_EW_PAWN_PST_R_BASE = 128
 _DEFAULT_COORD_EW = np.ascontiguousarray(default_eval_weights(_classical_constants), dtype=np.int32)
 
 
@@ -155,8 +156,9 @@ def _evaluate_side_shield_ptr(pb_ptr, king_sq, color, cr_int, ks_flag, qs_flag, 
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True)
-def _evaluate_side_pawns(friendly_pawns, enemy_pawns, enemy_double_attacks, is_white):
+def _evaluate_side_pawns(friendly_pawns, enemy_pawns, enemy_double_attacks, is_white, ew_ptr):
     """Evaluate pawn structure terms, passed-pawn mask, and attack span for one color."""
+    ew = int_to_ptr(ew_ptr, np.int32)
     mg_score = eg_score = np.int32(0)
     passed = attacks_span = np.uint64(0)
     enemy_side = 1 if is_white else 0
@@ -166,6 +168,10 @@ def _evaluate_side_pawns(friendly_pawns, enemy_pawns, enemy_double_attacks, is_w
         sq = get_lsb_index(temp)
         rank, file_idx = sq >> 3, sq & 7
         rel_rank = rank if is_white else (7 - rank)
+        if rel_rank >= 2 and rel_rank <= 6:
+            pr_idx = _EW_PAWN_PST_R_BASE + (rel_rank - 2) * 2
+            mg_score += ew[pr_idx]
+            eg_score += ew[pr_idx + 1]
         fwd_sq = (sq + 8) if is_white else (sq - 8)
         back_sq = (sq - 8) if is_white else (sq + 8)
 
@@ -236,8 +242,8 @@ def _evaluate_pawn_structure_core_ptr(pb_ptr, castling_rights, ew_ptr):
     w_datt = ((white_pawns & NOT_A_FILE) << np.uint64(7)) & ((white_pawns & NOT_H_FILE) << np.uint64(9))
     b_datt = ((black_pawns & NOT_A_FILE) >> np.uint64(9)) & ((black_pawns & NOT_H_FILE) >> np.uint64(7))
 
-    w_mg, w_eg, w_passed, w_proj = _evaluate_side_pawns(white_pawns, black_pawns, b_datt, True)
-    b_mg, b_eg, b_passed, b_proj = _evaluate_side_pawns(black_pawns, white_pawns, w_datt, False)
+    w_mg, w_eg, w_passed, w_proj = _evaluate_side_pawns(white_pawns, black_pawns, b_datt, True, ew_ptr)
+    b_mg, b_eg, b_passed, b_proj = _evaluate_side_pawns(black_pawns, white_pawns, w_datt, False, ew_ptr)
 
     cr_int = int(castling_rights)
     w_mgs, w_egs = _evaluate_side_shield_ptr(pb_ptr, w_ksq, 0, cr_int, 1, 2, 6, 2, ew_ptr)

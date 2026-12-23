@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 from chess_engine.classical import constants as C
 from chess_engine.classical.engine_types import create_default_search_context
 from chess_engine.classical.evaluation import (
+    _evaluate_king_pawn_endgame,
     _evaluate_position_jit,
     _pack_swar_i32,
     _unpack_swar,
@@ -42,6 +43,16 @@ from tune_eval_match.eval_weights import (
     EW_LONG_DIAGONAL_BISHOP_MG,
     EW_MINOR_BEHIND_PAWN_EG,
     EW_MINOR_BEHIND_PAWN_MG,
+    EW_PAWN_PST_R2_EG_DELTA,
+    EW_PAWN_PST_R2_MG_DELTA,
+    EW_PAWN_PST_R3_EG_DELTA,
+    EW_PAWN_PST_R3_MG_DELTA,
+    EW_PAWN_PST_R4_EG_DELTA,
+    EW_PAWN_PST_R4_MG_DELTA,
+    EW_PAWN_PST_R5_EG_DELTA,
+    EW_PAWN_PST_R5_MG_DELTA,
+    EW_PAWN_PST_R6_EG_DELTA,
+    EW_PAWN_PST_R6_MG_DELTA,
     EW_REACHABLE_OUTPOST_EG,
     EW_REACHABLE_OUTPOST_MG,
     EW_ROOK_ON_OPEN_EG,
@@ -111,13 +122,16 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
             self.assertEqual((int(umg), int(ueg)), (mg, eg))
 
     def test_eval_weights_128_slots_and_default_parity(self):
-        self.assertEqual(EW_SIZE, 128)
-        self.assertEqual(len(EVAL_PARAM_INDEX), 128)
-        self.assertEqual(set(EVAL_PARAM_INDEX.values()), set(range(128)))
+        self.assertEqual(EW_SIZE, 138)
+        self.assertEqual(len(EVAL_PARAM_INDEX), 138)
+        self.assertEqual(set(EVAL_PARAM_INDEX.values()), set(range(138)))
         self.assertEqual(set(ALL_PARAM_SPECS.keys()), set(EVAL_PARAM_INDEX.keys()))
 
         w = default_eval_weights()
-        self.assertEqual(len(w), 128)
+        self.assertEqual(len(w), 138)
+        for r in range(2, 7):
+            self.assertEqual(int(w[EVAL_PARAM_INDEX[f"PAWN_PST_R{r}_MG_DELTA"]]), 0)
+            self.assertEqual(int(w[EVAL_PARAM_INDEX[f"PAWN_PST_R{r}_EG_DELTA"]]), 0)
         for pname in BLOCKS["hce_core_async"]:
             spec = get_spec(pname)
             self.assertEqual(spec.canonical_r_end, ASYNC_CANONICAL_R_END)
@@ -418,11 +432,130 @@ class TestAsyncHCESPSAAndEvalExpansion(unittest.TestCase):
             self.assertEqual(cons["meta_latest_significant_params"][names[0]], cons["meta_latest_params"][names[0]])
             self.assertEqual(cons["meta_latest_significant_params"][names[1]], spec1.default)
 
+    def test_pawn_pst_rank_deltas_live_symmetry_parity_and_export(self):
+        ctx = create_default_search_context(tt_mb=1)
+        # 1. Live effect + immediate pawn_table cache invalidation via set_eval_params (all ranks 2..6 MG/EG)
+        # Non-K+P position containing White pawns on relative ranks 2,3,4,5,6 (ranks 3..7: c3, d4, e5, f6, g7)
+        fen_all = "3rk3/6P1/5P2/4P3/3P4/2P5/8/3RK3 w - - 0 30"
+        pb, ob, gs = parse_fen(fen_all)
+        slot_pairs = [
+            ("PAWN_PST_R2_MG_DELTA", "PAWN_PST_R2_EG_DELTA", EW_PAWN_PST_R2_MG_DELTA, EW_PAWN_PST_R2_EG_DELTA),
+            ("PAWN_PST_R3_MG_DELTA", "PAWN_PST_R3_EG_DELTA", EW_PAWN_PST_R3_MG_DELTA, EW_PAWN_PST_R3_EG_DELTA),
+            ("PAWN_PST_R4_MG_DELTA", "PAWN_PST_R4_EG_DELTA", EW_PAWN_PST_R4_MG_DELTA, EW_PAWN_PST_R4_EG_DELTA),
+            ("PAWN_PST_R5_MG_DELTA", "PAWN_PST_R5_EG_DELTA", EW_PAWN_PST_R5_MG_DELTA, EW_PAWN_PST_R5_EG_DELTA),
+            ("PAWN_PST_R6_MG_DELTA", "PAWN_PST_R6_EG_DELTA", EW_PAWN_PST_R6_MG_DELTA, EW_PAWN_PST_R6_EG_DELTA),
+        ]
+        # Warm pawn_table with defaults
+        ctx.eval_weights[:] = default_eval_weights()
+        ctx.pawn_table_keys.fill(np.uint64(0xFFFFFFFFFFFFFFFF))
+        base_all = int(_evaluate_position_jit(pb, ob, gs, False, ctx)[0])
+        for mg_name, eg_name, mg_slot, eg_slot in slot_pairs:
+            ctx.eval_weights[:] = default_eval_weights()
+            set_eval_params(ctx, {mg_name: 15, eg_name: 15})
+            self.assertEqual(int(ctx.eval_weights[mg_slot]), 15)
+            self.assertEqual(int(ctx.eval_weights[eg_slot]), 15)
+            sc_after = int(_evaluate_position_jit(pb, ob, gs, False, ctx)[0])
+            self.assertNotEqual(sc_after, base_all, msg=f"{mg_name}/{eg_name} did not affect eval")
+
+        # 2. Color mirror symmetry with non-zero PAWN_PST_R*_DELTA
+        deltas = {
+            "PAWN_PST_R2_MG_DELTA": 4,
+            "PAWN_PST_R2_EG_DELTA": -3,
+            "PAWN_PST_R3_MG_DELTA": 7,
+            "PAWN_PST_R3_EG_DELTA": 5,
+            "PAWN_PST_R4_MG_DELTA": -6,
+            "PAWN_PST_R4_EG_DELTA": 9,
+            "PAWN_PST_R5_MG_DELTA": 11,
+            "PAWN_PST_R5_EG_DELTA": 13,
+            "PAWN_PST_R6_MG_DELTA": 17,
+            "PAWN_PST_R6_EG_DELTA": -8,
+        }
+        sym_fens = [
+            "r2q1rk1/pp2bppp/2n1bn2/2ppP3/3P4/2P2N2/PP3PPP/RNBQ1RK1 w - - 0 10",
+            "3rk3/p5P1/4p3/3P4/2p5/8/5PPP/3RK3 w - - 0 32",
+            "6k1/5P2/8/3p4/4P3/8/2p5/6K1 w - - 0 40",
+        ]
+        ctx.eval_weights[:] = default_eval_weights()
+        set_eval_params(ctx, deltas)
+        for fen in sym_fens:
+            p1, o1, g1 = parse_fen(fen)
+            p2, o2, g2 = parse_fen(_mirror_fen(fen))
+            s1 = int(_evaluate_position_jit(p1, o1, g1, False, ctx)[0])
+            s2 = int(_evaluate_position_jit(p2, o2, g2, False, ctx)[0])
+            self.assertEqual(s1, s2, msg=f"Mirror mismatch under pawn PST deltas on {fen}")
+
+        # 3. Exact algebraic parity vs shifting game_state[PSQT_SCORE_INDEX] (non-K+P middlegame/endgame)
+        fen_mg = "r1bq1rk1/pp3ppp/2n1pn2/2ppP3/3P4/2PB1N2/PP3PPP/RNBQ1RK1 w - - 0 8"
+        pm, om, gm = parse_fen(fen_mg)
+        gm_shifted = gm.copy()
+        d_mg = d_eg = 0
+        for r in range(2, 7):
+            w_cnt = int(chess.popcount(int(pm[0]) & (0xFF << (r * 8))))
+            b_r = 7 - r
+            b_cnt = int(chess.popcount(int(pm[6]) & (0xFF << (b_r * 8))))
+            net = w_cnt - b_cnt
+            d_mg += net * deltas[f"PAWN_PST_R{r}_MG_DELTA"]
+            d_eg += net * deltas[f"PAWN_PST_R{r}_EG_DELTA"]
+        psqt_p = np.uint64(gm[C.PSQT_SCORE_INDEX])
+        psqt_mg = int(np.int32(np.uint32(psqt_p)))
+        psqt_eg = int(np.int32(np.uint32((psqt_p + np.uint64(0x80000000)) >> np.uint64(32))))
+        gm_shifted[C.PSQT_SCORE_INDEX] = np.uint64(((psqt_eg + d_eg) << 32) + (psqt_mg + d_mg) & 0xFFFFFFFFFFFFFFFF)
+        ctx.eval_weights[:] = default_eval_weights()
+        set_eval_params(ctx, deltas)
+        sc_ew = int(_evaluate_position_jit(pm, om, gm, False, ctx)[0])
+        ctx.eval_weights[:] = default_eval_weights()
+        set_eval_params(ctx, {k: 0 for k in deltas})
+        sc_psqt = int(_evaluate_position_jit(pm, om, gm_shifted, False, ctx)[0])
+        self.assertEqual(sc_ew, sc_psqt)
+
+        # 4. King+Pawn endgame exact parity: zero double-counting, MG delta ignored, Black sign exact
+        fen_kp = "7k/8/8/3P4/8/2p5/8/K7 w - - 0 40"  # White d5 (rel_rank 4), Black c3 (rel_rank 5)
+        pk, ok, gk = parse_fen(fen_kp)
+        ctx.eval_weights[:] = default_eval_weights()
+        set_eval_params(ctx, {k: 0 for k in deltas})
+        kp_raw_base = int(_evaluate_king_pawn_endgame(pk, ok, gk, 0, ctx)[0])
+        kp_base = int(_evaluate_position_jit(pk, ok, gk, False, ctx)[0])
+        set_eval_params(ctx, {"PAWN_PST_R4_MG_DELTA": 25, "PAWN_PST_R5_MG_DELTA": -20})
+        self.assertEqual(int(_evaluate_king_pawn_endgame(pk, ok, gk, 0, ctx)[0]), kp_raw_base)
+        self.assertEqual(int(_evaluate_position_jit(pk, ok, gk, False, ctx)[0]), kp_base)
+        set_eval_params(ctx, {"PAWN_PST_R4_EG_DELTA": 11, "PAWN_PST_R5_EG_DELTA": 4})
+        self.assertEqual(int(_evaluate_king_pawn_endgame(pk, ok, gk, 0, ctx)[0]) - kp_raw_base, 11 - 4)
+        kp_eg = int(_evaluate_position_jit(pk, ok, gk, False, ctx)[0])
+        gk_shifted = gk.copy()
+        k_psqt = np.uint64(gk[C.PSQT_SCORE_INDEX])
+        k_mg = int(np.int32(np.uint32(k_psqt)))
+        k_eg = int(np.int32(np.uint32((k_psqt + np.uint64(0x80000000)) >> np.uint64(32))))
+        gk_shifted[C.PSQT_SCORE_INDEX] = np.uint64(((k_eg + (11 - 4)) << 32) + k_mg & 0xFFFFFFFFFFFFFFFF)
+        ctx.eval_weights[:] = default_eval_weights()
+        set_eval_params(ctx, {k: 0 for k in deltas})
+        self.assertEqual(kp_eg, int(_evaluate_position_jit(pk, ok, gk_shifted, False, ctx)[0]))
+
+        # 5. export_constants folds non-zero deltas into PST_MG[0]/PST_EG[0] ranks 2..6 only
+        zero_patch = {k: 0 for k in deltas}
+        _u0, _s0, ch0 = build_constants_patch(zero_patch)
+        self.assertEqual(ch0, [])
+        updated_src, snippet_src, changed = build_constants_patch(deltas)
+        self.assertEqual(set(changed), {"PST_MG", "PST_EG"})
+        self.assertIn("PST_MG =", snippet_src)
+        self.assertIn("PST_EG =", snippet_src)
+        ns = {"np": np}
+        exec(updated_src, ns)
+        for r in range(8):
+            sl = slice(r * 8, (r + 1) * 8)
+            exp_mg = C.PST_MG[0, sl] + (deltas[f"PAWN_PST_R{r}_MG_DELTA"] if 2 <= r <= 6 else 0)
+            exp_eg = C.PST_EG[0, sl] + (deltas[f"PAWN_PST_R{r}_EG_DELTA"] if 2 <= r <= 6 else 0)
+            np.testing.assert_array_equal(ns["PST_MG"][0, sl], exp_mg)
+            np.testing.assert_array_equal(ns["PST_EG"][0, sl], exp_eg)
+        np.testing.assert_array_equal(ns["PST_MG"][1:], C.PST_MG[1:])
+        np.testing.assert_array_equal(ns["PST_EG"][1:], C.PST_EG[1:])
+
     def test_round2_clean_blocks_and_block_scoped_overrides(self):
         expected_dims = {
             "ks_danger_v2": 12,
             "threats_core_v1": 15,
             "endgame_passed_clean": 12,
+            "pawn_rank_pst": 10,
+            "pawn_advance_v1": 12,
         }
         try:
             for bname, dim in expected_dims.items():
