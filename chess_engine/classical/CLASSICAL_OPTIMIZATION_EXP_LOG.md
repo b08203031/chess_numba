@@ -2066,4 +2066,34 @@
 * **本機 `500ms` 複驗最終結果**（[`500ms_threats_v1_vs_cf2579b.pgn`](../../tournament_analysis/500ms_threats_v1_vs_cf2579b.pgn), `exp/threats-v1-vs-cf2579b` / `053a8b2`, 1T, TT 64MB）：**4,000 局（2,000 pairs）**，`630W-2735D-635L`（`49.94%`），**`-0.43 ± 5.80 Elo`**，`Penta=[40, 421, 1085, 412, 42]`，`LLR[0,+5]=-1.67`、`LLR[0,+10]=-6.20`（H0❌）、`[-3,+3]=-0.30`、`[-5,0]=+1.18`（NPS `939,682` vs `939,671`，深度 `22.05` vs `22.04`）。
 * **跨時控合併**（`200k` 2,000 局 + `500ms` 4,000 局 = **6,000 局 / 3,000 pairs**）：Pooled `Penta=[70, 651, 1562, 650, 67]`（`49.94%`），**`IVW Elo = -0.41 ± 4.86 Elo`**（`Cochran Q = 0.000, df=1, p=0.9872`），Pooled `LLR[0,+5]=-2.34`、`LLR[0,+10]=-8.71`（H0❌）→ **正式結案棄用，不合併**。
 
+---
+
+## 2026-12-22 ~ 2026-12-23：`material_imb_v2_n100k`（12 維）Async SPSA 與 `iter=6566` Omnibus 峰值（✅ 接納並同步 `classical_old/`）
+
+### 1. SPSA 訓練摘要（`fishtest_hce_spsa_colab_runner.ipynb` / `spsa_log (5).jsonl`）
+* **設定**：`block=material_imb_v2`（12 維）、`nodes=100,000`、`r_scale=1.5`、`A_ratio=0.1`、`concurrency=8`、`tt_mb=16`、`schedule=15,000 pairs`（實收 `14,967` 筆更新）。
+* **關鍵節點**：
+  * `iter=6566`（有效 Omnibus 最高點，排除 `iter=10` 極早期樣本雜訊）：**`χ²=24.52 (dof=12, ratio=2.0435, p=0.01726)`**；`IMBALANCE_SCALE_MG (+2.90)`、`TEMPO_BONUS (+2.27)`、`MAT_N_EG (-1.97)`、`INITIATIVE_OFFSET_EG (+1.75)`。
+  * `iter=10,360`（中期快照，`5295db3`）：`χ²=13.77 (ratio=1.15, p=0.3155)`、`half_split_r=-0.133`。
+  * `iter=15,000`（終點）：`χ²=16.08 (ratio=1.3402, p=0.1875)`；後半段 `MAT_Q_EG` 單獨拉升至 `1340 (+18)`（`dz_H1=+0.25, dz_H2=+2.50`）。
+
+### 2. 三場獨立隔離對戰總表（全部 vs Plan B 基準 `classical_old/`）
+
+| 候選版本 | 環境 / PGN | 局數（pairs） | W-D-L（勝率 / 淨勝） | Penta `[LL,LD,DD/WL,WD,WW]` | Elo ± 95% CI（penta） | 多視窗 SPRT LLR | 結論 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
+| **`10,360` latest** (`5295db3`, 12 軸) | Colab `500ms × 2T, 64MB`（[`material_imb_v2_10360_vs_old_500ms.pgn`](../../tournament_analysis/material_imb_v2_10360_vs_old_500ms.pgn)） | 6,000 (3,000) | `999-4035-966` (`50.28%` / `+33`) | `[62, 625, 1594, 656, 63]` | **`+1.91 ± 4.79`** (`[-2.88, +6.70]`) | `[-5,0]=+3.693` **H1✅**、`[-3,+3]=+1.920`、`[0,+5]=-0.493`、`[0,+10]=-5.170` H0❌ | ✅ 確認非退步、微幅正向 |
+| `15,000` latest (12 軸，中途停) | 本機 `500ms × 1T, 64MB`（[`500ms_material_imb_v2_15k_vs_old.pgn`](../../tournament_analysis/500ms_material_imb_v2_15k_vs_old.pgn)） | 480 (240) | `67-341-72` (`49.48%` / `-5`) | `[6, 48, 135, 47, 4]` | `-3.62 ± 16.49` | `[-5,0]=-0.079`、`[0,+5]=-0.434` | ⏸ 樣本小且含 H2 `MAT_Q_EG +18` 漂移 |
+| **`iter=6566` Omnibus 峰值** (11 軸變動) | 本機 `500ms × 1T, 64MB`（[`500ms_material_imb_v2_omnibus6566_vs_old.pgn`](../../tournament_analysis/500ms_material_imb_v2_omnibus6566_vs_old.pgn)） | **2,000 (1,000)** | **`328-1388-284`** (`51.10%` / `+44`) | **`[12, 198, 548, 218, 24]`** | **`+7.64 ± 8.05`** (`[-0.40, +15.70]`) | `[-5,0]=+3.011` **H1✅**、`[-3,+3]=+2.723`、`[0,+5]=+1.527`、`[0,+10]=+1.570` | **✅ 接納並同步 `classical_old/`** |
+
+* **四分位穩定性**：
+  * `10,360`（6,000 局）：`[50.97%, 49.70%, 50.40%, 50.03%]`（白 `53.60%` / 黑 `46.95%`）。
+  * `iter=6566`（2,000 局）：`[50.00%, 51.10%, 51.70%, 51.60%]`（白 `55.00%` / 黑 `47.20%`）。
+* **已接納並同步至 `classical_old/constants.py` 的 11 個常數**（`IMBALANCE_SCALE_EG` 維持 `80`）：
+  * `MG_MATERIAL_VALUES`: `[100, 359, 365, 562, 1182, 0]` → **`[100, 363, 369, 558, 1183, 0]`**（`N+4, B+4, R-4, Q+1`）
+  * `EG_MATERIAL_VALUES`: `[117, 416, 437, 702, 1322, 0]` → **`[117, 407, 434, 704, 1325, 0]`**（`N-9, B-3, R+2, Q+3`）
+  * `INITIATIVE_OFFSET_EG`: `-48` → **`-44`**（`+4`）
+  * `TEMPO_BONUS`: `19` → **`21`**（`+2`）
+  * `IMBALANCE_SCALE_MG`: `55` → **`65`**（`+10`）
+* **操作與隔離保護**：因主工作區尚有未接納的 Mechanism 4（`engine_types.py`、`search.py`、`ASPIRATION_MSS_*`）與 `pawns.py` 實驗改動，本次**僅將隔離 worktree 驗證過的 11 個評估常數**同步寫入 `chess_engine/classical_old/constants.py`（`+5/-5` 行），並清除 515 個過期 `classical_old/__pycache__` 快取檔；未觸動 `classical_old/` 任何程式碼檔。
+
 

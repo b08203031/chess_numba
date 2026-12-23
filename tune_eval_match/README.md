@@ -143,3 +143,10 @@ python -u tools/run_eval_param_match.py \
   5. **乾淨最強起點原則**：每輪新 SPSA 開跑前，務必將 `classical/constants.py` 鎖回已驗證最強基準（避免背負未驗證候選的 `-2~-3 Elo` 負債污染訊號）。
   6. **區塊優先順序與禁用清單**：優先投入動態威脅（`threats_core_v1`）與通路兵／殘局（`endgame_passed_clean`）等靜態 Texel 易失真模組；嚴禁納入 `std(±1) >= 1.5 cp` 小整數乘數炸彈或 `<0.5 cp` 死軸。
   7. **多開與續跑紀律**：多開務必使用不同 `--seed` 與 `--opening-seed`；`--resume` 須維持原 `nodes`/`r_scale`/`SCHEDULE_ITERS`/`concurrency` 一致，並將 `--iters` 設為剩餘所需對數（`SCHEDULE_ITERS - done_iters`）。
+* **`material_imb_v2_n100k`（12 維，`100k nodes, r_scale=1.5`, 2026-12-22 ~ 23）✅ 接納 `iter=6566` Omnibus 峰值並同步基準**：
+  * **SPSA 軌跡**（`spsa_log (5).jsonl`, `14,967 / 15,000` updates）：排除 `iter=10` 早期雜訊後，全局 Omnibus 最高點位於 **`iter=6566`**（`χ²=24.52, dof=12, ratio=2.0435, p=0.01726`）；終點 `15,000` 為 `χ²=16.08 (ratio=1.3402, p=0.1875)`（後半段 `MAT_Q_EG` 單獨拉升至 `1340 (+18)`）。
+  * **三場獨立隔離對戰（vs Plan B `classical_old/`）**：
+    * `10,360` latest（Colab `500ms × 2T`, `material_imb_v2_10360_vs_old_500ms.pgn`, **6,000 局 / 3,000 pairs**）：`999W-4035D-966L`（`50.28%`）、**`+1.91 ± 4.79 Elo`**、`Penta=[62, 625, 1594, 656, 63]`、`LLR[-5,0]=+3.693`（**H1✅**）、`LLR[-3,+3]=+1.920`、`LLR[0,+5]=-0.493`、`LLR[0,+10]=-5.170`（H0❌）。
+    * `15,000` latest（本機 `500ms × 1T`, `500ms_material_imb_v2_15k_vs_old.pgn`, 中途停 480 局）：`67W-341D-72L`（`49.48%`）、`-3.62 ± 16.49 Elo`、`LLR[0,+5]=-0.434`。
+    * **`iter=6566` Omnibus 峰值**（本機 `500ms × 1T`, `500ms_material_imb_v2_omnibus6566_vs_old.pgn`, **2,000 局 / 1,000 pairs**）：`328W-1388D-284L`（`51.10%`, `+44`）、**`+7.64 ± 8.05 Elo`**、`Penta=[12, 198, 548, 218, 24]`、`Quartiles=[50.00%, 51.10%, 51.70%, 51.60%]`、`LLR[-5,0]=+3.011`（**H1✅**）、`LLR[-3,+3]=+2.723`、`LLR[0,+5]=+1.527`、`LLR[0,+10]=+1.570`。
+  * **同步結論**：兩份獨立實戰（`10,360` 6,000 局 + `iter=6566` 2,000 局）皆通過 `SPRT[-5, 0]` 非退步檢定，顯示真實收益為微幅正向（約 `+2 ~ +7 Elo`）。已於 2026-12-23 **僅將 `iter=6566` 的 11 個常數**（`N+4/B+4/R-4/Q+1` MG、`N-9/B-3/R+2/Q+3` EG、`IMBALANCE_SCALE_MG=65`、`TEMPO_BONUS=21`、`INITIATIVE_OFFSET_EG=-44`，`IMBALANCE_SCALE_EG` 維持 `80`）同步進 `classical_old/constants.py`，未混入主工作區未接納的 M4 與 `pawns.py`。
