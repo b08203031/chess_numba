@@ -136,6 +136,7 @@ class TestAsyncSPSAAndRuntimeParity(unittest.TestCase):
             argv_fresh = [
                 "search_tuner.py",
                 "--async-spsa",
+                "--backend", "inprocess",
                 "--profile", "fishtest_core",
                 "--iter", "12",
                 "--schedule-iterations", "24",
@@ -173,6 +174,7 @@ class TestAsyncSPSAAndRuntimeParity(unittest.TestCase):
             argv_resume = [
                 "search_tuner.py",
                 "--async-spsa",
+                "--backend", "inprocess",
                 "--profile", "fishtest_core",
                 "--iter", "6",
                 "--nodes", "500",
@@ -242,6 +244,38 @@ class TestAsyncSPSAAndRuntimeParity(unittest.TestCase):
             self.assertEqual(optimizer.iteration, 2)
             self.assertEqual(optimizer.spsa_iteration, 2)
             self.assertTrue(state_path.exists())
+
+    def test_async_search_cpp_backend_auto_smoke(self):
+        cpp_exe = ROOT / "cpp_engine" / ("chess_cpp.exe" if os.name == "nt" else "chess_cpp")
+        if not cpp_exe.is_file():
+            self.skipTest(f"cpp_engine binary not built: {cpp_exe}")
+        with _SavedCurrentParamsFile(), TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            state_path = tmp_dir / "cpp_state.json"
+            log_path = tmp_dir / "cpp_async.jsonl"
+            argv = [
+                "search_tuner.py",
+                "--async-spsa",
+                "--profile", "fishtest_slim14",
+                "--iter", "4",
+                "--schedule-iterations", "8",
+                "--nodes", "800",
+                "--concurrency", "2",
+                "--tt-mb", "2",
+                "--r-scale", "0.45",
+                "--adjudicate",
+                "--checkpoint-every", "2",
+                "--log-every", "2",
+                "--state", str(state_path),
+                "--log", str(log_path),
+            ]
+            with mock.patch.object(sys, "argv", argv):
+                search_tuner.main()
+            self.assertTrue(state_path.exists())
+            iters = load_iterations(log_path)
+            self.assertEqual(len(iters), 4)
+            self.assertTrue(all(r.get("backend") == "cpp_match_worker" for r in iters))
+            self.assertEqual(len(iters[0]["params"]), 14)
 
 
 if __name__ == "__main__":

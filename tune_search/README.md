@@ -8,7 +8,8 @@
 
 * **單一參數清冊**：定義集中在 [`search_param_registry.py`](search_param_registry.py)（共 **96 個搜尋標量**，其中 **50 個（槽位 `0..49`）**已映射到 `SearchContext.tune[]`，其餘為需重新 JIT 的 compile-time 軸）。`param_config.py` 僅作舊腳本相容 facade。
 * **Backend 自動分流 (`--backend auto`)**：
-  * **Runtime 路徑 (`inprocess`)**：SPSA 開始時配置長駐 `SearchContext` worker pool，並以 **Kiwipete Depth-1** 預先暖機一次；整個 campaign 共用同一組已 JIT 編譯機器碼，每回合只寫入 `SearchContext.tune[]` 並重置 TT / history 狀態。
+  * **C++ 加速路徑 (`cpp`，預設優先)**：當 `cpp_engine/chess_cpp(.exe)` 已建置且全為 runtime 軸時，`auto` 自動走長駐 `match-worker`（無 GIL 競爭，支援 `--nodes` 與 `--movetime-ms`，並以 `cpp_match_worker` 記錄於 JSONL）。
+  * **Numba Runtime 路徑 (`inprocess`)**：未建置 C++ 執行檔或顯式指定 `--backend inprocess` 時，配置長駐 `SearchContext` worker pool，僅編譯一次機器碼並就地寫入 `SearchContext.tune[]`。
   * **Compile-time 路徑 (`uci`)**：選到未進 `tune[]` 的常數時回退多進程 UCI adapter（冷/暖 JIT 成本高，不適合高迭代 SPSA）。
 * **Windows 防死鎖**：adapter 與啟動指令預設使用 `-u` unbuffered I/O。
 
@@ -21,7 +22,7 @@
 * **常數覆蓋審查（395 個搜尋相關常數不可全塞進 SPSA）**：
   1. **結構/索引常數（約 136 個，禁止調參）**：`DIAG_*`、`STAGE_*`、`MOVE_ORDER_SOURCE_*`、棋子/分數邊界。
   2. **無序離散模式（約 5 個，禁止 SPSA）**：如 `PROBCUT_STYLE_MODE`（`0=flat, 1=SF-style, 2=off`），必須單獨以 `run_search_param_match.py` 做 A/B 對測（SPSA 可加 `--profile runtime_continuous` 自動排除）。
-  3. **核心即時軸（50 個，含 `fishtest_core` 22 軸精選）**：主要 L1 runtime SPSA 對象，包含 Phase 7 槽位 39–41、SEE 槽位 42–43 與 Wave 5 新增槽位 44–49（`RFP_MAX_DEPTH`、`RFP_NO_TT_PENALTY`、`PRUNING_HISTORY_THRESHOLD`、`LMR_TTPV_DECREASE_BASE`、`LMR_TTPV_PV_BONUS`、`STEP15_TTPV_REDUCTION`）。建議長距離調優使用 `--profile fishtest_core`（22 個連續高效高槓桿軸）或小範圍群組（`runtime`、`see`、`pruning`、`nmp`、`lmr`、`lmr_runtime`、`lmr_compile`、`qsearch`、`history`、`ordering`、`safeguards`、`aspiration`）。
+  3. **核心即時軸（50 個，含 `fishtest_slim14` 精簡高信噪 14 軸與 `fishtest_core` 22 軸）**：主要 L1 runtime SPSA 對象，包含 Phase 7 槽位 39–41、SEE 槽位 42–43 與 Wave 5 新增槽位 44–49（`RFP_MAX_DEPTH`、`RFP_NO_TT_PENALTY`、`PRUNING_HISTORY_THRESHOLD`、`LMR_TTPV_DECREASE_BASE`、`LMR_TTPV_PV_BONUS`、`STEP15_TTPV_REDUCTION`）。建議優先採用 **`--profile fishtest_slim14`**（14 個高信噪連續軸：LMR 7 + `STEP15_TTPV_REDUCTION` + RFP/FP/LMP 5 + `NMP_BASE`），搭配校正超參數 **`SCHEDULE_ITERS=25000`、`R_SCALE=0.45`（`RW1σ/c_end ≈ 0.81×`）、`NODES=60000`、`A_ratio=0.1`**，避免舊版 `50k × 1.5`（`RW1σ/c_end ≈ 3.82×`）推落非對稱峭壁；亦可使用完整版 `--profile fishtest_core`（22 軸）或小範圍群組（`runtime`、`see`、`pruning`、`nmp`、`lmr`、`lmr_runtime`、`lmr_compile`、`qsearch`、`history`、`ordering`、`safeguards`、`aspiration`）。
   4. **Compile-time 候補軸（約 90 個）與非對稱峭壁經驗**：根據長期實驗紀錄（`SEARCH_ANALYSIS.md` Phase 22–29），多數剪枝/歷史除數門檻位於**極陡的非對稱凸優化峰頂**（例如 `HISTORY_MALUS_CAP=1500`、`PRUNING_CONTINUATION_THRESHOLD=-1400`、`LMR_DIVISOR_DEPTH_STEP=128`、`LMR_STAT_SCORE_DIV=3900`、`CORRECTION_MINOR_SCALE_NUM=170`、`LMR_CAPTURE_VICTIM_SCALE=796`），再往緊側跨出一小步常造成 -20 至 -40 Elo 斷崖。這類軸**應先用單軸/雙向邊界 A/B 掃描**（`run_search_param_match.py` 於 `200k–400k` nodes），確定值得高頻調優後再安全映射到 `SearchContext.tune[]`。
 
 ---
@@ -33,15 +34,20 @@
 
 ```bash
 # 查看可用 profile 與參數
-python -m tune_search.search_tuner --list-params --profile fishtest_core
+python -m tune_search.search_tuner --list-params --profile fishtest_slim14
 
-# (推薦) Fishtest Async SPSA：8 執行緒各下 1 對換色對弈後即時更新共享 theta（免等批次同步）
+# (推薦) C++ 加速 Fishtest Async SPSA（14 維高信噪 + 校正後 RW1σ/c_end≈0.81×）
 python -u -m tune_search.search_tuner \
-  --async-spsa --profile fishtest_core --scale-mode integer \
-  --iter 4000 --schedule-iterations 4000 --nodes 40000 --concurrency 8 --tt-mb 16 \
-  --r-scale 1.0 --spsa-a-ratio 0.1 --adjudicate \
+  --async-spsa --backend auto --profile fishtest_slim14 --scale-mode integer \
+  --iter 25000 --schedule-iterations 25000 --nodes 60000 --concurrency 8 --tt-mb 16 \
+  --r-scale 0.45 --spsa-a-ratio 0.1 --adjudicate \
   --checkpoint-every 25 --log-every 20 \
-  --state tune_search/states/fishtest_core.json --log tune_search/logs/fishtest_core.jsonl
+  --state tune_search/states/fishtest_slim14.json --log tune_search/logs/fishtest_slim14.jsonl
+
+# 固定每步毫秒模式（僅 --backend cpp；設 --nodes 0）
+python -u -m tune_search.search_tuner \
+  --async-spsa --backend cpp --profile fishtest_slim14 --nodes 0 --movetime-ms 20 \
+  --iter 5000 --schedule-iterations 5000 --concurrency 8 --tt-mb 16 --r-scale 0.45 --adjudicate
 ```
 
 * `--async-spsa` 預設強制每次更新為 `1` 對（`2` 局），可搭配 `--r-scale` 微調學習率倍率與 `--checkpoint-every` 控制狀態存檔頻率。
@@ -58,6 +64,11 @@ python tune_search/summarize_run.py tune_search/logs/lmr_l1.jsonl --tail 0.5 --o
 4. **L2 獨立高節點 SPRT 驗證與回寫**：
 
 ```bash
+python -u cpp_engine/tools/sprt_match_cpp.py \
+  --mode search --cand-json tune_search/candidate_l1.json \
+  --nodes 200000 --games 2000 --concurrency 8 --tt-mb 32 --sprt 0,5
+
+# Numba 對照路徑（若未編譯 C++ 執行檔）
 python tools/run_search_param_match.py \
   --params-json tune_search/candidate_l1.json \
   --nodes 200000 --games 300 --concurrency 10 \

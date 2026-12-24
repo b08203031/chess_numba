@@ -306,6 +306,22 @@ Applied on top of `origin/main` (`319e835`, `material_imb_v2`, `EW_SIZE=128`) wi
 - **Phase 7b PGO vs Numba (read-only 10s ABBA, CPU0-pinned, dev branch)**: `bench-time 1100 t1` **`1.42M` vs `1.05M NPS` (`1.35×`)**, `bench 14 1` **`1.36×`**, `bench-time 1100 t4/t8` **`5.46M / 9.63M` (`1.06× / 1.10×`)**, warm raw HCE **`1.03×`** (cold **`1.20×–1.66×`**). *(Note: live working-tree Numba had uncommitted drift vs `tables_generated.h`.)*
 - **Direct `origin/main` (`319e835`) PGO-vs-PGO verification (CPU0-pinned)**: `bench-time 1100 1` (2×10s ABBA) **`1,434,227 → 1,476,305 NPS` (+2.93%, `1.0293×`, `avgD 34.50`)**; `eval-bench 2000` (651 pos, warm) **`2,801,745 → 3,152,937 e/s` (+12.53%)**; `bench 10/12/13 1` **10/10 EXACT** (`161,636 / 350,153 / 580,244` nodes); `parity 10/10`, `eval-parity 651/651 (max_diff=0)`, `see-parity 352/352`, `search-parity 12/12 EXACT` (`2,107,623 NPS`), `suite 5 PASSED` (`1.33s`).
 
+### Colab Fixed-Time Match (`CppPGO` vs `Numba`, `319e835`, 2026-12-23)
+
+4,000-game color-swapped paired tournament (`2,000` unique FENs, `0` duplicates, `500 ms/move`) on Google Colab (`AMD EPYC 7B12`, Linux `g++ 13.3.0`, `ARCH=native` LTO+PGO) against pure `material_imb_v2` Numba (`origin/main` **`319e835`**; full reports in `tournament_analysis/{game_stats_report,search_stats_report}.txt` and `SEARCH_EXP_LOG.md` **E153**):
+
+| Metric | `CppPGO` | `Numba` (`main.py`) | Delta |
+| :--- | ---: | ---: | ---: |
+| W-D-L (4,000 games) | **886W - 2,630D - 484L** | 484W - 2,630D - 886L | **55.02%** (`+402` net games) |
+| Elo (pair-clustered 95% CI) | **+35.04 Elo** | — | **`[+29.15, +40.94]`** (`LOS ≈ 100.0%`) |
+| Pentanomial `[LL, LD, DD/WL, WD, WW]` | `[16, 293, 1049, 557, 85]` | — | `SPRT[+20,+40] LLR=+11.247` (`H1`) |
+| Mean Depth (non-mate, excl. draw `d≥40`) | **21.13** (med 20, max 51) | 20.38 (med 19, max 46) | **+0.76 ply** (`p=0`) |
+| Mean Nodes / Move | **409,573** | 329,930 | **+24.1%** |
+| Mean NPS | **814,825** | 657,809 | **+23.9%** (`1.24×`) |
+| Mean Time / Move | 502.3 ms (`σ=2.0`) | 501.1 ms (`σ=1.0`) | +1.2 ms |
+
+*Same-depth node ratio (`1.125` at `d=14` → `1.235` at `d=23`) converges to the `1.239×` NPS ratio due to fixed-time depth conditioning. White/Black scores: `59.00%` / `51.05%`; halves: `55.6%` / `54.4%` (`autocorr=-0.0075`). Follow-up: run a `MODE="nodes"` match (e.g. `50,000 nodes/move`) to verify long-game `≈ 0 Elo` equivalence independently of speed.*
+
 ## Next Steps
 
 - Run SPRT matches against `classical_old` (or external UCI engines) to validate Elo strength and Lazy SMP scaling in real games.

@@ -180,6 +180,7 @@ def _save_state(path: Path, optimizer, *, backend, profile, param_names, args, l
         "spsa_update_mode": SPSA_UPDATE_MODE,
         "spsa_schedule": "fishtest_classic",
         "async_spsa": bool(getattr(args, "async_spsa", False)),
+        "movetime_ms": int(getattr(args, "movetime_ms", 0)),
         "r_scale": float(optimizer.r_scale),
         "spsa_iteration": int(optimizer.spsa_iteration),
         "schedule_total_batches": int(optimizer.total_batches),
@@ -255,6 +256,7 @@ def _load_state(
     expected_a_ratio=None,
     expected_r_scale=None,
     expected_async_spsa=None,
+    expected_movetime_ms=None,
 ):
     """Restore a compatible state file; never silently mix campaigns."""
     with path.open("r", encoding="utf-8") as handle:
@@ -295,6 +297,12 @@ def _load_state(
         raise ValueError(
             "checkpoint async_spsa mode differs; choose a new --state path"
         )
+    if expected_movetime_ms is not None and "movetime_ms" in state:
+        if int(state["movetime_ms"]) != int(expected_movetime_ms):
+            raise ValueError(
+                f"checkpoint movetime_ms={state['movetime_ms']!r} differs from requested "
+                f"{int(expected_movetime_ms)!r}; choose a new --state path"
+            )
     checks = (
         ("backend", expected_backend),
         ("profile", expected_profile),
@@ -860,15 +868,29 @@ def _persist_checkpoint(state_path: Path | None, optimizer, *, backend, profile,
         )
 
 
+def _resolve_cpp_backend(cpp_exe_arg: str | None = None) -> Path | None:
+    """Return resolved chess_cpp binary path if available, else None."""
+    tools_dir = str(ROOT / "cpp_engine" / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    try:
+        from cpp_match_backend import resolve_cpp_exe
+        return resolve_cpp_exe(cpp_exe_arg or None)
+    except (ImportError, FileNotFoundError):
+        return None
+
+
 def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
     """Run Fishtest-style lock-free parallel pair games with immediate SPSA updates."""
-    from tune_search.inprocess_match import (
-        load_openings,
-        make_worker_pool,
-        play_match_pair,
-        set_search_params,
-        warmup_jit,
-    )
+    from tune_search.inprocess_match import load_openings
+
+    backend = getattr(args, "resolved_backend", getattr(args, "backend", "inprocess"))
+    if backend == "auto":
+        backend = "inprocess"
+    movetime_ms = max(0, int(getattr(args, "movetime_ms", 0) or 0))
+    cpp_exe = getattr(args, "cpp_exe", None)
+    opening_seed = int(getattr(args, "opening_seed", OPENING_SHUFFLE_SEED))
+    adjudicate = {} if getattr(args, "adjudicate", False) else None
 
     openings_path = Path(args.openings) if args.openings else (ROOT / "data" / "openings.epd")
     openings = load_openings(
@@ -876,24 +898,65 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
         limit=max(500, int(optimizer.total_pairs), int(getattr(args, "openings_limit", 0) or 0)),
     )
     openings = list(openings)
-    random.Random(OPENING_SHUFFLE_SEED).shuffle(openings)
+    random.Random(opening_seed).shuffle(openings)
     concurrency = max(1, int(args.concurrency))
-    print(
-        f"[async-spsa] openings={len(openings)} nodes={args.nodes} "
-        f"concurrency={concurrency} tt={args.tt_mb}MB pair_mode=2_games_per_update",
-        flush=True,
-    )
 
-    worker_pool = make_worker_pool(concurrency, tt_mb=args.tt_mb)
-    warmup_nodes = min(5000, max(1000, int(args.nodes)))
-    warmup_jit(worker_pool[0][0], nodes=warmup_nodes)
-    warmup_jit(worker_pool[0][1], nodes=min(1500, warmup_nodes))
-    for i, (ctx_a, ctx_b) in enumerate(worker_pool[1:], start=1):
-        print(f"[async-spsa] touch worker {i + 1}/{len(worker_pool)}", flush=True)
-        warmup_jit(ctx_a, nodes=min(800, warmup_nodes))
-        warmup_jit(ctx_b, nodes=min(800, warmup_nodes))
+    log_backend = "cpp_match_worker" if backend == "cpp" else backend
+    cpp_pool = None
+    worker_pool = None
+    slot_map = None
+    cpp_default_adj = None
+    format_overrides_fn = None
+    set_search_params_fn = None
+    play_match_pair_fn = None
 
-    adjudicate = {} if getattr(args, "adjudicate", False) else None
+    if backend == "cpp":
+        tools_dir = str(ROOT / "cpp_engine" / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        from cpp_match_backend import (
+            DEFAULT_ADJUDICATION as cpp_default_adj,
+            CppWorkerPool,
+            format_overrides as format_overrides_fn,
+            resolve_cpp_exe,
+        )
+
+        exe_path = resolve_cpp_exe(cpp_exe or None)
+        slot_map = {n: int(get_spec(n).runtime_index) for n in param_names}
+        cpp_pool = CppWorkerPool(
+            concurrency=concurrency,
+            tt_mb=int(args.tt_mb),
+            threads=1,
+            exe_path=exe_path,
+        )
+        print(
+            f"[async-spsa] backend=cpp_match_worker exe={exe_path.name} "
+            f"openings={len(openings)} nodes={args.nodes} movetime_ms={movetime_ms} "
+            f"concurrency={concurrency} tt={args.tt_mb}MB pair_mode=2_games_per_update",
+            flush=True,
+        )
+    else:
+        from tune_search.inprocess_match import (
+            make_worker_pool,
+            play_match_pair as play_match_pair_fn,
+            set_search_params as set_search_params_fn,
+            warmup_jit,
+        )
+
+        print(
+            f"[async-spsa] backend={backend} openings={len(openings)} nodes={args.nodes} "
+            f"concurrency={concurrency} tt={args.tt_mb}MB pair_mode=2_games_per_update",
+            flush=True,
+        )
+        worker_pool = make_worker_pool(concurrency, tt_mb=args.tt_mb)
+        warmup_nodes = min(5000, max(1000, int(args.nodes)))
+        warmup_jit(worker_pool[0][0], nodes=warmup_nodes)
+        warmup_jit(worker_pool[0][1], nodes=min(1500, warmup_nodes))
+        for i, (ctx_a, ctx_b) in enumerate(worker_pool[1:], start=1):
+            print(f"[async-spsa] touch worker {i + 1}/{len(worker_pool)}", flush=True)
+            warmup_jit(ctx_a, nodes=min(800, warmup_nodes))
+            warmup_jit(ctx_b, nodes=min(800, warmup_nodes))
+
     pairs_to_run = max(0, int(args.iter))
     target_iterations = optimizer.iteration + pairs_to_run
     checkpoint_every = max(1, int(getattr(args, "checkpoint_every", 25)))
@@ -909,7 +972,6 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
     completed_this_run = {"count": 0}
 
     def _worker_loop(worker_id: int) -> None:
-        ctx_minus, ctx_plus = worker_pool[worker_id]
         while not stop_event.is_set():
             with state_lock:
                 if stop_event.is_set() or dispatched["count"] >= pairs_to_run:
@@ -922,15 +984,32 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
 
             t_pair = time.time()
             try:
-                set_search_params(ctx_minus, probe["theta_minus"], scale_mode=args.scale_mode)
-                set_search_params(ctx_plus, probe["theta_plus"], scale_mode=args.scale_mode)
-                pts_minus, pts_plus = play_match_pair(
-                    opening,
-                    ctx_minus,
-                    ctx_plus,
-                    nodes=int(args.nodes),
-                    adjudicate=adjudicate,
-                )
+                if backend == "cpp":
+                    assert cpp_pool is not None and slot_map is not None
+                    assert format_overrides_fn is not None and cpp_default_adj is not None
+                    pts_minus, pts_plus, _p1, _p2, _nds, _dt = cpp_pool.workers[worker_id].play_pair(
+                        opening,
+                        ew_a="-",
+                        ew_b="-",
+                        tune_a=format_overrides_fn(slot_map, probe["theta_minus"]),
+                        tune_b=format_overrides_fn(slot_map, probe["theta_plus"]),
+                        nodes=int(args.nodes),
+                        movetime_ms=movetime_ms,
+                        adjudicate=cpp_default_adj if adjudicate is not None else None,
+                    )
+                else:
+                    assert worker_pool is not None
+                    assert set_search_params_fn is not None and play_match_pair_fn is not None
+                    ctx_minus, ctx_plus = worker_pool[worker_id]
+                    set_search_params_fn(ctx_minus, probe["theta_minus"], scale_mode=args.scale_mode)
+                    set_search_params_fn(ctx_plus, probe["theta_plus"], scale_mode=args.scale_mode)
+                    pts_minus, pts_plus = play_match_pair_fn(
+                        opening,
+                        ctx_minus,
+                        ctx_plus,
+                        nodes=int(args.nodes),
+                        adjudicate=adjudicate,
+                    )
             except Exception as exc:
                 stop_event.set()
                 tb = traceback.format_exc()
@@ -939,7 +1018,8 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
                 return
             elapsed_pair = time.time() - t_pair
 
-            penta_idx = min(4, max(0, int(round(pts_minus * 2.0))))
+            # Match tools/analyze_spsa_log.py theta_plus POV (pov_mismatch_repaired=0).
+            penta_idx = min(4, max(0, int(round(pts_plus * 2.0))))
             penta = [1 if i == penta_idx else 0 for i in range(5)]
             match_meta = {
                 "games": 2,
@@ -963,12 +1043,13 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
                     {
                         "event": "iteration",
                         "timestamp": time.time(),
-                        "backend": "inprocess",
+                        "backend": log_backend,
                         "async_spsa": True,
                         "profile": args.profile,
                         "params": list(param_names),
                         "games": 2,
                         "nodes": int(args.nodes),
+                        "movetime_ms": movetime_ms,
                         "concurrency": int(concurrency),
                         **step_record,
                     },
@@ -982,7 +1063,7 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
                     _persist_checkpoint(
                         state_path,
                         optimizer,
-                        backend="inprocess",
+                        backend=backend,
                         profile=args.profile,
                         param_names=param_names,
                         args=args,
@@ -1020,11 +1101,13 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
         print("\n[async-spsa] interrupted; saving checkpoint...", flush=True)
         raise
     finally:
+        if cpp_pool is not None:
+            cpp_pool.close()
         with state_lock:
             _persist_checkpoint(
                 state_path,
                 optimizer,
-                backend="inprocess",
+                backend=backend,
                 profile=args.profile,
                 param_names=param_names,
                 args=args,
@@ -1062,14 +1145,32 @@ def main():
         "--nodes",
         type=int,
         default=30000,
-        help="fixed nodes for inprocess backend (L1 default; use 200000 for L2)",
+        help="fixed nodes for inprocess/cpp backend (0 to disable when using --movetime-ms)",
     )
-    parser.add_argument("--tt-mb", type=int, default=16, help="TT size per inprocess context")
+    parser.add_argument(
+        "--movetime-ms",
+        type=int,
+        default=0,
+        help="fixed movetime ms per move (cpp backend only; 0 to disable)",
+    )
+    parser.add_argument(
+        "--cpp-exe",
+        type=str,
+        default=None,
+        help="optional explicit path to chess_cpp(.exe) binary",
+    )
+    parser.add_argument(
+        "--opening-seed",
+        type=int,
+        default=OPENING_SHUFFLE_SEED,
+        help="private RNG seed for opening shuffle (keep constant across --resume)",
+    )
+    parser.add_argument("--tt-mb", type=int, default=16, help="TT size per inprocess/cpp context")
     parser.add_argument(
         "--backend",
-        choices=("auto", "inprocess", "uci"),
+        choices=("auto", "cpp", "inprocess", "uci"),
         default="auto",
-        help="auto=inprocess for runtime-only profiles, UCI for compile-time axes",
+        help="auto=cpp when built (runtime-only), else inprocess; UCI for compile-time axes",
     )
     parser.add_argument(
         "--scale-mode",
@@ -1194,12 +1295,22 @@ def main():
     runtime_only = all(get_spec(name).is_runtime for name in param_names)
     backend = args.backend
     if backend == "auto":
-        backend = "inprocess" if runtime_only else "uci"
-    if backend == "inprocess" and not runtime_only:
-        parser.error("--backend inprocess requires runtime-only parameters")
+        if runtime_only:
+            backend = "cpp" if _resolve_cpp_backend(args.cpp_exe) is not None else "inprocess"
+        else:
+            backend = "uci"
+    args.resolved_backend = backend
+    if backend in ("inprocess", "cpp") and not runtime_only:
+        parser.error(f"--backend {backend} requires runtime-only parameters")
+    if backend == "cpp" and _resolve_cpp_backend(args.cpp_exe) is None:
+        parser.error("--backend cpp requested but chess_cpp binary not found; build cpp_engine first")
+    if int(args.movetime_ms) > 0 and backend != "cpp":
+        parser.error("--movetime-ms requires --backend cpp (or auto with chess_cpp built)")
+    if int(args.nodes) <= 0 and int(args.movetime_ms) <= 0 and backend in ("inprocess", "cpp"):
+        parser.error("specify --nodes > 0 and/or --movetime-ms > 0")
     if args.async_spsa:
-        if backend != "inprocess":
-            parser.error("--async-spsa requires the inprocess runtime backend")
+        if backend not in ("inprocess", "cpp"):
+            parser.error("--async-spsa requires the inprocess or cpp runtime backend")
         if int(args.games) != 2:
             print(
                 f"[async-spsa] overriding --games {args.games} -> 2 (1 color-swapped pair per update)",
@@ -1257,6 +1368,7 @@ def main():
                 expected_a_ratio=float(args.spsa_a_ratio),
                 expected_r_scale=float(args.r_scale),
                 expected_async_spsa=bool(args.async_spsa),
+                expected_movetime_ms=int(args.movetime_ms),
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(f"cannot resume checkpoint: {exc}")
@@ -1286,12 +1398,13 @@ def main():
             "event": "resume" if args.resume else "start",
             "timestamp": time.time(),
             "iteration": int(optimizer.iteration),
-            "backend": backend,
+            "backend": "cpp_match_worker" if (args.async_spsa and backend == "cpp") else backend,
             "async_spsa": bool(args.async_spsa),
             "profile": args.profile,
             "params": list(param_names),
             "games": int(args.games),
             "nodes": int(args.nodes),
+            "movetime_ms": int(args.movetime_ms),
             "concurrency": int(args.concurrency),
             "scale_mode": args.scale_mode,
             "r_scale": float(optimizer.r_scale),
@@ -1308,6 +1421,7 @@ def main():
             "tt_mb": int(args.tt_mb),
             "state": str(state_path) if state_path is not None else None,
             "log": str(log_path),
+            "start_params": dict(initial_params),
             "current_params": dict(optimizer.current_params),
         },
     )

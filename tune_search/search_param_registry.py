@@ -250,6 +250,7 @@ PROFILE_NAMES = (
     "runtime",
     "runtime_continuous",
     "fishtest_core",
+    "fishtest_slim14",
     "see",
     "pruning",
     "nmp",
@@ -290,6 +291,25 @@ FISHTEST_CORE_PARAMS = (
     "NMP_DEPTH_COEF",
     "PRUNING_QUIET_SEE_MARGIN",
     "QS_SEE_THRESHOLD",
+)
+
+# Curated 14 high-SNR continuous runtime axes (LMR + core pruning + NMP base),
+# dropping lower-coverage / cliff-sensitive axes for faster, cleaner convergence.
+FISHTEST_SLIM14_PARAMS = (
+    "LMR_TABLE_SCALE_PERCENT",
+    "LMR_NOT_IMP_NUM",
+    "LMR_BASE_OFFSET",
+    "LMR_TTPV_DECREASE_BASE",
+    "LMR_TTPV_PV_BONUS",
+    "LMR_CUTNODE_BONUS",
+    "LMR_HISTORY_SCALE",
+    "STEP15_TTPV_REDUCTION",
+    "RFP_BASE_MULT",
+    "RFP_NO_TT_PENALTY",
+    "FP_BASE",
+    "FP_MULTIPLIER",
+    "LMP_SCALE_PERCENT",
+    "NMP_BASE",
 )
 
 # Unordered switches: value 2 is not "between" 1 and 3, so SPSA's finite
@@ -377,6 +397,8 @@ def profile_names(profile: str = DEFAULT_PROFILE) -> Tuple[str, ...]:
         )
     if key == "fishtest_core":
         return FISHTEST_CORE_PARAMS
+    if key == "fishtest_slim14":
+        return FISHTEST_SLIM14_PARAMS
     if key == "see":
         return (
             "PRUNING_CAPTURE_SEE_MARGIN",

@@ -53,10 +53,14 @@ class TestSearchParamRegistry(unittest.TestCase):
 
     def test_profiles_are_staged_and_nonempty(self):
         self.assertEqual(DEFAULT_PROFILE, "runtime")
-        for profile in ("runtime", "see", "pruning", "nmp", "lmr", "lmr_runtime", "lmr_compile", "qsearch", "history", "ordering", "safeguards", "aspiration", "extensions", "all"):
+        for profile in ("runtime", "fishtest_core", "fishtest_slim14", "see", "pruning", "nmp", "lmr", "lmr_runtime", "lmr_compile", "qsearch", "history", "ordering", "safeguards", "aspiration", "extensions", "all"):
             names = profile_names(profile)
             self.assertTrue(names, profile)
             self.assertEqual(len(names), len(set(names)))
+        slim14 = profile_names("fishtest_slim14")
+        self.assertEqual(len(slim14), 14)
+        self.assertTrue(set(slim14).issubset(set(profile_names("fishtest_core"))))
+        self.assertTrue(all(get_spec(name).is_runtime and get_spec(name).kind == "continuous" for name in slim14))
         self.assertEqual(len(profile_names("all")), len(SEARCH_PARAM_SPECS))
         self.assertTrue(all(get_spec(name).is_runtime for name in profile_names("lmr_runtime")))
         self.assertTrue(all(not get_spec(name).is_runtime for name in profile_names("lmr_compile")))

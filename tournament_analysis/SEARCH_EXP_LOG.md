@@ -4,7 +4,7 @@
 
 > **用途：** 連續 A/B 實驗的唯一進度表與決策紀錄。未來接續實驗、回顧為何留下/回滾，以此檔為準。  
 
-> **最後更新：** 2026-11-23  
+> **最後更新：** 2026-12-22  
 
 > **當前基準狀態：**
 
@@ -124,6 +124,8 @@
 > 58. **E148（SF19 Lazy SMP 多執行緒投票 `select_best_thread` 與根節點策略對齊，4 Threads vs 4 Threads 694 局）狂勝 +20.55 ± 14.00 Elo 通過 SPRT `[0, 10]` H1 Accepted（已同步基準 Commit `d015345`）**（實作 `select_best_thread` 投票選步、`RootThreadResult`、中斷部分迭代根節點保留、`apply_root_iteration_guards` 與移除 depth skipping；在相同 4 執行緒與平均耗時 `354.0 ms vs 355.0 ms` 下打出 **126W/483D/85L**（得分率 `52.95%`，淨勝 `+41` 局），成對九宮格 `WD+DW=87 vs DL+LD=60`、`WW:LL=11:4`，Pentanomial 95% CI `[+6.58, +34.59] Elo`，SPRT `[0, 10]` Penta Normal LLR = `+3.06` 擊穿上限觸發 **H1 Accepted**；同時在搜尋層驗證平均深度 `+0.13 ply`（`17.35` vs `17.22`, `p=1.53e-5`）與綜合吞吐量 `+4.0% NPS`（`2,001,269` vs `1,924,697`, `p=7.68e-28`）顯著提升）。
 > 59. **E149（Wave 2 零搜尋樹變動純 NPS 優化、64B AoS `pawn_table` 與 Numba 特化收斂，Commit `0f4c2eb` vs `d015345`，500 ms/move 780 局）狂勝 +24.54 ± 15.92 Elo 通過 SPRT `[0, 10]` H1 Accepted**（20 盤面 Depth 10 × 5 次節點數 `1,056,156` 100% 恆等且中位數均值 NPS 提升 **+31.05%**；Colab 8-vCPU 7 並發固定 `500 ms/move` 實戰 780 局打出 **194W/447D/139L**（`417.5 / 780` = **53.53%**，淨勝 **+55 局** / **+44 對**），成對群聚 95% CI `[+8.54, +40.64] Elo`，SPRT `[0, 10]` LLR = `+2.95` 觸發 **H1 Accepted**；7 並發實戰吞吐量提升 **+11.3% NPS**（`290,074` vs `260,640`, `p=4.47e-224`）、每步節點數提升 **+11.4%**（`102,294` vs `91,829`）、平均深度推進 **+0.31 ply**（`14.53` vs `14.22`, `p=2.17e-44`））。
 > 60. **E150（Wave 1A 安全／介面／稀有殘局純正確性 11 項 BUG 修復，Commit `b8b8717` vs `0f4c2eb`，500 ms/move 2,600 局）打出 +1.34 ± 8.24 Elo 通過無退化驗收（已同步基準至 `classical_old/`）**（20 盤面 Depth 10 節點 `1,056,156` 100% 恆等且 130 項測試全過；Colab 7 並發固定 `500 ms/move` 實戰 2,600 局（1,300 對）打出 **545W/1520D/535L**（`1305.0 / 2600` = **50.19%**，淨勝 **+10 局**），Pentanomial `[48, 298, 598, 308, 48]`（`WD-LD = +10` 對），**LOS = 62.5%**，`SPRT[-10, 0] LLR = +3.58` 通過、`SPRT[-5, 0] LLR = +1.09`；搜尋深度 `14.48 vs 14.46` 與耗時 `356.9 vs 357.2 ms` 完全持平；已同步至 `classical_old/` 作為 Wave 1B 對照基線）。
+> 61. **E151（SF19 `seekMate` 尋殺模式 + PV 葉節點 TT 延伸，200 ms/move 2,000 局）打出 -3.47 Elo（`SPRT[0,+10] LLR=-4.118 H0 ❌`）否決並完整回退**（單題 16T 25s 冷 TT 雖能從 `+975 cp` 改為 `5.78s` 見 `mate 11` / `10.65s` 見 `mate 10`，但 2,000 局實戰 `365W-1250D-385L`（`49.50%`, 淨負 `-20` 局）、`>50` 步長局淨負 `-29` 局、`d=18..24` 節點膨脹 `+0.5%～+0.9%` 且 `mate=0` 零回報，已完整回退且未同步 `classical_old/`）。
+> 62. **E152（機制 4：SF19 逐根著 `RootMoves` + `stable_sort` + 二次方 `meanSquaredScore` 抱負視窗）已實作並通過離線驗證，待 2,000 局 SPRT 實戰驗證**（`47/47` 目標 `pytest` 14.42s 通過、暖匯入 `2.373s`、228 個 `.nbc` 檔 `0` `.numba.unresolved$`、Depth-12 IDS 冒煙 `1.14–1.73M NPS`；尚未同步 `classical_old/`）。
 
 ---
 
@@ -8533,6 +8535,71 @@ LMP skip 體積 ≫ RFP ≈ FP/Razor/hist-prune 帶 ≫ NMP ≫ ProbCut
 * **搜尋遙測統計（`New` n=131,740 步 vs `Old` n=131,718 步，`draw_depth_cap=40`）**：
   * 每步平均耗時 `356.9 ms` vs `357.2 ms`（`p = 0.4196`）；平均搜尋深度 `14.48` vs `14.46`（`p = 0.3769`）；每步節點 `100,597` vs `100,250`（`+0.3%`, `p = 0.0751`）；NPS `284,946` vs `283,780`（`+0.4%`, `p = 0.0241`）。
 * **結論與決策**：**採納並同步基準（已同步 `classical_old/`）**。`OwnBook` 與畸形 FEN 在對戰中未觸發，`KBNK`/`KXK` 多於 `±500 cp` 提早裁定，實戰主要由 `KBPsK` / `KRPKN` / `KRPPKRP` 貢獻穩健的 `+1.34 Elo`（淨勝 +10 局）並確認零退化，正式固化為後續 **Wave 1B** 基線。
+
+---
+
+### E151：SF19 `seekMate` 尋殺模式與 PV 葉節點 TT 延伸（200 ms/move 2,000 局，2026-12-22，❌ 否決並完整回退）
+
+* **研究動機**：針對深殺題 `r4rk1/1b3pp1/3p4/b2Np1P1/1n2P2N/1P2B3/p1P2P2/K2R2R1 w - - 0 1` 在單次 16 執行緒長搜卡於 `+800～+1000 cp` 難以收斂至殺棋的現象，實驗移植 Stockfish 19 的 `seekMate`（根層深度 ≥16 且分數 ≥800 時壓低 RFP 至 `depth<=5` 並跳過 SE/Multi-Cut）與 PV 葉節點 TT 延伸（`searched_legal_moves == 1` 且 `is_pv and child_d <= 0 and tt_hit and move == tt_move` 滿足 `tt_depth > 1` 或決定性分數時延伸至 `child_d = 1`）。
+* **單題深殺診斷（16 核冷 TT，`Hash=512`，`movetime=25000`）**：
+  * **改動前**：`25,015ms`、`depth 39`、`+975 cp`（`d5e7`，`343,694,986` 節點、`13.74M NPS`），未找到殺棋。
+  * **改動後**：`5,775ms`（`depth 34`，`85.2M` 節點）發現 `mate 11`（`d5e7`）；`10,645ms`（`depth 44`，`156.2M` 節點）縮短為 `mate 10`（`d5f6`）；最終 `25,005ms` 達 `depth 56`（`387,351,052` 節點、`15.49M NPS`）。
+* **對戰配置與 PGN**：
+  * **PGN 來源**：[`tournament_analysis/500ms_seekmate_pvtt_vs_old.pgn`](500ms_seekmate_pvtt_vs_old.pgn)（檔名含 `500ms`，實際終端指令為 `--time 200 --games 2000 -c 12 --tt-mb 64 --sprt-elo0 0 --sprt-elo1 5`）。
+  * **對局規模**：**2,000 局（1,000 組嚴格換色配對）**，1,000 個唯一 FEN，0 重複 / 0 畸形局。
+* **對局統計結果**：
+  * **總戰績**：**`365W - 1250D - 385L`**（得分率 **`49.50%`**，淨負 **`-20` 局**）。
+  * **相對 Elo**：**`-3.47 Elo`**（`95% CI [-12.37, +5.42]`）。
+  * **Pentanomial `[LL, LD, DD/WL, WD, WW]`**：`[24, 245, 492, 205, 34]`。
+  * **SPRT LLR**：`[0, +10] = -4.118`（**`H0 Accepted ❌`**）；`[0, +5] = -1.452`、`[-3, +3] = -1.013`、`[-5, 0] = -0.237`。
+  * **對局長度分層**：`<=25`: `16W 149D 9L`（`52.01%`, `+7`）｜`26-50`: `161W 667D 159L`（`50.10%`, `+2`）｜`51-80`: `174W 316D 191L`（`48.75%`, `-17`）｜`>80`: `14W 118D 26L`（`46.20%`, `-12`），`>50` 步長殘局合計淨負 **`-29` 局**。
+* **搜尋遙測統計（`parse_search_stats.py`，New `99,059` 步 / Old `99,045` 步，`mate=0`、`draw_deep=554/569`）**：
+  * 平均深度：`18.75 vs 18.79`（`-0.03 ply`, `t=-1.792, p=0.0732`）；每步節點：`204,650 vs 203,719`（`+0.5%`, `t=+6.266, p=3.71e-10`）；耗時：`207.7 ms vs 207.7 ms`（`p=0.3408`）；NPS：`985,180 vs 980,619`（`+0.5%`, `t=+6.435, p=1.24e-10`）。
+  * 同深度節點比：`d=13: 0.999`、`d=14: 1.003`、`d=15: 1.002`、`d=16: 1.003`、`d=17: 1.006`、`d=18: 1.007`、`d=19: 1.005`、`d=20: 1.006`、`d=21: 1.005`、`d=22: 1.006`、`d=23: 1.007`、`d=24: 1.009`。
+  * 分階段深度變化（1,980 局，`N=98,679`）：早局 `-0.028`（`seekMate` 區間 `42` 次）、中局 `-0.043`（`280` 次）、晚局 `-0.051`（`517` 次，合計 `839` 次）。
+* **結論與決策**：**❌ 否決並完整回退（ROLLED BACK）**。非決定性 `tt_depth > 1 → child_d = 1` 的 PV 葉延伸在殘局持續增加搜尋開銷（`d=18..24` 節點 `+0.5%～+0.9%`），`seekMate` 觸發 839 次卻於實戰 `mate=0` 下毫無殺棋收益。相關改動已全數移除，未同步 `classical_old/`。
+
+---
+
+### E152：機制 4 — SF19 逐根著 `RootMoves`、`stable_sort` 與二次方 `meanSquaredScore` 抱負視窗（2026-12-22 ~ 2026-12-24，❌ 實戰失敗並完整回退）
+
+* **研究動機**：完整回退 E151 後，依使用者指示轉向對齊 Stockfish 19 的根節點管理與動態抱負視窗（`stockfish_repo/src/search.h:135-169`、`search.cpp:340-445, 1430-1540`），將原先單一全域 `average_score` 與線性視窗半寬升級為逐根著追蹤與二次方波動適應。
+* **核心改動**（詳見 [`chess_engine/classical/SEARCH_ANALYSIS.md`](../chess_engine/classical/SEARCH_ANALYSIS.md) §18.8）：
+  * `constants.py` & `tuner/constants_snapshot.py`：移除 `SEEK_MATE_*`，新增 `ASPIRATION_MSS_BASE = 11`、`ASPIRATION_MSS_DIV = 5000`、`ASPIRATION_MSS_MAX_WEIGHT = 16`。
+  * `engine_types.py`：擴充 `RAW_PTRS_LEN = 51`（`RP_ROOT_DATA = 49`、`RP_ROOT_COUNT = 50`），在 `SearchContext` StructRef 新增執行緒私有 `root_moves_data`（`(256, 6)` `np.int64`：`RM_MOVE, RM_SCORE, RM_PREV_SCORE, RM_AVG_SCORE, RM_MSS, RM_EFFORT`），並於 `reset_search_context` 清零。
+  * `search.py`：新增 4 個 `nogil=True` JIT 輔助函式（`_init_root_moves_jit`、`_begin_root_iteration_jit`、`_stable_sort_root_moves_jit`、`_promote_root_move_jit`）；在 `_search_preloop_prune_raw` 由 `root_moves_data[0]` 優先提供根 `tt_move` 並前移 `tt_capture` 判斷；在 `_search_raw`（`ply == 0` 且未停止）更新逐根著 `effort`、`averageScore` 與有號平方 `meanSquaredScore`（`w_mss = min(w, 16)`，跨 `±VALUE_KNOWN_WIN` 重置）；在主迴圈與 `_lazy_smp_helper_loop_jit` 以 `delta = min(2 * INFINITY, max(ASPIRATION_WINDOW_MIN, asp_base + abs(mss) // ASPIRATION_MSS_DIV))`（Helper 含 `thread_idx & 7` 錯開）計算視窗，每搜穩定排序、回滾時旋回第 0 列，結束時清零 `RP_ROOT_COUNT`。
+* **離線驗證**：
+  * `pytest`（單進程暖跑）：`tests/test_search_core_contracts.py`、`tests/test_lazy_smp.py`（中斷測試改為依 `full_nodes` 自動校準 `budget`）、`tests/test_tunable_eval_parity.py`、`TestWave3S10AspirationAverageScore` 數學與冒煙測試 — **`47 passed in 14.42s`**（備註：`tests/test_wave3_improvements.py` 另有 6 項既有 zero-NRT 過時原始碼字串斷言失敗，未在本次變更範圍內修改）。
+  * 暖匯入 / 預熱 / 快取符號：新進程暖匯入 **`2.373s`**、`warmup_search_jit()` **`0.128s`**，掃描 `chess_engine/classical/__pycache__/` 全部 **`228`** 個 `.nbc` 檔為 **`0`** 個 `.numba.unresolved$` 符號。
+  * Depth-12 IDS 冒煙（`1T`，冷 TT）：`startpos` `d2d4`（`sc=26`, `33,891` nodes, `0.025s`, `1,362,578 NPS`）；`kiwipete` `d5e6`（`sc=-120`, `77,778` nodes, `0.068s`, `1,144,979 NPS`）；`mate11` `d5e7`（`sc=146`, `15,850` nodes, `0.009s`, `1,733,604 NPS`）。
+* **結論與決策**：**❌ 實戰失敗並完整回退（ROLLED BACK）**。Colab `500 ms/move` 對戰（`m4_rootmoves_mss_vs_old_500ms_20261222_153609/m4_rootmoves_mss_vs_old_500ms.pgn`）驗證失敗；已將 `RootMoves`、`meanSquaredScore`、`ASPIRATION_MSS_*`、`engine_types.py`、`search.py`、`cpp_engine/` 全部回退至 `material_imb_v2` 基準（`origin/main` **`2d24fa4`**），未同步 `classical_old/`。
+
+---
+
+### E153：`CppPGO`（`cpp_engine`）vs `Numba`（`main.py`）Colab 實戰對戰（500 ms/move，4,000 局，2026-12-23，✅ 顯著勝出 `+35.04 Elo`）
+
+* **研究動機**：驗證純 `material_imb_v2` 基線（`origin/main` **`319e835`**，移除 E152 M4 與 `EW_SIZE=138`，通過 `parity 10/10`、`eval-parity 651/651 max_diff=0`、`see-parity 352/352`、`search-parity 12/12 EXACT`）下，原生 C++17 PGO 引擎相較 Python/Numba 引擎在固定時間對戰中的速度優勢與實際 Elo 轉換。
+* **對戰配置與來源**：
+  * **環境**：Google Colab 8-vCPU `AMD EPYC 7B12`（Linux `g++ 13.3.0`，`ARCH=native` LTO+PGO），Notebook [`tournament_colab_runner_numba_vs_cpp.ipynb`](../tournament_colab_runner_numba_vs_cpp.ipynb)。
+  * **時控與規模**：**`500 ms/move`**、**4,000 局（2,000 組嚴格換先配對，0 重複 / 0 畸形局）**。
+  * **PGN 來源**：`/content/drive/MyDrive/chess_numba_tournaments/cpp_pgo_vs_numba_500ms_20261223_164035/cpp_pgo_vs_numba_500ms.pgn`；統計報告：[`game_stats_report.txt`](game_stats_report.txt)、[`search_stats_report.txt`](search_stats_report.txt)。
+* **對局統計結果（`CppPGO` vs `Numba`）**：
+  * **總戰績**：**`886W - 2,630D - 484L`**（得分 **`2,201.0 / 4,000` = `55.02%`**，淨勝 **`+402`** 局，和局率 `65.75%`）。
+  * **分執色**：持白 **`59.00%`**（`536W 1288D 176L`）；持黑 **`51.05%`**（`350W 1342D 308L`）；賽局總體白方勝率 `53.97%`（`χ² p = 2.9034e-17`）。
+  * **相對 Elo（Pair-Clustered, `n=2,000`）**：**`+35.04 ± 5.89 Elo`**，95% CI **`[+29.15, +40.94]`**，`z = +11.74`、**`LOS ≈ 100.0%`**。
+  * **Pentanomial `[LL, LD, DD/WL, WD, WW]`**：`[16, 293, 1049, 557, 85]`（九宮格：`DD:890, WD:339, DW:218, DL:180, LD:113, WL:112, WW:85, LW:47, LL:16`）。
+  * **SPRT 多區間驗證（`tools.match_core.SPRTTest`）**：`[0, +10] = +33.793`（`H1✅`）、`[0, +20] = +56.266`（`H1✅`）、`[+20, +40] = +11.247`（`H1✅`）、`[+30, +40] = +0.047`（`Continue`）、`[-5, 0] = +21.135`（`H1✅`）、`[-3, +3] = +23.669`（`H1✅`）。
+  * **穩定度與盤長分層**：前 1,000 對 `55.6%` / 後 1,000 對 `54.4%`（Lag-1 自相關 `-0.0075`，游程檢定 `p = 0.6020`）；`<=25`: `21W 372D 8L`（`51.6%`）｜`26-50`: `356W 1416D 199L`（`54.0%`）｜`51-80`: `468W 654D 259L`（`57.6%`）｜`>80`: `41W 188D 18L`（`54.7%`）；整體均長 `48.8 ± 19.9` full-moves（勝 `53.7` / 負 `53.9` / 和 `46.2`）。
+* **搜尋遙測統計（`CppPGO` `191,295` 步 / `Numba` `192,347` 步，排除將殺與和棋 `d>=40`）**：
+  * **排除樣本**：`CppPGO` `malformed=0`, `mate=73`（`mean_d=47.89`, `d>=40: 38.4%`）, `draw_deep=2,728`｜`Numba` `malformed=0`, `mate=75`（`mean_d=47.68`, `d>=40: 30.7%`）, `draw_deep=2,040`。
+  * **每步耗時**：`502.3 ± 2.0 ms` vs `501.1 ± 1.0 ms`（`t = +232.391`）。
+  * **平均深度**：**`21.13`**（med `20`, max `51`）vs **`20.38`**（med `19`, max `46`）→ **`+0.76 ply`**（`t = +53.598, p = 0.0000e+00`）。
+  * **平均節點數**：**`409,573`**（med `396,407`）vs **`329,930`**（med `319,886`）→ **`+24.1%`**（`t = +320.985`）。
+  * **平均 NPS**：**`814,825`**（med `788,484`）vs **`657,809`**（med `637,868`）→ **`+23.9%`**（`t = +316.707`）。
+  * **同深度節點比（`CppPGO / Numba`）**：`d=14: 1.125`、`d=15: 1.144`、`d=16: 1.165`、`d=17: 1.185`、`d=18: 1.186`、`d=19: 1.196`、`d=20: 1.208`、`d=21: 1.216`、`d=22: 1.225`、`d=23: 1.235`、`d=24: 1.232`（係**固定時間對戰對抵達深度條件化之選擇偏差**：兩邊於 `500 ms` 時停止，較快一方抵達 `d=k` 的子集平均需花費接近 NPS 倍率 `1.239×` 之節點數）。
+* **結論與後續建議**：
+  * **`CppPGO` 在 Colab 固定 `500 ms/move` 實戰中取得 `+23.9% NPS`（`+0.76 ply`）並轉化為 `+35.04 Elo`（95% CI `[+29.15, +40.94]`，`LOS ≈ 100.0%`）**，中長局（`51-80` 步得分率 `57.6%`）優勢最為顯著。
+  * **備註**：若要獨立排除 `nodes` 等價性與實戰時間管理差異（每步 `502.3 ms vs 501.1 ms`、`+35.04 Elo` 對應約 `46 Elo/ply` 偏高），建議後續補一輪 Colab `MODE="nodes"`（如 `50,000 nodes/move`）長局驗證（預期 `≈ 0 Elo`）。
 
 ---
 
