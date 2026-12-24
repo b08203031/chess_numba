@@ -277,6 +277,89 @@ class TestAsyncSPSAAndRuntimeParity(unittest.TestCase):
             self.assertTrue(all(r.get("backend") == "cpp_match_worker" for r in iters))
             self.assertEqual(len(iters[0]["params"]), 14)
 
+    def test_analyze_and_plot_search_spsa_smoke(self):
+        from tools.analyze_spsa_log import (
+            _json_safe_summary,
+            analyze_and_plot,
+            format_text_report,
+        )
+
+        names = list(resolve_names(profile="fishtest_slim14"))
+        initial = {n: int(getattr(C, n)) for n in names}
+        optimizer = search_tuner.SPSAOptimizer(
+            names,
+            initial,
+            total_batches=25000,
+            A_ratio=0.1,
+            match_games=2,
+            scale_mode="integer",
+            r_scale=0.30,
+        )
+        with TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            log_path = tmp_dir / "spsa_log.jsonl"
+            report_dir = tmp_dir / "report"
+            with log_path.open("w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "event": "start",
+                            "timestamp": 1766580000.0,
+                            "profile": "fishtest_slim14",
+                            "params": names,
+                            "start_params": dict(initial),
+                            "schedule_iterations": 25000,
+                            "r_scale": 0.30,
+                            "spsa_a_ratio": 0.1,
+                            "nodes": 120000,
+                        }
+                    )
+                    + "\n"
+                )
+                for it in range(1, 21):
+                    probe = optimizer.sample_pair_probe()
+                    pts_plus = 1.5 if it % 3 == 0 else (0.5 if it % 3 == 1 else 1.0)
+                    penta = (
+                        [0, 0, 0, 1, 0]
+                        if pts_plus == 1.5
+                        else ([0, 1, 0, 0, 0] if pts_plus == 0.5 else [0, 0, 1, 0, 0])
+                    )
+                    step_rec = optimizer.apply_pair_outcome(
+                        probe,
+                        pts_plus,
+                        match_metadata={"games": 2, "pairs": 1, "penta": penta, "elapsed_s": 4.0},
+                    )
+                    f.write(
+                        json.dumps(
+                            {
+                                "event": "iteration",
+                                "timestamp": 1766580000.0 + it * 4.0,
+                                "backend": "cpp_match_worker",
+                                "async_spsa": True,
+                                "profile": "fishtest_slim14",
+                                "params": names,
+                                "games": 2,
+                                "nodes": 120000,
+                                "movetime_ms": 0,
+                                "concurrency": 8,
+                                **step_rec,
+                            }
+                        )
+                        + "\n"
+                    )
+            out = analyze_and_plot(log_path, out_dir=report_dir, no_charts=True)
+            primary = out["primary"]
+            self.assertIn("primary", out)
+            for key in ("latest_params", "latest_significant_params", "averaged_params"):
+                self.assertIn(key, primary)
+            self.assertEqual(len(primary["latest_params"]), 14)
+            self.assertTrue((report_dir / "spsa_report.txt").is_file())
+            self.assertTrue((report_dir / "spsa_report.md").is_file())
+            report_text = format_text_report(primary)
+            self.assertIn("LMR_BASE_OFFSET", report_text)
+            summary = _json_safe_summary(primary)
+            self.assertEqual(len(summary["latest_params"]), 14)
+
 
 if __name__ == "__main__":
     unittest.main()

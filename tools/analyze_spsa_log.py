@@ -1929,6 +1929,72 @@ def _json_safe_summary(info: dict[str, Any], consensus: dict[str, Any] | None = 
     return out
 
 
+def analyze_and_plot(
+    log_path: Path | str,
+    *,
+    out_dir: Path | str | None = None,
+    tail_fraction: float = 0.5,
+    weight_mode: str = "linear",
+    z_threshold: float = 2.0,
+    rolling_window: int = 0,
+    top_k: int = 12,
+    dpi: int = 150,
+    no_charts: bool = False,
+    extra_log_paths: Sequence[Path | str] | None = None,
+    warn: bool = True,
+) -> dict[str, Any]:
+    """Load, compute deep SPSA stats, optionally generate charts/reports, and return results."""
+    primary_path = Path(log_path)
+    log_paths: list[Path] = [primary_path]
+    if extra_log_paths:
+        for p in extra_log_paths:
+            ep = Path(p)
+            if ep.exists():
+                log_paths.append(ep)
+
+    cleaned_all = [load_and_clean_log(p, warn=warn) for p in log_paths]
+    infos = [
+        compute_deep_stats(
+            cl,
+            tail_fraction=tail_fraction,
+            weight_mode=weight_mode,
+            z_threshold=z_threshold,
+            rolling_window=rolling_window,
+        )
+        for cl in cleaned_all
+    ]
+    primary = infos[0]
+    extras = infos[1:]
+    consensus = compute_multirun_consensus(infos, z_threshold=z_threshold) if len(infos) > 1 else None
+
+    out_dir_path: Path | None = None
+    charts: list[Path] = []
+    if out_dir is not None:
+        out_dir_path = Path(out_dir)
+        out_dir_path.mkdir(parents=True, exist_ok=True)
+        if not no_charts:
+            charts = generate_charts(
+                primary,
+                out_dir_path,
+                top_k=top_k,
+                dpi=dpi,
+                consensus=consensus,
+                extra_infos=extras,
+            )
+        txt_report = format_text_report(primary, consensus=consensus)
+        (out_dir_path / "spsa_report.txt").write_text(txt_report + "\n", encoding="utf-8", newline="\n")
+        md_report = format_markdown_report(primary, charts, consensus=consensus)
+        (out_dir_path / "spsa_report.md").write_text(md_report + "\n", encoding="utf-8", newline="\n")
+
+    return {
+        "primary": primary,
+        "extras": extras,
+        "consensus": consensus,
+        "charts": charts,
+        "out_dir": out_dir_path,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("logs", nargs="+", type=Path, help="One or more SPSA JSONL logs (first is primary)")
