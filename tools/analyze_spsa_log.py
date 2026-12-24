@@ -20,8 +20,12 @@ import argparse
 import datetime
 import json
 import math
+import os
+import shutil
 import statistics
+import subprocess
 import sys
+import warnings
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +34,7 @@ from typing import Any, Sequence
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.font_manager as fm  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from scipy import stats as sp_stats  # noqa: E402
@@ -51,6 +56,58 @@ plt.rcParams["font.sans-serif"] = [
     "DejaVu Sans",
 ]
 plt.rcParams["axes.unicode_minus"] = False
+
+_CJK_FONTS_CONFIGURED = False
+_CJK_FONT_KEYWORDS = (
+    "Microsoft JhengHei",
+    "Microsoft YaHei",
+    "Noto Sans CJK",
+    "Noto Serif CJK",
+    "PingFang",
+    "SimHei",
+    "WenQuanYi",
+)
+
+
+def _ensure_cjk_fonts() -> None:
+    """Install/register CJK fonts on Colab Linux and prevent missing-glyph warning spam."""
+    global _CJK_FONTS_CONFIGURED
+    if _CJK_FONTS_CONFIGURED:
+        return
+    _CJK_FONTS_CONFIGURED = True
+
+    def _find_cjk_fonts() -> list[str]:
+        return [
+            f.name
+            for f in fm.fontManager.ttflist
+            if any(k in f.name for k in _CJK_FONT_KEYWORDS)
+        ]
+
+    avail = _find_cjk_fonts()
+    if not avail and os.name == "posix" and Path("/content").exists() and shutil.which("apt-get"):
+        try:
+            subprocess.run(["apt-get", "-qq", "update"], check=False)
+            subprocess.run(["apt-get", "-qq", "install", "-y", "fonts-noto-cjk"], check=False)
+        except Exception:
+            pass
+        for font_dir in (Path("/usr/share/fonts/opentype/noto"), Path("/usr/share/fonts/truetype/noto")):
+            if font_dir.exists():
+                for fp in sorted(font_dir.rglob("*CJK*.ttc")) + sorted(font_dir.rglob("*CJK*.otf")):
+                    try:
+                        fm.fontManager.addfont(str(fp))
+                    except Exception:
+                        pass
+        avail = _find_cjk_fonts()
+
+    if avail:
+        plt.rcParams["font.sans-serif"] = list(dict.fromkeys(avail)) + ["DejaVu Sans"]
+        plt.rcParams["axes.unicode_minus"] = False
+    else:
+        warnings.filterwarnings(
+            "ignore",
+            message=r"Glyph .* missing from font.*",
+            category=UserWarning,
+        )
 
 SCALE_DRIFT_PREFIXES = (
     "MAT_",
@@ -1056,6 +1113,7 @@ def generate_charts(
     extra_infos: Sequence[dict[str, Any]] = (),
 ) -> list[Path]:
     """Render 9 (or 10 if multi-run) statistical diagnostic charts into ``out_dir``."""
+    _ensure_cjk_fonts()
     out_dir.mkdir(parents=True, exist_ok=True)
     generated: list[Path] = []
 
