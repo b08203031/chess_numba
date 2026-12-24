@@ -114,7 +114,8 @@ MaterialResult probe_material_table_sig(int32_t c0, int32_t c1, int32_t c2, int3
 
     const size_t idx = size_t(((mat_key * 0x9E3779B97F4A7C15ULL) >> 51) & MATERIAL_TABLE_MASK);
     const MaterialEntry& e = mt.entries[idx];
-    if (__builtin_expect(e.key == mat_key && e.ew_sig == ew_sig, 1))
+    // EvalContext::refresh_from_ew() always clears material_table, so key alone identifies valid ew weights.
+    if (__builtin_expect(e.key == mat_key, 1))
         return {e.mg_val, e.eg_val, e.npm, e.phase};
     return fill_material_table(c0, c1, c2, c3, c4, c6, c7, c8, c9, c10, ew, mt, mat_key, ew_sig, idx);
 }
@@ -122,5 +123,20 @@ MaterialResult probe_material_table_sig(int32_t c0, int32_t c1, int32_t c2, int3
 MaterialResult probe_material_table(int32_t c0, int32_t c1, int32_t c2, int32_t c3, int32_t c4,
                                     int32_t c6, int32_t c7, int32_t c8, int32_t c9, int32_t c10,
                                     const int32_t* ew, MaterialTable& mt) {
-    return probe_material_table_sig(c0, c1, c2, c3, c4, c6, c7, c8, c9, c10, ew, compute_ew_sig(ew), mt);
+    const uint64_t ew_sig = compute_ew_sig(ew);
+    const uint64_t mat_key = (uint64_t(c0) & 0x3FULL) |
+                             ((uint64_t(c1) & 0x3FULL) << 6) |
+                             ((uint64_t(c2) & 0x3FULL) << 12) |
+                             ((uint64_t(c3) & 0x3FULL) << 18) |
+                             ((uint64_t(c4) & 0x3FULL) << 24) |
+                             ((uint64_t(c6) & 0x3FULL) << 30) |
+                             ((uint64_t(c7) & 0x3FULL) << 36) |
+                             ((uint64_t(c8) & 0x3FULL) << 42) |
+                             ((uint64_t(c9) & 0x3FULL) << 48) |
+                             ((uint64_t(c10) & 0x3FULL) << 54);
+    const size_t idx = size_t(((mat_key * 0x9E3779B97F4A7C15ULL) >> 51) & MATERIAL_TABLE_MASK);
+    const MaterialEntry& e = mt.entries[idx];
+    if (__builtin_expect(e.key == mat_key && e.ew_sig == ew_sig, 1))
+        return {e.mg_val, e.eg_val, e.npm, e.phase};
+    return fill_material_table(c0, c1, c2, c3, c4, c6, c7, c8, c9, c10, ew, mt, mat_key, ew_sig, idx);
 }

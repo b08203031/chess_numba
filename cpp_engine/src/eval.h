@@ -68,7 +68,9 @@ struct EvalContext {
     uint64_t ew_sig = 0;
     PieceSwar ps;
     ThreatSwar ts;
-    bool has_kp = false;
+    uint64_t space_recip = 0;
+    int32_t space_threshold = 0;
+    int32_t init_mg_base = 0;
 
     EvalContext();
     void refresh_from_ew();

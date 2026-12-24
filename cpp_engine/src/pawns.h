@@ -10,8 +10,8 @@ constexpr Bitboard CENTER_FILES = 0x3C3C3C3C3C3C3C3CULL;
 constexpr size_t PAWN_TABLE_SIZE = 16384;  // 1 MiB/thread (64-byte entries, L2/L3 friendly)
 constexpr uint64_t PAWN_TABLE_MASK = PAWN_TABLE_SIZE - 1;
 
-extern int32_t MANHATTAN_DIST[64][64];
-extern int32_t CHEBYSHEV_DIST[64][64];
+extern uint8_t MANHATTAN_DIST[64][64];
+extern uint8_t CHEBYSHEV_DIST[64][64];
 extern Bitboard ADJACENT_FILES[8];
 extern Bitboard WHITE_FORWARD_RANKS[64];
 extern Bitboard BLACK_FORWARD_RANKS[64];
@@ -25,6 +25,12 @@ extern Bitboard BLACK_SUPPORT_MASK[64];
 extern Bitboard WHITE_BWD_MASK[64];
 extern Bitboard BLACK_BWD_MASK[64];
 
+constexpr uint32_t PAWN_META_INVALID = 0x0000FFFFu;
+
+inline uint32_t pack_pawn_meta(int w_ksq, int b_ksq, uint32_t cr) {
+    return uint32_t(w_ksq & 0xFF) | (uint32_t(b_ksq & 0xFF) << 8) | ((cr & 0xFFu) << 16);
+}
+
 struct alignas(64) PawnEntry {
     uint64_t key = 0;
     Bitboard w_passed = 0, b_passed = 0;
@@ -32,8 +38,7 @@ struct alignas(64) PawnEntry {
     int32_t mg = 0, eg = 0;
     int16_t w_shield_mg = 0, w_shield_eg = 0;
     int16_t b_shield_mg = 0, b_shield_eg = 0;
-    int8_t w_king_sq = -1, b_king_sq = -1;
-    uint8_t castling_rights = 0;
+    uint32_t meta = PAWN_META_INVALID;  // w_ksq | (b_ksq << 8) | (castling << 16)
 };
 static_assert(sizeof(PawnEntry) == 64, "PawnEntry must fit in one 64-byte cache line");
 
@@ -53,8 +58,7 @@ struct PawnTable {
     void clear() {
         for (size_t i = 0; i < PAWN_TABLE_SIZE; ++i) {
             entries[i].key = 0;
-            entries[i].w_king_sq = -1;
-            entries[i].b_king_sq = -1;
+            entries[i].meta = PAWN_META_INVALID;
         }
     }
 };

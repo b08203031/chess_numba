@@ -91,7 +91,8 @@ inline int emit_castling(int rights, Bitboard all, ListT* list, int n) {
 
 template <typename ListT>
 inline int emit_targets(int from, Bitboard targets, ListT* list, int n) {
-    for (; targets; targets &= targets - 1) put_move(list, n, encode_move(from, lsb(targets), 0, FLAG_NORMAL));
+    const uint32_t from_u = uint32_t(from);
+    for (; targets; targets &= targets - 1) put_move(list, n, Move(from_u | (uint32_t(lsb(targets)) << 6)));
     return n;
 }
 
@@ -143,11 +144,14 @@ inline Bitboard single_checker_slider_mask(const Position& pos, int king_sq, Bit
     return 0;
 }
 
+template <bool CHECK_KING = true>
 inline bool sq_attacked_core(const Position& pos, int sq, Bitboard occ, int attacker) {
     const Bitboard* pb = pos.pieces;
     const int off = attacker == WHITE ? 0 : 6;
     if (PAWN_ATTACKS[attacker][sq] & pb[off + PAWN]) return true;
-    if (KING_ATTACKS[sq] & pb[off + KING]) return true;
+    if constexpr (CHECK_KING) {
+        if (KING_ATTACKS[sq] & pb[off + KING]) return true;
+    }
     if (KNIGHT_ATTACKS[sq] & pb[off + KNIGHT]) return true;
     const Bitboard q = pb[off + QUEEN];
     const Bitboard diag = pb[off + BISHOP] | q;
@@ -331,7 +335,8 @@ bool is_square_attacked_occ(const Position& pos, int sq, Bitboard occ, int attac
 bool in_check(const Position& pos) {
     const Bitboard king_bb = pos.pieces[pos.side == WHITE ? 5 : 11];
     if (!king_bb) return false;
-    return sq_attacked_core(pos, lsb(king_bb), pos.occ[2], pos.side ^ 1);
+    // Enemy king can never legally give check.
+    return sq_attacked_core<false>(pos, lsb(king_bb), pos.occ[2], pos.side ^ 1);
 }
 
 Bitboard pinned_pieces(const Position& pos, int side) {
@@ -518,7 +523,7 @@ int generate_legal(Position& pos, Move* list) {
     bool check = false;
     if (king_bb) {
         ksq = lsb(king_bb);
-        check = sq_attacked_core(pos, ksq, pos.occ[2], opp);
+        check = sq_attacked_core<false>(pos, ksq, pos.occ[2], opp);
     }
     const int count = check ? generate_evasions(pos, list) : generate_pseudo_legal(pos, list);
 
@@ -538,7 +543,7 @@ int generate_legal(Position& pos, Move* list) {
             } else {
                 UndoEntry u;
                 pos.make_move(m, u);
-                ok = !sq_attacked_core(pos, ksq, pos.occ[2], pos.side);
+                ok = !sq_attacked_core<false>(pos, ksq, pos.occ[2], pos.side);
                 pos.unmake_move(m, u);
             }
         } else {
@@ -552,7 +557,7 @@ int generate_legal(Position& pos, Move* list) {
             } else {
                 const int ep_cap_sq = (from & 56) | (to & 7);
                 const Bitboard occ_ep = (all ^ sq_bb(from) ^ sq_bb(ep_cap_sq)) | sq_bb(to);
-                ok = !sq_attacked_core(pos, ksq, occ_ep, opp);
+                ok = !sq_attacked_core<false>(pos, ksq, occ_ep, opp);
             }
         }
         if (ok) list[legal++] = m;

@@ -11,7 +11,7 @@ Implemented and verified:
   - Position representation, FEN parser, incremental `make_move` / `unmake_move` / `make_null`, Zobrist + eval keys + SWAR packed PSQT + mailbox + Cuckoo repetition tables & `get_tt_key` (`src/position.{h,cpp}`)
   - Legal/pseudo-legal/evasion/capture/quiet generators preserving exact Python move order (`src/movegen.{h,cpp}`)
 - **Phase 2 (SEE & Full Classical HCE)**:
-  - 138-slot runtime `eval_weights` indices matching `tune_eval_match/eval_weights.py` (`src/eval_weights.h`)
+  - 128-slot runtime `eval_weights` indices matching `tune_eval_match/eval_weights.py` (`src/eval_weights.h`)
   - Full `see` and `see_ge` with dynamic pin filtering, EP, promotion, x-ray discovery, and O(1) mailbox lookup (`src/see.{h,cpp}`)
   - Pawn structure, shelter/storm, 64-byte aligned partial-shield pawn hash table (`16384` entries = 1 MiB/thread), and piece coordination (`src/pawns.{h,cpp}`)
   - 64-byte aligned material hash table (`8192` entries × 32 B) and SF11 polynomial material imbalance (`src/material.{h,cpp}`)
@@ -43,7 +43,7 @@ Implemented and verified:
   - Standalone `assistant.py` integration: `chess_numba/assistant.py` now includes an engine-backend combobox (`C++ (cpp_engine)` / `Python/Numba (main.py)`), launching `cpp_engine/chess_cpp.exe` directly and auto-loading `../chess_engine/polyglot.bin`
   - **Self-contained & extractable**: all C++ sources, Makefiles, parity references, and C++ helper scripts live strictly under `cpp_engine/` with dual-layout auto-detection (no duplicate assets when embedded; rules in `.agents/rules/cpp-engine.md`)
 - **Tooling & Verification**:
-  - `tools/export_tables.py` → `src/tables_generated.h` (exports 138 `eval_weights`, 50 `search_tune`, Zobrist, magics, PST, HCE, and search constants from `chess_numba`)
+  - `tools/export_tables.py` → `src/tables_generated.h` (exports 128 `eval_weights`, 50 `search_tune`, Zobrist, magics, PST, HCE, and search constants from `chess_numba`)
   - `tools/gen_reference.py` → `tests/reference_checksums.txt`
   - `tools/gen_eval_reference.py` → `tests/eval_reference.txt` & `tests/see_reference.txt`
   - `tools/gen_search_reference.py` → `tests/search_reference.txt`
@@ -61,7 +61,7 @@ chess_c++/
 │   ├── bitboard.{h,cpp}    # Magic/PEXT sliders, rays, lines, king zones/rings
 │   ├── position.{h,cpp}    # Board state, FEN, make/unmake, incremental keys, Cuckoo tables
 │   ├── movegen.{h,cpp}     # Legal/pseudo-legal/evasion/cap/quiet generators
-│   ├── eval_weights.h      # 138-slot runtime eval_weights index map
+│   ├── eval_weights.h      # 128-slot runtime eval_weights index map
 │   ├── search_tune.h       # 50-slot runtime search_tune index map
 │   ├── see.{h,cpp}         # SEE and SEE >= threshold (O(1) mailbox lookup)
 │   ├── pawns.{h,cpp}       # Pawn structure, shelter, 1 MiB 64B-aligned pawn hash, coordination
@@ -272,6 +272,39 @@ Applied optimizations (all preserving **100% single-thread exact parity**):
 | **8** | 41,956,183 | 4.5213s | **9,279,635** | **7.52×** | 33.30 → **33.50** |
 
 *Notable depth gains (`t1` → `t8`): `startpos` d18→d20, `pos3` d23→d26 (11.84M NPS), `pos4` d20→d22, `pos5` d18→d19, `kaufman03` d20→d21, `qgd` d15→d18, `endgame_rk` d32→d42 (11.99M NPS).*
+
+## Phase 7 & 7b — Zero-Diff Single-Thread NPS Optimization
+
+Applied on top of `origin/main` (`319e835`, `material_imb_v2`, `EW_SIZE=128`) with **strict 0-diff tree equivalence** (exact `best + score + nodes` vs `319e835` across `bench 10/12/13`, `parity 10/10`, `eval-parity 651/651 max_diff=0`, `see-parity 352/352`, `search-parity 12/12 EXACT`, `suite 5` PASSED, `-Wall -Wextra -Wshadow` **0 warnings**).
+
+### Kept Optimizations (`B2 + B1 + A2 + C2 + D2 + D3 + E1 + F1 + W6a-lite + C1-v2` + `oldpgo`)
+1. **B2 (`src/tt.{h,cpp}`, `src/search.cpp`)**: Plain `uint64_t lo, hi` in `TTEntry`, inlined `TranspositionTable::probe<SMP>`, checksum-skipping `probe<false>` / read-side `store<false>` (still writing valid checksums via `pack_tt`), `mt_dirty_` torn-entry guard across `set_threads(N→1)`, single-pass `resize()`, vectorized `clear()`.
+2. **B1 (`src/search_context.h`, `src/heuristics.{h,cpp}`, `src/search.cpp`)**: Unified `template <bool SMP>` across search & heuristics; 64 B-aligned plain `SharedSearchState` history/corr arrays (`hload<SMP>`/`hstore<SMP>`); `check_stop<false>` skips `published_nodes` store & helper scan (`score_quiets` -14.38%).
+3. **A2 (`src/search_context.h`, `src/heuristics.{h,cpp}`, `src/search.cpp`)**: 16 B `FastDiv64` (`__uint128_t` trunc-toward-0 with fallback sentinel) eliminating all 4 hot runtime `idiv`s (`prune_shallow_quiet_noncheck`, `compute_lmr_reduction` `dyn_div` + `allnode`, fail-high smoothing) plus `floor_div_const` / `trunc_div_pow2_const` eliminating constant-divisor `idiv`s (`quiescence_search` 1→0, `update_post_search_heuristics` 5→0, `search_node<false>` 0 hot `idiv`).
+4. **C2 (`src/search_context.h`, `src/search.cpp`)**: `sizeof(SearchContext)` shrunk -77.7% (`506,368 → 113,152 B` on the dev branch) via in-place `bad_captures` inside `moves_row`, contiguous `moves_stack` (`(MAX_PLY + 8) * MAX_MOVES`), and stack-local 512 B `TriedMoves`.
+5. **D2 (`src/eval.{h,cpp}`, `src/pawns.{h,cpp}`)**: Precomputed `space_recip` (`evaluate()` `idiv 4→2`), single `dark_pawns` popcount + hoisted `castled_rook_pen` in `eval_side_mob_att`, `uint8_t[64][64]` distance tables (32→8 KiB), precomputed `init_mg_base`.
+6. **D3 (`src/pawns.{h,cpp}`, `src/material.cpp`)**: Single-compare `uint32_t meta` in `PawnEntry` (`PAWN_META_INVALID` for pawnless safety), templated `evaluate_side_pawns<IS_W>` / `evaluate_shelter<COLOR>`, branchless `file_mask` in `evaluate_piece_coordination` (`eval_coord` -28.06%), dropped redundant `ew_sig` check in `probe_material_table_sig`.
+7. **E1 (`src/movegen.cpp`, `src/position.cpp`, `src/see.cpp`)**: `sq_attacked_core<CHECK_KING=false>` in `in_check` & non-king/EP legality checks, branchless `xor_hash_keys` + `(from ^ to) == 16` EP check (`make_move` -13.94%), bitmask `see_discover_xray` + deferred `has_promo_pawn` in `see_ge`.
+8. **F1 (`src/endgame.h`, `src/eval.{h,cpp}`)**: Fixed-count 5-pt `popcount` loops in `eval_side_threats` (`eval_threats` -5.76% to `178.6 c/call`), `w_nk`/`b_nk` via `occ[0/1] ^ kbb`, `void eval_side_mob_att`, branchless `ps.kp` in loops, `[[gnu::noinline]]` on `evaluate_passed_pawns`, `evaluate_special_endgame`, `get_endgame_scale_factor`.
+9. **W6a-lite (`src/heuristics.{h,cpp}`, `src/search.cpp`)**: `STAGE_GEN_CAPTURES` fast-path (`score_caps` cycles -24.3%) + tie-stable `insertion_sort_moves`, `STAGE_GEN_QUIETS` fast-path, side-offset pre-loop `score_quiets` prefetch (no inner-loop lookahead), lean register-only `A1-v2` (0 `NodeState` bloat).
+10. **C1-v2 (`src/heuristics.cpp`, `src/search.cpp`)**: `[[gnu::noinline]]` on 15 cold/outlined functions (12 cold helpers plus `prune_shallow_quiet_noncheck`, `compute_lmr_reduction`, `score_quiets`), shrinking `search_node<false>` (`29,840 → 27,312 B`) and `quiescence_search<false>` (`15,088 → 10,416 B`, -31.0%) without GCC LTO refilling the inline budget.
+
+### Reverted Candidates (A/B Verified & Rejected)
+- **A1** (`NodeState` `HistPtrs` cache): extra spills in `search_node` (`non_eval/eval` +2.38%).
+- **C1** (12 cold helpers only): GCC LTO refilled `search_node` inline budget (`bench 13` +4.74%).
+- **D1** (reuse `w_blk`/`b_blk` in `EvalResult`): widened return regressed `eval-bench` +5.59% med.
+- **E3** (`searchpgo`, `-falign-functions=32 -falign-loops=32`, `-fno-exceptions -fno-rtti -fno-semantic-interposition`): `oldpgo` beat all three (`E3-noexc` -0.42% D22 / -0.47% BT across 4 pairs).
+- **W6a** (inner-loop `i+2` lookahead prefetches in `score_quiets_loop`): flooded fill buffers (`score_quiets` +22.3%); replaced by `W6a-lite`.
+- **C2a-no-tried** (moving `TriedMoves` back to `SearchContext`): regressed `bench 22` -0.69% / `bench-time 1100` -0.83%.
+- **W6b** (remove `SearchStackEntry::ply_hash` + inline `in_check`): LTO `bench 22` regressed ~1.0% across 4 pairs.
+- **D4a** (`EVAL_CACHE_SIZE = 32768`): only +0.68 pp hit rate (`6.62% → 7.30%`), regressed `t4`/`t8` -0.45%.
+- **D4b** (defer `pawn_table` prefetch past `tt_probe`): killed lead time (`bench-time 1100` 4/4 slower, avg -2.12%).
+
+### Phase 7b RDTSC & 10-Second Verification Summary (i5-12500H, Dev Branch)
+- **RDTSC (`bench 14 1`, no LTO, 3-run min, 871,368 nodes)**: `total_search` `2,707,053,445 → 2,532,137,496` (**-6.46%** vs Stage 0; intermediate non-LTO `C1-v2` hit **2.353B / -13.08%**, `non_eval/eval 1.9021`); `eval_total` **-6.71%** (`1,450.2 c/c`), `eval_coord` **-34.93%**, `make_move` **-10.05%**, `score_caps` **-8.85%**, `eval_mob` **-7.29%**, `eval_threats` **-6.86%**, `in_check` **-6.66%**, `eval_pawn` **-6.56%**, `score_quiets` **-6.25%**, `tt_probe` **-6.19%**, `see_ge` **-5.94%**.
+- **Dev-branch 10s ABBA vs Stage 0 LTO (`ckpt_00_baseline`)**: `bench 22 1` (`13,699,368` exact) **+5.51%**, `bench-time 1100 1` **+6.08%** (`avgD 33.80 → 34.10`); unpinned `bench-time 500` **+10.20% (`t1`) / +8.08% (`t4`, `6.00M NPS`) / +3.61% (`t8`, `9.92M NPS`)**, `eval-bench 200` warm **2.86M e/s (+12.88%)**.
+- **Phase 7b PGO vs Numba (read-only 10s ABBA, CPU0-pinned, dev branch)**: `bench-time 1100 t1` **`1.42M` vs `1.05M NPS` (`1.35×`)**, `bench 14 1` **`1.36×`**, `bench-time 1100 t4/t8` **`5.46M / 9.63M` (`1.06× / 1.10×`)**, warm raw HCE **`1.03×`** (cold **`1.20×–1.66×`**). *(Note: live working-tree Numba had uncommitted drift vs `tables_generated.h`.)*
+- **Direct `origin/main` (`319e835`) PGO-vs-PGO verification (CPU0-pinned)**: `bench-time 1100 1` (2×10s ABBA) **`1,434,227 → 1,476,305 NPS` (+2.93%, `1.0293×`, `avgD 34.50`)**; `eval-bench 2000` (651 pos, warm) **`2,801,745 → 3,152,937 e/s` (+12.53%)**; `bench 10/12/13 1` **10/10 EXACT** (`161,636 / 350,153 / 580,244` nodes); `parity 10/10`, `eval-parity 651/651 (max_diff=0)`, `see-parity 352/352`, `search-parity 12/12 EXACT` (`2,107,623 NPS`), `suite 5 PASSED` (`1.33s`).
 
 ## Next Steps
 

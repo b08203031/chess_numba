@@ -111,12 +111,11 @@ inline void see_init_capture(const Position& pos, int from_sq, int to_sq, int at
 
 inline Bitboard see_discover_xray(int type_idx, int to_sq, Bitboard occupied, Bitboard attackers,
                                   Bitboard sliders_diag, Bitboard sliders_orth) {
-    if (type_idx == PAWN || type_idx == BISHOP || type_idx == QUEEN) {
-        if (sliders_diag & BISHOP_RAYS[to_sq]) attackers |= sliding_attacks(to_sq, occupied, true) & sliders_diag;
-    }
-    if (type_idx == ROOK || type_idx == QUEEN) {
-        if (sliders_orth & ROOK_RAYS[to_sq]) attackers |= sliding_attacks(to_sq, occupied, false) & sliders_orth;
-    }
+    const uint32_t tbit = 1u << type_idx;
+    if ((tbit & 0x15u) && (sliders_diag & BISHOP_RAYS[to_sq]))
+        attackers |= bishop_attacks(to_sq, occupied) & sliders_diag;
+    if ((tbit & 0x18u) && (sliders_orth & ROOK_RAYS[to_sq]))
+        attackers |= rook_attacks(to_sq, occupied) & sliders_orth;
     return attackers;
 }
 
@@ -196,6 +195,9 @@ bool see_ge(const Position& pos, int from_sq, int to_sq, int threshold, Bitboard
     see_init_capture(pos, from_sq, to_sq, attacker_type, victim_type, promo_type, value, attacker_val,
                      is_promo_rank, occupied, initial_occ);
 
+    int32_t swap = value - threshold;
+    if (swap < 0) return false;
+    swap = attacker_val - swap;
     const int32_t promo_gain = gen::SEE_PIECE_VALUES[QUEEN] - gen::SEE_PIECE_VALUES[PAWN];
     bool has_promo_pawn = false;
     if (is_promo_rank) {
@@ -204,10 +206,6 @@ bool see_ge(const Position& pos, int from_sq, int to_sq, int threshold, Bitboard
         else
             has_promo_pawn = (pb[6 + PAWN] & ~sq_bb(from_sq) & PAWN_ATTACKS[BLACK][to_sq]) != 0;
     }
-
-    int32_t swap = value - threshold;
-    if (swap < 0) return false;
-    swap = attacker_val - swap;
     if (swap <= 0 && (!has_promo_pawn || swap + promo_gain <= 0)) return true;
 
     const Bitboard sliders_diag = pb[BISHOP] | pb[QUEEN] | pb[BISHOP + 6] | pb[QUEEN + 6];

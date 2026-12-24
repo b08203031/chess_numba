@@ -3,23 +3,14 @@
 #include <algorithm>
 #include <cstdlib>
 
-#include "profiler.h"
 #include "tables_generated.h"
 
 namespace {
 
-inline uint16_t compute_checksum(uint32_t key32, int16_t score, int16_t static_eval,
-                                 uint8_t depth, uint8_t flag, Move best_move, bool is_pv) {
-    const uint16_t k_fold = uint16_t(key32 & 0xFFFFu) ^ uint16_t(key32 >> 16);
-    const uint16_t df_u16 = uint16_t(depth) | (uint16_t(flag) << 8);
-    const uint16_t pv_u16 = is_pv ? 1u : 0u;
-    return uint16_t(k_fold ^ uint16_t(score) ^ uint16_t(static_eval) ^ df_u16 ^ best_move ^ pv_u16 ^ 0x9E37u);
-}
-
 inline void pack_tt(uint32_t key32, uint8_t depth, int16_t score, int16_t static_eval,
                     uint8_t flag, uint8_t gen, Move best_move, bool is_pv,
                     uint64_t& lo_out, uint64_t& hi_out) {
-    const uint16_t chk = compute_checksum(key32, score, static_eval, depth, flag, best_move, is_pv);
+    const uint16_t chk = tt_detail::compute_checksum(key32, score, static_eval, depth, flag, best_move, is_pv);
     lo_out = uint64_t(key32) |
              (uint64_t(uint16_t(score)) << 32) |
              (uint64_t(uint16_t(static_eval)) << 48);
@@ -31,22 +22,10 @@ inline void pack_tt(uint32_t key32, uint8_t depth, int16_t score, int16_t static
              (uint64_t(chk) << 48);
 }
 
-inline bool verify_tt(uint64_t lo, uint64_t hi, uint32_t key32, uint8_t& flag, uint8_t& depth,
-                      int16_t& score, int16_t& static_eval, uint8_t& gen, Move& best_move, bool& is_pv) {
-    score = int16_t(uint16_t((lo >> 32) & 0xFFFFu));
-    static_eval = int16_t(uint16_t(lo >> 48));
-    depth = uint8_t(hi & 0xFFu);
-    flag = uint8_t((hi >> 8) & 0xFFu);
-    gen = uint8_t((hi >> 16) & 0xFFu);
-    is_pv = ((hi >> 24) & 0xFFu) != 0;
-    best_move = Move((hi >> 32) & 0xFFFFu);
-    const uint16_t chk = uint16_t(hi >> 48);
-    return flag <= TT_FLAG_BETA && chk == compute_checksum(key32, score, static_eval, depth, flag, best_move, is_pv);
-}
-
+template <bool SMP>
 inline void write_entry(TTEntry& e, uint64_t lo, uint64_t hi) {
-    e.lo.store(lo, std::memory_order_relaxed);
-    e.hi.store(hi, std::memory_order_relaxed);
+    tt_detail::store_u64<SMP>(&e.lo, lo);
+    tt_detail::store_u64<SMP>(&e.hi, hi);
 }
 
 }  // namespace
@@ -60,66 +39,37 @@ void TranspositionTable::resize(int size_mb) {
 
     void* mem = ::operator new(num_entries * sizeof(TTEntry), std::align_val_t{64});
     TTEntry* raw = static_cast<TTEntry*>(mem);
-    for (size_t i = 0; i < num_entries; ++i) new (&raw[i]) TTEntry();
+    const uint64_t empty_lo = uint64_t(uint16_t(TT_EVAL_NONE)) << 48;
+    for (size_t i = 0; i < num_entries; ++i) {
+        raw[i].lo = empty_lo;
+        raw[i].hi = 0ULL;
+    }
     entries_.reset(raw);
     num_entries_ = num_entries;
     mask_ = uint64_t((num_entries >> 2) - 1);
-    clear();
+    mt_dirty_ = false;
 }
 
 void TranspositionTable::clear() {
     const uint64_t empty_lo = uint64_t(uint16_t(TT_EVAL_NONE)) << 48;
     for (size_t i = 0; i < num_entries_; ++i) {
-        entries_[i].lo.store(empty_lo, std::memory_order_relaxed);
-        entries_[i].hi.store(0ULL, std::memory_order_relaxed);
+        entries_[i].lo = empty_lo;
+        entries_[i].hi = 0ULL;
     }
-}
-
-bool TranspositionTable::probe(uint64_t zobrist_key, uint8_t& flag, int32_t& depth, int32_t& score,
-                               int16_t& static_eval, bool& is_pv, Move& best_move) const {
-    PROF_SCOPE(PROF_TT_PROBE);
-    if (num_entries_ >= 4) {
-        const size_t base = size_t(((zobrist_key >> 32) & mask_) << 2);
-        const uint32_t key32 = uint32_t(zobrist_key);
-        for (size_t i = 0; i < 4; ++i) {
-            const uint64_t lo = entries_[base + i].lo.load(std::memory_order_relaxed);
-            if (__builtin_expect(uint32_t(lo) == key32, 0)) {
-                const uint64_t hi = entries_[base + i].hi.load(std::memory_order_relaxed);
-                if (uint8_t((hi >> 8) & 0xFFu) == TT_FLAG_NONE) continue;
-                uint8_t e_flag = 0, e_depth = 0, e_gen = 0;
-                int16_t e_score = 0, e_se = TT_EVAL_NONE;
-                Move e_bm = 0;
-                bool e_pv = false;
-                if (!verify_tt(lo, hi, key32, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv)) break;
-                flag = e_flag;
-                depth = int32_t(e_depth);
-                score = int32_t(e_score);
-                static_eval = e_se;
-                is_pv = e_pv;
-                best_move = e_bm;
-                return true;
-            }
-        }
-    }
-    flag = TT_FLAG_NONE;
-    depth = 0;
-    score = 0;
-    static_eval = TT_EVAL_NONE;
-    is_pv = false;
-    best_move = 0;
-    return false;
+    mt_dirty_ = false;
 }
 
 void TranspositionTable::probe_best_move(uint64_t zobrist_key, uint8_t& flag, Move& best_move) const {
     int32_t d = 0, s = 0;
     int16_t se = TT_EVAL_NONE;
     bool pv = false;
-    if (!probe(zobrist_key, flag, d, s, se, pv, best_move)) {
+    if (!probe<true>(zobrist_key, flag, d, s, se, pv, best_move)) {
         flag = TT_FLAG_NONE;
         best_move = 0;
     }
 }
 
+template <bool SMP>
 void TranspositionTable::store(uint64_t zobrist_key, int depth, int score, int16_t static_eval,
                                int flag, Move best_move, uint8_t current_generation, bool is_pv) {
     PROF_SCOPE(PROF_TT_STORE);
@@ -133,19 +83,23 @@ void TranspositionTable::store(uint64_t zobrist_key, int depth, int score, int16
 
     for (size_t i = 0; i < 4; ++i) {
         const size_t idx = base + i;
-        const uint64_t lo = entries_[idx].lo.load(std::memory_order_relaxed);
-        const uint64_t hi = entries_[idx].hi.load(std::memory_order_relaxed);
+        const uint64_t lo = tt_detail::load_u64<SMP>(&entries_[idx].lo);
+        const uint64_t hi = tt_detail::load_u64<SMP>(&entries_[idx].hi);
         const uint8_t e_flag_raw = uint8_t((hi >> 8) & 0xFFu);
         if (e_flag_raw == TT_FLAG_NONE) {
             if (empty_idx < 0) empty_idx = ptrdiff_t(idx);
             continue;
         }
         if (uint32_t(lo) == key32) {
-            uint8_t e_flag = 0, e_depth = 0, e_gen = 0;
-            int16_t e_score = 0, e_se = TT_EVAL_NONE;
-            Move e_bm = 0;
-            bool e_pv = false;
-            const bool e_valid = verify_tt(lo, hi, key32, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv);
+            uint8_t e_flag = e_flag_raw;
+            uint8_t e_depth = uint8_t(hi & 0xFFu);
+            uint8_t e_gen = uint8_t((hi >> 16) & 0xFFu);
+            int16_t e_score = int16_t(uint16_t((lo >> 32) & 0xFFFFu));
+            int16_t e_se = int16_t(uint16_t(lo >> 48));
+            Move e_bm = Move((hi >> 32) & 0xFFFFu);
+            bool e_pv = ((hi >> 24) & 0xFFu) != 0;
+            const bool e_valid = SMP ? tt_detail::verify_tt(lo, hi, key32, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv)
+                                     : true;
             Move final_bm = best_move;
             bool replace = true;
             if (e_valid) {
@@ -159,7 +113,7 @@ void TranspositionTable::store(uint64_t zobrist_key, int depth, int score, int16
                 uint64_t nlo = 0, nhi = 0;
                 pack_tt(key32, uint8_t(depth), int16_t(score), se_i16, uint8_t(flag),
                         current_generation, final_bm, is_pv, nlo, nhi);
-                write_entry(entries_[idx], nlo, nhi);
+                write_entry<SMP>(entries_[idx], nlo, nhi);
             } else {
                 int16_t new_se = e_se;
                 uint8_t new_depth = e_depth;
@@ -184,7 +138,7 @@ void TranspositionTable::store(uint64_t zobrist_key, int depth, int score, int16
                 if (updated) {
                     uint64_t nlo = 0, nhi = 0;
                     pack_tt(key32, new_depth, e_score, new_se, e_flag, e_gen, new_bm, e_pv, nlo, nhi);
-                    write_entry(entries_[idx], nlo, nhi);
+                    write_entry<SMP>(entries_[idx], nlo, nhi);
                 }
             }
             return;
@@ -206,29 +160,34 @@ void TranspositionTable::store(uint64_t zobrist_key, int depth, int score, int16
     uint64_t nlo = 0, nhi = 0;
     pack_tt(key32, uint8_t(depth), int16_t(score), static_eval, uint8_t(flag),
             current_generation, best_move, is_pv, nlo, nhi);
-    write_entry(entries_[dst], nlo, nhi);
+    write_entry<SMP>(entries_[dst], nlo, nhi);
 }
 
+template <bool SMP>
 void TranspositionTable::penalize(uint64_t zobrist_key, int penalty) {
     if (num_entries_ < 4) return;
     const size_t base = size_t(((zobrist_key >> 32) & mask_) << 2);
     const uint32_t key32 = uint32_t(zobrist_key);
     for (size_t i = 0; i < 4; ++i) {
         const size_t idx = base + i;
-        const uint64_t lo = entries_[idx].lo.load(std::memory_order_relaxed);
+        const uint64_t lo = tt_detail::load_u64<SMP>(&entries_[idx].lo);
         if (uint32_t(lo) == key32) {
-            const uint64_t hi = entries_[idx].hi.load(std::memory_order_relaxed);
-            if (uint8_t((hi >> 8) & 0xFFu) == TT_FLAG_NONE) continue;
-            uint8_t e_flag = 0, e_depth = 0, e_gen = 0;
-            int16_t e_score = 0, e_se = TT_EVAL_NONE;
-            Move e_bm = 0;
-            bool e_pv = false;
-            if (verify_tt(lo, hi, key32, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv)) {
+            const uint64_t hi = tt_detail::load_u64<SMP>(&entries_[idx].hi);
+            const uint8_t e_flag_raw = uint8_t((hi >> 8) & 0xFFu);
+            if (e_flag_raw == TT_FLAG_NONE) continue;
+            uint8_t e_flag = e_flag_raw;
+            uint8_t e_depth = uint8_t(hi & 0xFFu);
+            uint8_t e_gen = uint8_t((hi >> 16) & 0xFFu);
+            int16_t e_score = int16_t(uint16_t((lo >> 32) & 0xFFFFu));
+            int16_t e_se = int16_t(uint16_t(lo >> 48));
+            Move e_bm = Move((hi >> 32) & 0xFFFFu);
+            bool e_pv = ((hi >> 24) & 0xFFu) != 0;
+            if (!SMP || tt_detail::verify_tt(lo, hi, key32, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv)) {
                 const uint8_t new_depth = uint8_t(std::max(0, int(e_depth) - penalty));
                 if (new_depth != e_depth) {
                     uint64_t nlo = 0, nhi = 0;
                     pack_tt(key32, new_depth, e_score, e_se, e_flag, e_gen, e_bm, e_pv, nlo, nhi);
-                    write_entry(entries_[idx], nlo, nhi);
+                    write_entry<SMP>(entries_[idx], nlo, nhi);
                 }
             }
             break;
@@ -243,7 +202,7 @@ int TranspositionTable::hashfull(uint8_t current_generation) const {
     for (size_t i = 0; i < scan_buckets; ++i) {
         const size_t base = i << 2;
         for (size_t j = 0; j < 4; ++j) {
-            const uint64_t hi = entries_[base + j].hi.load(std::memory_order_relaxed);
+            const uint64_t hi = tt_detail::load_u64<true>(&entries_[base + j].hi);
             const uint8_t flag = uint8_t((hi >> 8) & 0xFFu);
             const uint8_t gen_u = uint8_t((hi >> 16) & 0xFFu);
             if (flag != TT_FLAG_NONE && gen_u == current_generation) ++cnt;
@@ -251,3 +210,8 @@ int TranspositionTable::hashfull(uint8_t current_generation) const {
     }
     return int((cnt * 1000) / (scan_buckets << 2));
 }
+
+template void TranspositionTable::store<false>(uint64_t, int, int, int16_t, int, Move, uint8_t, bool);
+template void TranspositionTable::store<true>(uint64_t, int, int, int16_t, int, Move, uint8_t, bool);
+template void TranspositionTable::penalize<false>(uint64_t, int);
+template void TranspositionTable::penalize<true>(uint64_t, int);

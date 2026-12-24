@@ -26,7 +26,6 @@ void EvalContext::set_eval_weights(const int32_t new_ew[EW_SIZE]) {
 
 void EvalContext::refresh_from_ew() {
     ew_sig = compute_ew_sig(ew);
-    has_kp = ew[EW_KING_PROTECTOR_MG] != 0 || ew[EW_KING_PROTECTOR_EG] != 0;
     ps = PieceSwar{
         pack_swar(ew[EW_KING_PROTECTOR_MG], ew[EW_KING_PROTECTOR_EG]),
         pack_swar(ew[EW_MINOR_BEHIND_PAWN_MG], ew[EW_MINOR_BEHIND_PAWN_EG]),
@@ -51,6 +50,11 @@ void EvalContext::refresh_from_ew() {
     ts.koq = pack_swar(ew[EW_THREAT_KNIGHT_ON_QUEEN_MG], ew[EW_THREAT_KNIGHT_ON_QUEEN_EG]);
     ts.soq = pack_swar(ew[EW_THREAT_SLIDER_ON_QUEEN_MG], ew[EW_THREAT_SLIDER_ON_QUEEN_EG]);
     ts.has_restricted = (ew[EW_THREAT_RESTRICTED_PIECE_MG] != 0 || ew[EW_THREAT_RESTRICTED_PIECE_EG] != 0);
+    space_threshold = ew[EW_SPACE_THRESHOLD];
+    const int32_t sdiv = std::max(1, ew[EW_SPACE_BONUS_DIVISOR] * ew[EW_SPACE_SCALE_DIVISOR]);
+    // Exact for 0 <= n <= 24*64*64 = 98304: n*recip < 2^57 < 2^64, n*(sdiv-1) < 2^40.
+    space_recip = sdiv > 98304 ? 0ULL : (((1ULL << 40) + uint64_t(sdiv) - 1ULL) / uint64_t(sdiv));
+    init_mg_base = ew[EW_INITIATIVE_OFFSET_MG] + gen::INITIATIVE_MG_OFFSET;
     clear_tables();
 }
 
@@ -94,9 +98,9 @@ inline void passed_rank_bonus(int rel_rank, const int32_t* ew, int32_t& mg, int3
 }
 
 struct SideMobOut {
-    Bitboard att = 0, att2 = 0, n_att = 0, b_att = 0, r_att = 0, q_att = 0;
-    int32_t en_cnt = 0, en_wt = 0, en_k_cnt = 0;
-    int32_t mob_mg = 0, mob_eg = 0, mob_mg_pure = 0, out_mg = 0, out_eg = 0;
+    Bitboard att, att2, n_att, b_att, r_att, q_att;
+    int32_t en_cnt, en_wt, en_k_cnt;
+    int32_t mob_mg, mob_eg, mob_mg_pure, out_mg, out_eg;
 };
 
 struct EvalWork {
@@ -104,18 +108,19 @@ struct EvalWork {
     const EvalContext& ctx;
     const int32_t* ew;
     EvalWork(const Position& p, const EvalContext& c, const int32_t* e) : pos(p), ctx(c), ew(e) {}
-    Bitboard all_occ = 0, all_pawns = 0, bishop_xray_occ = 0, q_all = 0;
-    Bitboard w_pa = 0, b_pa = 0, w_dpa = 0, b_dpa = 0;
-    Bitboard w_ma = 0, b_ma = 0, w_out = 0, b_out = 0;
-    Bitboard w_pin = 0, b_pin = 0, w_blk = 0, b_blk = 0;
-    Bitboard w_k_adj = 0, b_k_adj = 0, w_kz = 0, b_kz = 0;
-    Bitboard w_rk_xray = 0, b_rk_xray = 0;
-    Bitboard w_non_p = 0, b_non_p = 0;
-    Bitboard w_str = 0, b_str = 0, w_wk = 0, b_wk = 0;
-    Bitboard w_safe = 0, b_safe = 0;
-    int w_ksq = 0, b_ksq = 0;
-    int32_t w_blk_c = 0, b_blk_c = 0;
-    int32_t kaw_n = 0, kaw_b = 0, kaw_r = 0, kaw_q = 0;
+    Bitboard all_occ, all_pawns, bishop_xray_occ, q_all;
+    Bitboard w_pa, b_pa, w_dpa, b_dpa;
+    Bitboard w_ma, b_ma, w_out, b_out;
+    Bitboard w_pin, b_pin, w_blk, b_blk;
+    Bitboard w_k_adj, b_k_adj, w_kz, b_kz;
+    Bitboard w_rk_xray, b_rk_xray;
+    Bitboard w_non_p, b_non_p;
+    Bitboard w_str, b_str, w_wk, b_wk;
+    Bitboard w_safe, b_safe;
+    int w_ksq, b_ksq;
+    int32_t w_blk_c, b_blk_c;
+    int32_t w_pawn_cnt, b_pawn_cnt;
+    int32_t kaw_n, kaw_b, kaw_r, kaw_q;
     SideMobOut wm, bm;
 };
 
@@ -156,12 +161,12 @@ inline void eval_side_passed_pawns(const EvalWork& wk, Bitboard passed_bb,
 
         if (rel_rank > 2) {
             const int32_t w = dyn_mult * rel_rank + dyn_off;
-            const int32_t d_f = std::min(CHEBYSHEV_DIST[f_ksq][block_sq], gen::KING_PROXIMITY_MAX_DIST);
-            const int32_t d_e = std::min(CHEBYSHEV_DIST[e_ksq][block_sq], gen::KING_PROXIMITY_MAX_DIST);
+            const int32_t d_f = std::min(int32_t(CHEBYSHEV_DIST[f_ksq][block_sq]), gen::KING_PROXIMITY_MAX_DIST);
+            const int32_t d_e = std::min(int32_t(CHEBYSHEV_DIST[e_ksq][block_sq]), gen::KING_PROXIMITY_MAX_DIST);
             int32_t prox = (int32_t(floor_div_const<gen::KING_PROX_ENEMY_DIV>(int64_t(d_e) * prox_en)) - d_f * prox_fr) * w;
             if ((block_sq >> 3) != (IS_W ? 7 : 0)) {
                 const int bs2 = IS_W ? (block_sq + 8) : (block_sq - 8);
-                prox -= std::min(CHEBYSHEV_DIST[f_ksq][bs2], gen::KING_PROXIMITY_MAX_DIST) * w;
+                prox -= std::min(int32_t(CHEBYSHEV_DIST[f_ksq][bs2]), gen::KING_PROXIMITY_MAX_DIST) * w;
             }
             p_eg += std::max(gen::KING_PROX_MIN_BONUS, std::min(gen::KING_PROX_MAX_BONUS, prox));
 
@@ -207,7 +212,7 @@ inline void eval_side_passed_pawns(const EvalWork& wk, Bitboard passed_bb,
     eg_out = eg;
 }
 
-inline void evaluate_passed_pawns(const EvalWork& wk, Bitboard w_passed, Bitboard b_passed,
+[[gnu::noinline]] void evaluate_passed_pawns(const EvalWork& wk, Bitboard w_passed, Bitboard b_passed,
                                   int32_t& mg_out, int32_t& eg_out, int32_t& passed_cnt) {
     passed_cnt = popcount(w_passed) + popcount(b_passed);
     int32_t w_mg = 0, w_eg = 0, b_mg = 0, b_eg = 0;
@@ -240,7 +245,7 @@ inline Bitboard king_blockers_inline(Bitboard king_bb, int king_sq, Bitboard all
 }
 
 template <bool IS_W>
-SideMobOut eval_side_mob_att(const EvalWork& wk) {
+void eval_side_mob_att(const EvalWork& wk, SideMobOut& out) {
     const Bitboard* pb = wk.pos.pieces;
     constexpr int OFF = IS_W ? 0 : 6;
     constexpr int E_OFF = IS_W ? 6 : 0;
@@ -272,7 +277,6 @@ SideMobOut eval_side_mob_att(const EvalWork& wk) {
     Bitboard own_att2 = own_dpa | (own_k_adj & own_pa);
     const int32_t blk_c = IS_W ? wk.w_blk_c : wk.b_blk_c;
     const int castling = wk.pos.castling;
-    const bool has_kp = wk.ctx.has_kp;
     const PieceSwar& ps = wk.ctx.ps;
 
     Bitboard kn_att = 0, bi_att = 0, rk_att = 0, qn_att = 0;
@@ -289,7 +293,7 @@ SideMobOut eval_side_mob_att(const EvalWork& wk) {
         own_att |= att;
         kn_att |= att;
         mob_acc += KNIGHT_MOB_SWAR[popcount(att & own_mob_a)];
-        if (has_kp) oth_acc -= ps.kp * uint64_t(CHEBYSHEV_DIST[sq][own_ksq]);
+        oth_acc -= ps.kp * uint64_t(CHEBYSHEV_DIST[sq][own_ksq]);
         if (behind_pawns & sq_b) oth_acc += ps.mbp;
         if (att & e_kzone) {
             ++en_cnt;
@@ -307,6 +311,9 @@ SideMobOut eval_side_mob_att(const EvalWork& wk) {
     constexpr Bitboard CENTER_SQ = 0x0000001818000000ULL;
     constexpr Bitboard LONG_DIAG = 0x8142240000244281ULL;
     if (bi_bb) {
+        const int32_t own_pawn_cnt = IS_W ? wk.w_pawn_cnt : wk.b_pawn_cnt;
+        const int32_t dark_pawns = popcount(own_pawns & gen::DARK_SQUARES);
+        const int32_t light_pawns = own_pawn_cnt - dark_pawns;
         const int32_t bp_mult = 1 + gen::BISHOP_PAWNS_CENTER_BLOCKED_FACTOR * blk_c;
         for (Bitboard t = bi_bb; t; t &= t - 1) {
             const int sq = lsb(t);
@@ -317,9 +324,9 @@ SideMobOut eval_side_mob_att(const EvalWork& wk) {
             own_att |= att;
             bi_att |= att;
             mob_acc += BISHOP_MOB_SWAR[popcount(att & own_mob_a)];
-            if (has_kp) oth_acc -= ps.kp * uint64_t(CHEBYSHEV_DIST[sq][own_ksq]);
+            oth_acc -= ps.kp * uint64_t(CHEBYSHEV_DIST[sq][own_ksq]);
             if (behind_pawns & sq_b) oth_acc += ps.mbp;
-            const int32_t same_c = popcount(own_pawns & ((sq_b & gen::DARK_SQUARES) ? gen::DARK_SQUARES : gen::LIGHT_SQUARES));
+            const int32_t same_c = (sq_b & gen::DARK_SQUARES) ? dark_pawns : light_pawns;
             oth_acc -= ps.bp * uint64_t(same_c * bp_mult);
             if (att & e_kzone) {
                 ++en_cnt;
@@ -338,6 +345,7 @@ SideMobOut eval_side_mob_att(const EvalWork& wk) {
     }
 
     const int kf = own_ksq & 7;
+    const uint64_t castled_rook_pen = (castling & CR_MASK) ? ps.tr : (ps.tr * 2ULL);
     for (Bitboard t = rk_bb; t; t &= t - 1) {
         const int sq = lsb(t);
         const Bitboard sq_b = t & (~t + 1ULL);
@@ -349,10 +357,8 @@ SideMobOut eval_side_mob_att(const EvalWork& wk) {
         const int32_t moves = popcount(att & own_mob_a);
         mob_acc += ROOK_MOB_SWAR[moves];
         const int rf = sq & 7;
-        if (moves <= 3 && (own_pawns & FILE_MASKS[rf]) && ((kf < 4) == (rf < kf))) {
-            const int32_t tf = (castling & CR_MASK) ? 1 : 2;
-            oth_acc -= ps.tr * uint64_t(tf);
-        }
+        if (moves <= 3 && (own_pawns & FILE_MASKS[rf]) && ((kf < 4) == (rf < kf)))
+            oth_acc -= castled_rook_pen;
         if (q_all_bb & FILE_MASKS[rf]) oth_acc += ps.rqf;
         if (att & e_kzone) {
             ++en_cnt;
@@ -391,8 +397,20 @@ SideMobOut eval_side_mob_att(const EvalWork& wk) {
     unpack_swar(mob_acc, mob_mg, mob_eg);
     unpack_swar(oth_acc, oth_mg, oth_eg);
     unpack_swar(out_acc, mg_o, eg_o);
-    return {own_att, own_att2, kn_att, bi_att, rk_att, qn_att,
-            en_cnt, en_wt, en_k_cnt, mob_mg + oth_mg, mob_eg + oth_eg, mob_mg, mg_o, eg_o};
+    out.att = own_att;
+    out.att2 = own_att2;
+    out.n_att = kn_att;
+    out.b_att = bi_att;
+    out.r_att = rk_att;
+    out.q_att = qn_att;
+    out.en_cnt = en_cnt;
+    out.en_wt = en_wt;
+    out.en_k_cnt = en_k_cnt;
+    out.mob_mg = mob_mg + oth_mg;
+    out.mob_eg = mob_eg + oth_eg;
+    out.mob_mg_pure = mob_mg;
+    out.out_mg = mg_o;
+    out.out_eg = eg_o;
 }
 
 template <bool IS_W>
@@ -534,8 +552,8 @@ int32_t eval_side_ks_danger(const EvalWork& wk, int32_t att_c, int32_t p_cnt,
 
 inline int32_t evaluate_space(const Position& pos, Bitboard w_att, Bitboard b_att,
                               Bitboard w_pa, Bitboard b_pa, const int32_t counts[12],
-                              int32_t npm, const int32_t* ew) {
-    if (npm < ew[EW_SPACE_THRESHOLD]) return 0;
+                              int32_t npm, const EvalContext& ctx) {
+    if (npm < ctx.space_threshold) return 0;
     const Bitboard wp = pos.pieces[0], bp = pos.pieces[6];
     const Bitboard w_safe = 0x000000003C3C3C00ULL & ~wp & ~b_pa;
     const Bitboard b_safe = 0x003C3C3C00000000ULL & ~bp & ~w_pa;
@@ -547,13 +565,16 @@ inline int32_t evaluate_space(const Position& pos, Bitboard w_att, Bitboard b_at
     const int32_t b_b = popcount(b_safe) + popcount(b_behind & b_safe & ~w_att);
     const int32_t w_w = counts[0] + counts[1] + counts[2] + counts[3] + counts[4];
     const int32_t b_w = counts[6] + counts[7] + counts[8] + counts[9] + counts[10];
-    const int32_t sdiv = std::max(1, ew[EW_SPACE_BONUS_DIVISOR] * ew[EW_SPACE_SCALE_DIVISOR]);
-    return (w_b * w_w * w_w) / sdiv - (b_b * b_w * b_w) / sdiv;
+    const uint64_t sr = ctx.space_recip;
+    const uint64_t w_num = uint64_t(w_b) * uint64_t(w_w) * uint64_t(w_w);
+    const uint64_t b_num = uint64_t(b_b) * uint64_t(b_w) * uint64_t(b_w);
+    return int32_t((w_num * sr) >> 40) - int32_t((b_num * sr) >> 40);
 }
 
 inline void compute_initiative(int32_t mg, int32_t eg, const Position& pos, int32_t passed_cnt,
-                               int32_t pawn_cnt, int w_ksq, int b_ksq, const int32_t* ew, int32_t npm,
-                               int32_t& mg_out, int32_t& eg_out) {
+                               int32_t pawn_cnt, int w_ksq, int b_ksq, const EvalContext& ctx,
+                               int32_t npm, int32_t& mg_out, int32_t& eg_out) {
+    const int32_t* ew = ctx.ew;
     const int wf = w_ksq & 7, bf = b_ksq & 7, wr = w_ksq >> 3, br = b_ksq >> 3;
     const int32_t outflank = std::abs(wf - bf) - std::abs(wr - br);
     const int32_t inf_v = (wr > 3 || br < 4) ? 1 : 0;
@@ -568,7 +589,7 @@ inline void compute_initiative(int32_t mg, int32_t eg, const Position& pos, int3
                          gen::INITIATIVE_INFILTRATION_WEIGHT_MG * inf_v +
                          gen::INITIATIVE_BOTH_FLANKS_WEIGHT_MG * both_v -
                          gen::INITIATIVE_ALMOST_UNWIN_WEIGHT_MG * unwin_v +
-                         ew[EW_INITIATIVE_OFFSET_MG];
+                         ctx.init_mg_base;
     const int32_t no_npm_v = npm == 0 ? 1 : 0;
     const int32_t eg_c = ew[EW_INITIATIVE_PASSED_WEIGHT_EG] * passed_cnt +
                          ew[EW_INITIATIVE_PAWN_WEIGHT_EG] * pawn_cnt +
@@ -580,7 +601,7 @@ inline void compute_initiative(int32_t mg, int32_t eg, const Position& pos, int3
                          ew[EW_INITIATIVE_OFFSET_EG];
     const int32_t mg_s = mg > 0 ? 1 : (mg < 0 ? -1 : 0);
     const int32_t eg_s = eg > 0 ? 1 : (eg < 0 ? -1 : 0);
-    mg_out = mg_s * std::max(std::min(mg_c + gen::INITIATIVE_MG_OFFSET, 0), -std::abs(mg));
+    mg_out = mg_s * std::max(std::min(mg_c, 0), -std::abs(mg));
     eg_out = eg_s * std::max(eg_c, -std::abs(eg));
 }
 
@@ -631,8 +652,8 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     const Bitboard* pb = pos.pieces;
     const Bitboard wp = pb[0], wn = pb[1], wb = pb[2], wr = pb[3], wq = pb[4], wk_bb = pb[5];
     const Bitboard bp = pb[6], bn = pb[7], bb = pb[8], br = pb[9], bq = pb[10], bk_bb = pb[11];
-    const Bitboard w_nk = wp | wn | wb | wr | wq;
-    const Bitboard b_nk = bp | bn | bb | br | bq;
+    const Bitboard w_nk = pos.occ[0] ^ wk_bb;
+    const Bitboard b_nk = pos.occ[1] ^ bk_bb;
 
     if (!more_than_one(w_nk) || !more_than_one(b_nk)) {
         int32_t sp_sc = 0;
@@ -721,6 +742,8 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     wk.b_ksq = b_ksq;
     wk.w_blk_c = wb ? popcount(wp & all_shr8 & CENTER_FILES) : 0;
     wk.b_blk_c = bb ? popcount(bp & all_shl8 & CENTER_FILES) : 0;
+    wk.w_pawn_cnt = c0;
+    wk.b_pawn_cnt = c6;
     wk.kaw_n = ew[EW_KING_ATTACK_WEIGHT_N];
     wk.kaw_b = ew[EW_KING_ATTACK_WEIGHT_B];
     wk.kaw_r = ew[EW_KING_ATTACK_WEIGHT_R];
@@ -728,8 +751,8 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
 
     {
         PROF_SCOPE(PROF_EVAL_MOB);
-        wk.wm = eval_side_mob_att<true>(wk);
-        wk.bm = eval_side_mob_att<false>(wk);
+        eval_side_mob_att<true>(wk, wk.wm);
+        eval_side_mob_att<false>(wk, wk.bm);
     }
 
     const int32_t mg_mob = wk.wm.mob_mg - wk.bm.mob_mg, eg_mob = wk.wm.mob_eg - wk.bm.mob_eg;
@@ -738,8 +761,8 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     const int32_t w_att_cnt = popcount(w_raw_kz & b_pa) + wk.bm.en_cnt;
     const int32_t b_att_cnt = popcount(b_raw_kz & w_pa) + wk.wm.en_cnt;
 
-    wk.w_non_p = wn | wb | wr | wq;
-    wk.b_non_p = bn | bb | br | bq;
+    wk.w_non_p = w_nk ^ wp;
+    wk.b_non_p = b_nk ^ bp;
     wk.w_str = w_pa | (wk.wm.att2 & ~wk.bm.att2);
     wk.b_str = b_pa | (wk.bm.att2 & ~wk.wm.att2);
     wk.w_wk = (wp | wk.w_non_p) & wk.bm.att & ~wk.w_str;
@@ -813,10 +836,10 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     }
     mg_score += mg_mob + mg_out + mg_thr + mg_ks + mg_coord;
     eg_score += eg_mob + eg_out + eg_thr + eg_ks + eg_coord;
-    mg_score += evaluate_space(pos, wk.wm.att, wk.bm.att, w_pa, b_pa, counts, mat.npm, ew);
+    mg_score += evaluate_space(pos, wk.wm.att, wk.bm.att, w_pa, b_pa, counts, mat.npm, ctx);
 
     int32_t mg_init = 0, eg_init = 0;
-    compute_initiative(mg_score, eg_score, pos, passed_cnt, c0 + c6, w_ksq, b_ksq, ew, mat.npm, mg_init, eg_init);
+    compute_initiative(mg_score, eg_score, pos, passed_cnt, c0 + c6, w_ksq, b_ksq, ctx, mat.npm, mg_init, eg_init);
     mg_score += mg_init;
     eg_score += eg_init;
 

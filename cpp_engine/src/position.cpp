@@ -25,12 +25,11 @@ Bitboard ADJACENT_SQ[64];
 
 inline void xor_hash_keys(int side, int pt, uint64_t diff, uint64_t& pawn_key, uint64_t& minor_key,
                           uint64_t* np_key) {
-    if (pt == PAWN) {
-        pawn_key ^= diff;
-        return;
-    }
-    if (pt == KNIGHT || pt == BISHOP) minor_key ^= diff;
-    np_key[side] ^= diff;
+    const uint64_t is_p = uint64_t(pt == PAWN);
+    const uint64_t is_m = uint64_t(pt == KNIGHT || pt == BISHOP);
+    pawn_key ^= diff & (uint64_t(0) - is_p);
+    minor_key ^= diff & (uint64_t(0) - is_m);
+    np_key[side] ^= diff & (is_p - 1ULL);
 }
 
 inline void castle_rook_squares(int side, bool kingside, int& r_from, int& r_to) {
@@ -344,12 +343,8 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
     }
 
     int new_ep = NO_SQ;
-    if (moving_pt == PAWN) {
-        if (us == WHITE && to - from == 16 && (pieces[6] & ADJACENT_SQ[to]))
-            new_ep = from + 8;
-        else if (us == BLACK && from - to == 16 && (pieces[0] & ADJACENT_SQ[to]))
-            new_ep = from - 8;
-    }
+    if (moving_pt == PAWN && ((from ^ to) == 16) && (pieces[them * 6] & ADJACENT_SQ[to]))
+        new_ep = (from + to) >> 1;
     if (ep != new_ep) {
         if (ep != NO_SQ) key ^= EN_PASSANT_FILE_KEYS[ep & 7];
         if (new_ep != NO_SQ) key ^= EN_PASSANT_FILE_KEYS[new_ep & 7];
