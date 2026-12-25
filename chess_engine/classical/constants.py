@@ -210,10 +210,10 @@ _MG_SCALE_DEN = 128
 def _sf_danger_to_ours(sf_val: int) -> np.int32:
     return np.int32(int(sf_val) * _MG_SCALE_NUM // _MG_SCALE_DEN)
 
-KING_ATTACK_WEIGHTS = np.array([0, 0, 55, 22, 32, 24], dtype=np.int32)
+KING_ATTACK_WEIGHTS = np.array([0, 0, 55, 22, 32, 29], dtype=np.int32)
 SAFE_CHECK_QUEEN = 446
 SAFE_CHECK_ROOK = 458
-SAFE_CHECK_BISHOP = 373
+SAFE_CHECK_BISHOP = 392
 SAFE_CHECK_KNIGHT = 410
 KING_DANGER_WEAK_SQ = 136
 KING_DANGER_UNSAFE_CHECK = 80
