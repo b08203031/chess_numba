@@ -145,13 +145,20 @@ def _select_backend(
     engine2_path: str,
     own_book1: bool,
     own_book2: bool,
+    has_uci_options: bool = False,
 ) -> str:
     if requested != "auto":
         selected = requested
     else:
-        selected = "inprocess" if _is_default_pair(engine1_path, engine2_path) else "uci"
-    if selected == "inprocess" and (own_book1 or own_book2):
-        raise ValueError("In-process matches use external opening positions; OwnBook requires --backend uci")
+        selected = (
+            "inprocess"
+            if (_is_default_pair(engine1_path, engine2_path) and not has_uci_options)
+            else "uci"
+        )
+    if selected == "inprocess" and (own_book1 or own_book2 or has_uci_options):
+        raise ValueError(
+            "In-process matches do not support OwnBook or custom UCI options; use --backend uci"
+        )
     return selected
 
 
@@ -252,6 +259,8 @@ def run_tournament(
     pgn_file: Optional[str] = None,
     engine1_env: Optional[Mapping[str, object]] = None,
     engine2_env: Optional[Mapping[str, object]] = None,
+    engine1_options: Optional[Mapping[str, object]] = None,
+    engine2_options: Optional[Mapping[str, object]] = None,
     external_barriers: object = None,
     early_trash: bool = True,
     early_trash_min_games: int = 80,
@@ -380,7 +389,14 @@ def run_tournament(
         if games < 2 or games % 2:
             raise ValueError("Every stage must use an even game count >= 2")
 
-    selected = _select_backend(backend, engine1_path, engine2_path, own_book1, own_book2)
+    selected = _select_backend(
+        backend,
+        engine1_path,
+        engine2_path,
+        own_book1,
+        own_book2,
+        has_uci_options=bool(engine1_options or engine2_options),
+    )
     if selected == "inprocess":
         _precompile_modules_parallel(
             [(engine1_module, engine1_env), (engine2_module, engine2_env)],
@@ -411,17 +427,23 @@ def run_tournament(
                 uci_targets.append((ns, env_extra))
         if uci_targets:
             _precompile_modules_parallel(uci_targets, compile_workers)
+        options1: dict[str, object] = {"OwnBook": own_book1, "Hash": tt_mb, "Threads": threads1}
+        if engine1_options:
+            options1.update(engine1_options)
+        options2: dict[str, object] = {"OwnBook": own_book2, "Hash": tt_mb, "Threads": threads2}
+        if engine2_options:
+            options2.update(engine2_options)
         factory1 = UciEngineFactory(
             engine1_name,
             engine1_path,
-            options={"OwnBook": own_book1, "Hash": tt_mb, "Threads": threads1},
+            options=options1,
             env_extra=engine1_env,
             search_timeout_s=search_timeout_s,
         )
         factory2 = UciEngineFactory(
             engine2_name,
             engine2_path,
-            options={"OwnBook": own_book2, "Hash": tt_mb, "Threads": threads2},
+            options=options2,
             env_extra=engine2_env,
             search_timeout_s=search_timeout_s,
         )
@@ -621,6 +643,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pgn", help="output PGN; multi-stage adds a stage suffix")
     parser.add_argument("--engine1-env", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--engine2-env", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument(
+        "--engine1-opt",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="UCI setoption override for engine 1, e.g. EvalFile=/path/to/net.nnue (UCI backend only)",
+    )
+    parser.add_argument(
+        "--engine2-opt",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="UCI setoption override for engine 2 (UCI backend only)",
+    )
     parser.add_argument("--own-book1", action="store_true", help="UCI backend only")
     parser.add_argument("--own-book2", action="store_true", help="UCI backend only")
     parser.add_argument("--no-openings", action="store_true")
@@ -711,6 +747,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             raise ValueError("--threads2 must be >= 1")
         engine1_env = _parse_env(args.engine1_env, "--engine1-env")
         engine2_env = _parse_env(args.engine2_env, "--engine2-env")
+        engine1_options = _parse_env(args.engine1_opt, "--engine1-opt")
+        engine2_options = _parse_env(args.engine2_opt, "--engine2-opt")
         stages = parse_stages(args.stages) if args.stages else None
         if args.nodes is not None:
             nodes, depth, time_ms = args.nodes, None, None
@@ -738,6 +776,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             pgn_file=args.pgn,
             engine1_env=engine1_env,
             engine2_env=engine2_env,
+            engine1_options=engine1_options,
+            engine2_options=engine2_options,
             early_trash=not args.no_early_trash,
             early_trash_min_games=args.early_trash_min_games,
             early_trash_max_score_pct=args.early_trash_max_score_pct,
