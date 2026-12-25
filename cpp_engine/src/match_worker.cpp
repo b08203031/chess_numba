@@ -32,6 +32,11 @@ std::string trim(const std::string& s) {
     return s.substr(a, b - a);
 }
 
+std::string to_lower(std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
 std::vector<std::string> split_pipe(const std::string& line) {
     std::vector<std::string> out;
     std::stringstream ss(line);
@@ -219,6 +224,33 @@ int run_match_worker(int tt_mb, int threads) {
             ctx.set_eval_weights(ew_test);
             const int32_t s1 = evaluate(pos, ctx, false, false).score;
             std::printf("ok %d\n", (s1 - s0 == 50) ? 1 : 0);
+            std::fflush(stdout);
+            continue;
+        }
+        if (line.rfind("set-nnue ", 0) == 0) {
+            const std::string rest = trim(line.substr(9));
+            size_t sp = 0;
+            while (sp < rest.size() && !std::isspace(static_cast<unsigned char>(rest[sp]))) ++sp;
+            const std::string side_tok = to_lower(rest.substr(0, sp));
+            const std::string spec = trim(rest.substr(sp));
+            if ((side_tok != "a" && side_tok != "b") || spec.empty()) {
+                std::printf("err usage: set-nnue <a|b> <off|fallback|path>\n");
+                std::fflush(stdout);
+                continue;
+            }
+            SearchPool& target = (side_tok == "a") ? pool_a : pool_b;
+            const std::string spec_low = to_lower(spec);
+            if (spec_low == "off" || spec_low == "none" || spec_low == "hce" || spec_low == "<empty>") {
+                target.set_nnue_network(nullptr, false);
+                std::printf("ok %s\n", target.nnue_summary().c_str());
+            } else {
+                std::string err;
+                if (target.load_nnue(spec, err, true)) {
+                    std::printf("ok %s\n", target.nnue_summary().c_str());
+                } else {
+                    std::printf("err %s\n", err.c_str());
+                }
+            }
             std::fflush(stdout);
             continue;
         }

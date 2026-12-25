@@ -72,9 +72,9 @@
 
 ## 4. NNUE 模組（摘要）
 
-* **[nnue/ARCHITECTURE.md](nnue/ARCHITECTURE.md)**：HalfKAv2_hm、512 累積層、8 分桶 LayerStack、量化推理。
-* **[nnue/ml_eval/](nnue/ml_eval/)**：`train.py`、`quantize_weights.py`、`inference.py`、`weights/`。
-* 訓練資料管線在 **`tuner/nnue_pipeline/`**（見 [tuner/README.md](../tuner/README.md) 與 [ml_eval 操作說明](nnue/ml_eval/ml_eval_documentation_and_architecture.md)）。
+* **[nnue/ARCHITECTURE.md](nnue/ARCHITECTURE.md)**：獨立 `classical/` 現代搜尋核心快照（`nnue_*` LLVM 符號隔離）、單層 **SCReLU** NNUE、懶更新累加器、`llvmlite.ir` SIMD 與 `net.nnue` 128-byte 自描述格式。
+* **[nnue/nnue_net.py](nnue/nnue_net.py)** / **[nnue/nnue_simd.py](nnue/nnue_simd.py)**：參數化推論與權重載入（Stage 1 `1x768->256`、Stage 2 `10x768 hm->512`）。
+* **`nnue_trainer/`**：Colab Pro Rust Bullet 訓練工作台（`bullet_colab_runner.ipynb`、`chess_numba_trainer.rs`、`pack_bullet_to_nnue.py`）；備援 PyTorch 串流腳本見 **[nnue/ml_eval/train_screlu_torch.py](nnue/ml_eval/train_screlu_torch.py)** 與 [ml_eval 操作說明](nnue/ml_eval/ml_eval_documentation_and_architecture.md)。
 
 ---
 

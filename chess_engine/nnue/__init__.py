@@ -1,1 +1,1 @@
-# chess_engine/nnue package
+# chess_engine/classical package

@@ -55,6 +55,7 @@ tuner/tuned_*.py
 !tuner/sf19_annotate_colab_runner.ipynb
 !search_param_tuning_runner.ipynb
 !tune_search/fishtest_spsa_colab_runner.ipynb
+!nnue_trainer/bullet_colab_runner.ipynb
 ag-*.json
 
 # C++ engine (self-contained package; keep parity test references tracked)

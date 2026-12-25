@@ -1,6 +1,7 @@
 #include "search.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -340,13 +341,21 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
                        SearchContext& ctx, int ply, Move excluded_move, bool is_pv, bool cut_node,
                        ExtMove* moves_row);
 
+inline EvalResult evaluate_for_search(const Position& pos, int ply, SearchContext& ctx,
+                                      bool lazy = false, bool use_cache = true) {
+    if (__builtin_expect(ctx.nnue_active(), 0)) {
+        return evaluate_nnue(pos, ply, ctx.eval_ctx, *ctx.nnue_state);
+    }
+    return evaluate(pos, ctx.eval_ctx, lazy, use_cache);
+}
+
 template <bool SMP>
 [[gnu::noinline]] QsResult qs_in_check(Position& pos, int32_t alpha, int32_t beta, int ply, SearchContext& ctx,
                      int q_ply, bool is_pv, uint64_t tt_key, uint8_t qs_tt_flag,
                      bool qs_tt_is_pv, Move qs_tt_best_move, ExtMove* moves_row) {
     uint64_t q_nodes = 1;
     if (q_ply >= gen::MAX_QUIESCENCE_DEPTH * 2)
-        return {evaluate(pos, ctx.eval_ctx, false).score, q_nodes};
+        return {evaluate_for_search(pos, ply, ctx).score, q_nodes};
     ExtMove* moves = moves_row;
     const int move_count = generate_evasions(pos, moves);
     if (move_count == 0) return {-gen::MATE_SCORE + ply, q_nodes};
@@ -416,6 +425,8 @@ template <bool SMP>
             }
         }
         const MoveResult mr = pos.make_move(move, u);
+        if (__builtin_expect(ctx.nnue_active(), 0))
+            ctx.nnue_state->record_move_dirty(pos, move, mr, ply);
         ctx.tt->prefetch(get_tt_key(pos.key, pos.halfmove));
         ctx.eval_ctx.prefetch(pos.key, pos.pawn_key);
         const Move sv_m = ss.move;
@@ -452,7 +463,7 @@ QsResult quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
     ++ctx.nodes_searched;
     check_stop<SMP>(ctx);
     if (stopped(ctx)) return {0, q_nodes};
-    if (ply >= MAX_PLY) return {evaluate(pos, ctx.eval_ctx, false).score, q_nodes};
+    if (ply >= MAX_PLY) return {evaluate_for_search(pos, ply, ctx).score, q_nodes};
 
     SearchStackEntry& ss = ctx.search_stack[ply];
     ss.ply_hash = pos.key;
@@ -487,7 +498,7 @@ QsResult quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
     if (in_check(pos))
         return qs_in_check<SMP>(pos, alpha, beta, ply, ctx, q_ply, is_pv, tt_key, tt_flag, tt_is_pv, tt_bm, moves_row);
     if (q_ply >= gen::MAX_QUIESCENCE_DEPTH)
-        return {evaluate(pos, ctx.eval_ctx, false).score, q_nodes};
+        return {evaluate_for_search(pos, ply, ctx).score, q_nodes};
 
     Bitboard pinned_w = 0, pinned_b = 0;
     bool pin_us_ready = false, pin_them_ready = false, chk_info_ready = false;
@@ -497,7 +508,7 @@ QsResult quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
     if (tt_flag != TT_FLAG_NONE && tt_se != TT_EVAL_NONE) {
         stand_pat = tt_se;
     } else {
-        const EvalResult er = evaluate(pos, ctx.eval_ctx, false);
+        const EvalResult er = evaluate_for_search(pos, ply, ctx);
         stand_pat = er.score;
         if (er.pinned_w != gen::PINNED_UNCOMPUTED_SENTINEL) {
             pinned_w = er.pinned_w;
@@ -660,6 +671,8 @@ QsResult quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
             }
         }
         const MoveResult mr = pos.make_move(move, u);
+        if (__builtin_expect(ctx.nnue_active(), 0))
+            ctx.nnue_state->record_move_dirty(pos, move, mr, ply);
         ctx.tt->prefetch(get_tt_key(pos.key, pos.halfmove));
         ctx.eval_ctx.prefetch(pos.key, pos.pawn_key);
         const Move sv_m = ss.move;
@@ -932,7 +945,7 @@ template <bool SMP>
             is_cap_or_promo = (pos.occ[pos.side ^ 1] & sq_bb(to_sq)) || mf == FLAG_EN_PASSANT || mf == FLAG_PROMOTION;
         }
         if (!is_cap_or_promo && !static_full) {
-            raw_static_eval = evaluate(pos, ctx.eval_ctx, false).score;
+            raw_static_eval = evaluate_for_search(pos, ply, ctx).score;
             static_score = apply_correction_history<SMP>(pos, ctx, raw_static_eval, ply);
             static_full = true;
         }
@@ -1213,6 +1226,8 @@ template <bool SMP>
     ss.piece = -1;
     ss.captured_piece = -1;
     pos.make_null(u);
+    if (__builtin_expect(ctx.nnue_active(), 0))
+        ctx.nnue_state->record_null_dirty(ply);
     ctx.tt->prefetch(get_tt_key(pos.key, pos.halfmove));
     const int nmp_r = ctx.tune[TUNE_NMP_R_BASE] +
                       depth / ctx.tune[TUNE_NMP_R_DIV] +
@@ -1359,6 +1374,8 @@ template <bool SMP>
         int32_t pc_sc = -gen::INFINITY_SCORE;
         bool ran_search = false;
         if (!is_square_attacked_occ(pos, kbb ? lsb(kbb) : 0, pos.occ[2], pos.side)) {
+            if (__builtin_expect(ctx.nnue_active(), 0))
+                ctx.nnue_state->record_move_dirty(pos, pc_m, mr, ply);
             const QsResult qr = quiescence_search<SMP>(pos, -probcut_beta, -probcut_beta + 1, ply + 1, ctx, 0, false, child_moves);
             add_qn += qr.q_nodes;
             if (!stopped(ctx) && (-qr.score) >= probcut_beta) {
@@ -1478,7 +1495,7 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     uint64_t nodes_searched = 1, q_nodes = 0, tt_hits = 0;
     ++ctx.nodes_searched;
     const bool is_exclusion = excluded_move != 0;
-    if (ply >= MAX_PLY - 1) return {evaluate(pos, ctx.eval_ctx, false).score, 0, nodes_searched, 0, 0};
+    if (ply >= MAX_PLY - 1) return {evaluate_for_search(pos, ply, ctx).score, 0, nodes_searched, 0, 0};
     if (ply == 0) {
         ctx.search_stack[0].cutoff_cnt = 0;
         ctx.search_stack[1].cutoff_cnt = 0;
@@ -1570,7 +1587,7 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
             raw_static = tt_se_raw;
             static_full = true;
         } else {
-            const EvalResult er = evaluate(pos, ctx.eval_ctx, false);
+            const EvalResult er = evaluate_for_search(pos, ply, ctx);
             raw_static = er.score;
             cached_pw = er.pinned_w;
             cached_pb = er.pinned_b;
@@ -1950,6 +1967,8 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
                 continue;
             }
         }
+        if (__builtin_expect(ctx.nnue_active(), 0))
+            ctx.nnue_state->record_move_dirty(pos, move, mr, ply);
 
         ++legal_tried;
         ss.move = move;
@@ -2199,6 +2218,7 @@ HelperOutcome run_helper_loop(Position pos, int max_depth, SearchContext& ctx, i
         e.move = 0;
         e.piece = -1;
     }
+    if (ctx.nnue_active()) ctx.nnue_state->init_root(pos);
 
     int32_t last_score = 0, average_score = 0, cand_score = -gen::INFINITY_SCORE, cand_uci_score = -gen::INFINITY_SCORE;
     int32_t last_best_score = -gen::INFINITY_SCORE;
@@ -2511,6 +2531,10 @@ void SearchPool::set_threads(int n) {
         auto w = std::make_unique<HelperWorker>(&shared_);
         w->ctx->eval_ctx.set_eval_weights(active_ew_);
         std::memcpy(w->ctx->tune, active_tune_, sizeof(active_tune_));
+        w->ctx->rebuild_fast_divs();
+        if (use_nnue_ && nnue_net_) {
+            w->ctx->set_nnue(nnue_net_, true);
+        }
         workers_.push_back(std::move(w));
     }
     if (workers_.size() > needed_helpers)
@@ -2539,6 +2563,79 @@ void SearchPool::set_search_tune(const int32_t tune[TUNE_SIZE]) {
 
 void SearchPool::reset_search_tune() {
     set_search_tune(gen::DEFAULT_SEARCH_TUNE);
+}
+
+void SearchPool::sync_nnue_contexts() {
+    const bool active = use_nnue_ && nnue_net_ != nullptr;
+    main_ctx_->set_nnue(active ? nnue_net_ : nullptr, active);
+    for (auto& w : workers_) {
+        w->ctx->set_nnue(active ? nnue_net_ : nullptr, active);
+    }
+}
+
+bool SearchPool::load_nnue(const std::string& path, std::string& err_out, bool enable) {
+    err_out.clear();
+    std::string low = path;
+    for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+    std::shared_ptr<NnueNetwork> loaded;
+    if (low == "fallback") {
+        loaded = create_fallback_network();
+    } else {
+        loaded = load_nnue_network(path, err_out);
+        if (!loaded) return false;
+    }
+    set_nnue_network(std::move(loaded), enable);
+    return true;
+}
+
+void SearchPool::set_nnue_network(std::shared_ptr<const NnueNetwork> net, bool enable) {
+    const bool prev_active = nnue_enabled();
+    const NnueNetwork* prev_ptr = nnue_net_.get();
+    nnue_net_ = std::move(net);
+    use_nnue_ = enable && (nnue_net_ != nullptr);
+    sync_nnue_contexts();
+    if (prev_active != nnue_enabled() || prev_ptr != nnue_net_.get()) {
+        tt_.clear();
+        shared_.reset();
+    }
+}
+
+bool SearchPool::set_use_nnue(bool enable, std::string& err_out) {
+    err_out.clear();
+    if (!enable) {
+        const bool was_enabled = nnue_enabled();
+        use_nnue_ = false;
+        sync_nnue_contexts();
+        if (was_enabled) {
+            tt_.clear();
+            shared_.reset();
+        }
+        return true;
+    }
+    if (!nnue_net_) {
+        const std::string def_path = resolve_default_nnue_path();
+        if (def_path.empty()) {
+            err_out = "no NNUE network loaded and default net.nnue not found (set EvalFile <path> or fallback)";
+            return false;
+        }
+        auto loaded = load_nnue_network(def_path, err_out);
+        if (!loaded) return false;
+        nnue_net_ = std::move(loaded);
+    }
+    const bool was_enabled = nnue_enabled();
+    use_nnue_ = true;
+    sync_nnue_contexts();
+    if (!was_enabled) {
+        tt_.clear();
+        shared_.reset();
+    }
+    return true;
+}
+
+std::string SearchPool::nnue_summary() const {
+    if (nnue_enabled()) return nnue_net_->summary();
+    if (nnue_net_) return "disabled (" + nnue_net_->summary() + ")";
+    return "off (HCE)";
 }
 
 void SearchPool::reset() {
@@ -2578,6 +2675,7 @@ SearchResult run_main_search(Position& pos, const SearchLimits& limits, SearchCo
         e.move = 0;
         e.piece = -1;
     }
+    if (ctx.nnue_active()) ctx.nnue_state->init_root(pos);
 
     uint64_t total_nodes = 0, total_search_nodes = 0, total_q_nodes = 0, total_tt_hits = 0;
     int32_t last_score = 0, average_score = 0, cand_score = -gen::INFINITY_SCORE, cand_uci_score = -gen::INFINITY_SCORE;

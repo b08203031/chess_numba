@@ -98,24 +98,82 @@ class ToolTip(object):
             self.tw = None
 
 
+ENGINE_BACKEND_CPP_HCE = "C++ (cpp_engine)"
+ENGINE_BACKEND_CPP_NNUE = "C++ NNUE (cpp_engine)"
+ENGINE_BACKEND_PY_HCE = "Python/Numba (main.py)"
+ENGINE_BACKEND_PY_NNUE = "Python/Numba NNUE (main_nn.py)"
+ENGINE_BACKEND_CHOICES = [
+    ENGINE_BACKEND_CPP_HCE,
+    ENGINE_BACKEND_CPP_NNUE,
+    ENGINE_BACKEND_PY_HCE,
+    ENGINE_BACKEND_PY_NNUE,
+]
+
+
 def _default_cpp_engine_path(script_dir: str) -> str:
     exe_name = "chess_cpp.exe" if os.name == "nt" else "chess_cpp"
     return os.path.join(script_dir, "cpp_engine", exe_name)
 
 
+def _default_nnue_path(script_dir: str) -> str:
+    env_path = os.environ.get("CHESS_NNUE_EVAL_FILE", "").strip()
+    if env_path:
+        if os.path.isabs(env_path):
+            return env_path
+        if os.path.isfile(env_path):
+            return os.path.abspath(env_path)
+        return os.path.abspath(os.path.join(script_dir, env_path))
+    return os.path.join(script_dir, "chess_engine", "nnue", "weights", "net.nnue")
+
+
+def _resolve_backend_launch(backend: str, script_dir: str):
+    """
+    Resolves (engine_path, init_commands, note) for the selected backend label.
+    Maintains a thin UCI adapter boundary over cpp_engine, main.py, and main_nn.py.
+    """
+    is_nnue = "NNUE" in backend
+    if "C++" in backend:
+        cpp_path = _default_cpp_engine_path(script_dir)
+        if os.path.isfile(cpp_path):
+            if is_nnue:
+                nnue_path = _default_nnue_path(script_dir)
+                if nnue_path and os.path.isfile(nnue_path):
+                    return (
+                        cpp_path,
+                        [f"setoption name EvalFile value {nnue_path}"],
+                        f"C++ NNUE 使用訓練權重 (trained net.nnue): {nnue_path}",
+                    )
+                return (
+                    cpp_path,
+                    ["setoption name EvalFile value fallback"],
+                    f"找不到訓練權重 ({nnue_path})，C++ NNUE 改用內建 fallback 網路 (fallback)",
+                )
+            return cpp_path, [], "C++ HCE (cpp_engine)"
+        fallback_py = "main_nn.py" if is_nnue else "main.py"
+        return (
+            os.path.join(script_dir, fallback_py),
+            [],
+            f"找不到 C++ 執行檔 ({cpp_path})，回退至 Python/Numba ({fallback_py})",
+        )
+    if is_nnue:
+        return os.path.join(script_dir, "main_nn.py"), [], "Python/Numba NNUE (main_nn.py)"
+    return os.path.join(script_dir, "main.py"), [], "Python/Numba HCE (main.py)"
+
+
 class EngineProcess:
     """
-    Manages the subprocess for the chess engine (main.py or cpp_engine/chess_cpp).
+    Manages the subprocess for the chess engine (main.py, main_nn.py, or cpp_engine/chess_cpp).
     Handles UCI communication via stdin/stdout with strict search_id tracking
     so stale bestmove/info outputs from interrupted searches never leak into new searches.
     """
-    def __init__(self, callback_queue, engine_script="main.py"):
+    def __init__(self, callback_queue, engine_script="main.py", init_commands=None):
         self.callback_queue = callback_queue
         self.process = None
         self.running = False
         self.threads = []
         self._lock = threading.Lock()
         self._inflight_search_ids = collections.deque()
+        self.init_commands = list(init_commands) if init_commands else []
 
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.engine_path = engine_script if os.path.isabs(engine_script) else os.path.join(script_dir, engine_script)
@@ -152,8 +210,11 @@ class EngineProcess:
             for t in self.threads:
                 t.start()
 
-            # Initialize UCI; main.py runs warmup_search_jit() on first `isready`, C++ replies immediately
+            # Initialize UCI; main.py/main_nn.py run warmup_search_jit() on first `isready`, C++ replies immediately
             self.send_command("uci")
+            for init_cmd in self.init_commands:
+                if init_cmd:
+                    self.send_command(init_cmd)
             self.send_command("isready")
 
         except Exception as e:
@@ -309,7 +370,11 @@ class ChessVisionApp(tk.Tk):
         self.dragging = False
 
         script_dir = os.path.dirname(os.path.abspath(__file__))
-        default_backend = "C++ (cpp_engine)" if os.path.isfile(_default_cpp_engine_path(script_dir)) else "Python/Numba (main.py)"
+        default_backend = (
+            ENGINE_BACKEND_CPP_HCE
+            if os.path.isfile(_default_cpp_engine_path(script_dir))
+            else ENGINE_BACKEND_PY_HCE
+        )
         self.engine_backend_var = tk.StringVar(value=default_backend)
 
         # Logs Initialization
@@ -326,7 +391,8 @@ class ChessVisionApp(tk.Tk):
         self._refresh_ui_snapshot()
 
         # Start engine after UI is ready so `readyok` updates status label cleanly
-        self.engine = EngineProcess(self.message_queue, self._resolve_engine_path())
+        eng_path, init_commands = self._resolve_engine_launch()
+        self.engine = EngineProcess(self.message_queue, eng_path, init_commands=init_commands)
         self.engine.start()
 
         # Initialize recognizer asynchronously in background so buttons never hit NoneType
@@ -670,13 +736,13 @@ class ChessVisionApp(tk.Tk):
         cb_engine = ttk.Combobox(
             self.tab_auto,
             textvariable=self.engine_backend_var,
-            values=["C++ (cpp_engine)", "Python/Numba (main.py)"],
-            width=20,
+            values=ENGINE_BACKEND_CHOICES,
+            width=28,
             state="readonly",
         )
         cb_engine.grid(row=row_idx, column=1, columnspan=2, sticky="w")
         cb_engine.bind("<<ComboboxSelected>>", self.on_engine_backend_changed)
-        ToolTip(cb_engine, "切換 C++ 原生引擎（秒開無 JIT）或 Python/Numba 引擎")
+        ToolTip(cb_engine, "切換 C++ 原生引擎（HCE / AVX2 NNUE，秒開無 JIT）或 Python/Numba 引擎（main.py / main_nn.py）")
         row_idx += 1
 
         # CPU Threads (Lazy SMP)
@@ -964,13 +1030,17 @@ class ChessVisionApp(tk.Tk):
             self.engine.send_command(f"setoption name OwnBook value {'true' if val else 'false'}")
         print(f"[INFO] 開局書設定為 (OwnBook set to): {val}")
 
-    def _resolve_engine_path(self) -> str:
+    def _resolve_engine_launch(self, log_info: bool = True):
         script_dir = os.path.dirname(os.path.abspath(__file__))
-        if "C++" in self.engine_backend_var.get():
-            cpp_path = _default_cpp_engine_path(script_dir)
-            if os.path.isfile(cpp_path):
-                return cpp_path
-        return os.path.join(script_dir, "main.py")
+        backend = self.engine_backend_var.get()
+        eng_path, init_commands, note = _resolve_backend_launch(backend, script_dir)
+        if log_info and note:
+            print(f"[INFO] 引擎後端設定: {note}")
+        return eng_path, init_commands
+
+    def _resolve_engine_path(self) -> str:
+        eng_path, _ = self._resolve_engine_launch(log_info=False)
+        return eng_path
 
     def on_engine_backend_changed(self, event=None):
         if self.analyzing:
@@ -979,10 +1049,10 @@ class ChessVisionApp(tk.Tk):
             self.engine.quit_engine()
         self.warming_up = True
         self.lbl_status.config(text="狀態 (Status): 正在切換引擎 (Switching...)", foreground="orange")
-        eng_path = self._resolve_engine_path()
-        self.engine = EngineProcess(self.message_queue, eng_path)
+        eng_path, init_commands = self._resolve_engine_launch()
+        self.engine = EngineProcess(self.message_queue, eng_path, init_commands=init_commands)
         self.engine.start()
-        print(f"[INFO] 切換引擎後端至: {eng_path}")
+        print(f"[INFO] 切換引擎後端至: {self.engine_backend_var.get()} ({eng_path})")
 
     def on_threads_changed(self, event=None):
         threads_val = self.threads_var.get()

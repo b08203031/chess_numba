@@ -40,19 +40,20 @@ Implemented and verified:
   - Persistent `match-worker` stdin/stdout protocol (`src/match_worker.{h,cpp}`, `src/main.cpp`) supporting fixed-nodes and fixed-movetime paired games with 3-fold/50-move/score adjudication
   - Linux/Colab non-static `-pthread` link support & auto `*.gcda` cleanup after `pgo` (`Makefile`, `build.bat`)
   - Drop-in C++ Async SPSA & SPRT runners (`tools/cpp_match_backend.py`, `tools/spsa_match_cpp.py`, `tools/sprt_match_cpp.py`) emitting logs 100% compatible with `chess_numba`'s `tools/analyze_spsa_log.py`
-  - Standalone `assistant.py` integration: `chess_numba/assistant.py` now includes an engine-backend combobox (`C++ (cpp_engine)` / `Python/Numba (main.py)`), launching `cpp_engine/chess_cpp.exe` directly and auto-loading `../chess_engine/polyglot.bin`
-  - **Self-contained & extractable**: all C++ sources, Makefiles, parity references, and C++ helper scripts live strictly under `cpp_engine/` with dual-layout auto-detection (no duplicate assets when embedded; rules in `.agents/rules/cpp-engine.md`)
+  - Standalone `assistant.py` integration: `chess_numba/assistant.py` includes an engine-backend combobox supporting `C++ (cpp_engine)`, `C++ NNUE (cpp_engine)`, `Python/Numba (main.py)`, and `Python/Numba NNUE (main_nn.py)`, launching `cpp_engine/chess_cpp` directly (with `setoption name EvalFile value <net.nnue|fallback>` in C++ NNUE mode) and auto-loading `../chess_engine/polyglot.bin`
+  - **Self-contained & extractable**: all C++ sources (including `src/nnue.{h,cpp}`), Makefiles, parity references, and C++ helper scripts live strictly under `cpp_engine/` with dual-layout auto-detection (no duplicate assets when embedded; rules in `.agents/rules/cpp-engine.md`)
 - **Tooling & Verification**:
   - `tools/export_tables.py` → `src/tables_generated.h` (exports 128 `eval_weights`, 50 `search_tune`, Zobrist, magics, PST, HCE, and search constants from `chess_numba`)
   - `tools/gen_reference.py` → `tests/reference_checksums.txt`
   - `tools/gen_eval_reference.py` → `tests/eval_reference.txt` & `tests/see_reference.txt`
   - `tools/gen_search_reference.py` → `tests/search_reference.txt`
-  - CLI commands in `src/main.cpp`: `[uci]` (default), `perft`, `divide`, `suite`, `checksum`, `parity`, `eval`, `eval-parity`, `see-parity`, `eval-bench`, `search-parity`, `bench [depth] [threads]`, `bench-time [ms] [threads]`
+  - `tools/gen_nnue_reference.py` → Stage 1 / Stage 2 / `fallback` reference generator & `--run-parity` verifier (`max_diff=0` vs Python/Numba)
+  - CLI commands in `src/main.cpp`: `[uci]` (default), `perft`, `divide`, `suite`, `checksum`, `parity`, `eval`, `eval-parity`, `see-parity`, `eval-bench`, `search-parity`, `bench [depth] [threads]`, `bench-time [ms] [threads]`, `nnue-eval`, `nnue-parity`, `nnue-bench`, `match-worker`
 
 ## Directory Layout
 
 ```text
-chess_c++/
+cpp_engine/
 ├── Makefile                # Auto-detects C:/mingw_portable/mingw64/bin, -flto -flto-partition=one, -static -pthread
 ├── build.bat               # Standalone fallback build script (no make required)
 ├── src/
@@ -68,30 +69,32 @@ chess_c++/
 │   ├── material.{h,cpp}    # 64B-aligned material hash table & imbalance polynomial
 │   ├── endgame.{h,cpp}     # KPK bitbase, 10 special EGs, 12 scale factors
 │   ├── eval.{h,cpp}        # Full tapered HCE evaluation (compile-time SWAR tables + cached PieceSwar)
+│   ├── nnue.{h,cpp}        # Self-contained CNNNUE01 SHA-256 loader, lazy ply accumulator, AVX2/Scalar SCReLU NNUE
 │   ├── tt.{h,cpp}          # 64B-aligned 4-way atomic Transposition Table (16-byte XOR-checksum entries)
-│   ├── search_context.h    # SharedSearchState + thread-private alignas(64) SearchContext
+│   ├── search_context.h    # SharedSearchState + thread-private alignas(64) SearchContext (+ optional NnueState ptr)
 │   ├── heuristics.{h,cpp}  # Ordering, templated gravity, LMR stats, repetition/Cuckoo checks
 │   ├── time_manager.h      # UCI time allocation
 │   ├── search.{h,cpp}      # PVS/LMR/NMP/ProbCut/SE/QS + persistent SearchPool & best-thread voting
-│   ├── uci.{h,cpp}         # Standalone UCI loop (Hash/Threads/OwnBook/BookFile/Move Overhead/EvalWeights/SearchTune)
+│   ├── uci.{h,cpp}         # Standalone UCI loop (Hash/Threads/OwnBook/BookFile/Move Overhead/EvalWeights/SearchTune/UseNNUE/EvalFile)
 │   ├── book.{h,cpp}        # Polyglot .bin opening book reader
-│   ├── match_worker.{h,cpp}# Persistent stdin/stdout self-play worker for SPSA/SPRT
+│   ├── match_worker.{h,cpp}# Persistent stdin/stdout self-play worker for SPSA/SPRT (incl. set-nnue)
 │   ├── profiler.h          # Opt-in RDTSC cycle profiler (-DPROFILE_HOTSPOTS; zero overhead otherwise)
 │   ├── tables_generated.h  # Auto-generated constants from chess_numba
-│   └── main.cpp            # UCI / perft / parity / eval / search-parity / bench / bench-time / match-worker driver
+│   └── main.cpp            # UCI / perft / parity / eval / search-parity / bench / nnue-{eval,parity,bench} / match-worker driver
 ├── tests/
 │   ├── reference_checksums.txt
 │   ├── eval_reference.txt
 │   ├── see_reference.txt
 │   └── search_reference.txt
 └── tools/
-    ├── cpp_match_backend.py# Persistent C++ match-worker pool
+    ├── cpp_match_backend.py# Persistent C++ match-worker pool (HCE + per-side set-nnue)
     ├── spsa_match_cpp.py   # Standalone C++ Async HCE SPSA tuner (fixed nodes / fixed movetime)
-    ├── sprt_match_cpp.py   # Parallel paired-opening SPRT / fixed-games matcher
+    ├── sprt_match_cpp.py   # Parallel paired-opening SPRT / fixed-games matcher (incl. --nnue-a / --nnue-b)
     ├── export_tables.py    # Dual-layout auto-detecting constant exporter
     ├── gen_reference.py
     ├── gen_eval_reference.py
-    └── gen_search_reference.py
+    ├── gen_search_reference.py
+    └── gen_nnue_reference.py # Stage 1 / Stage 2 / fallback NNUE parity generator & runner
 ```
 
 ## Build
@@ -144,7 +147,7 @@ python tools/export_tables.py
 .\chess_cpp.exe eval-bench tests/eval_reference.txt 200
 ```
 
-Supported UCI commands: `uci`, `isready`, `setoption name Hash|Threads|Clear Hash|OwnBook|BookFile|Move Overhead|EvalWeights|SearchTune`, `ucinewgame`, `position [startpos|kiwipete|fen ...] [moves ...]`, `go [depth|nodes|movetime|wtime|btime|winc|binc|movestogo|infinite]`, `stop`, `d`, `quit`.
+Supported UCI commands: `uci`, `isready`, `setoption name Hash|Threads|Clear Hash|OwnBook|BookFile|Move Overhead|EvalWeights|SearchTune|UseNNUE|EvalFile`, `ucinewgame`, `position [startpos|kiwipete|fen ...] [moves ...]`, `go [depth|nodes|movetime|wtime|btime|winc|binc|movestogo|infinite]`, `stop`, `d`, `quit`.
 
 ### Fast C++ SPSA & SPRT (Embedded in `chess_numba`)
 
@@ -322,7 +325,51 @@ Applied on top of `origin/main` (`319e835`, `material_imb_v2`, `EW_SIZE=128`) wi
 
 *Same-depth node ratio (`1.125` at `d=14` → `1.235` at `d=23`) converges to the `1.239×` NPS ratio due to fixed-time depth conditioning. White/Black scores: `59.00%` / `51.05%`; halves: `55.6%` / `54.4%` (`autocorr=-0.0075`). Follow-up: run a `MODE="nodes"` match (e.g. `50,000 nodes/move`) to verify long-game `≈ 0 Elo` equivalence independently of speed.*
 
+## Native C++17 AVX2/Scalar SCReLU NNUE Backend
+
+`cpp_engine/` includes an optional, zero-dependency native **SCReLU NNUE** evaluator (`src/nnue.{h,cpp}`) sharing the exact same `net.nnue` weights as `chess_engine/nnue/` and Rust Bullet.
+
+### Shared `CNNNUE01` Binary Format & `0 cp` Parity
+- **Formats supported**: self-describing 128-byte LE header (`CNNNUE01`, version `1`) + contiguous `int16` payload (`l0w`, `l0b`, `l1w`, `l1b`) for both **Stage 1** (`(768->256)x2->8`, `KB=1, flags=0`) and **Stage 2** (`(10x768 HM->512)x2->8`, `KB=10, flags=1`) up to `HL <= 1024`, plus the built-in linear material **`fallback`** network matching `chess_engine/nnue/nnue_net.py::create_fallback_network()`.
+- **Integrity**: built-in self-contained **FIPS 180-4 SHA-256** verification on load rejects tampered or truncated `.nnue` files with zero external crypto dependencies.
+- **Bit-exact arithmetic (`0 cp` diff vs Python/Numba & Bullet)**: exact Bullet feature indexing (perspective flip, optional horizontal king mirror `flags & 1`, 32→64 king-bucket map), `MaterialCount` output buckets, `QA=255 / QB=64 / SCALE=400`, overflow-free AVX2 (`_mm256_mullo_epi16` + `_mm256_madd_epi16`, two `<8 x i32>` accumulators widened to `int64_t`) with automatic portable scalar fallback, lazy per-ply incremental accumulators (`NnueState`, full perspective refresh on king move when `KB > 1` or `HM`), specialized endgame short-circuit, and SF19 `rule50` damping.
+
+### UCI Options (HCE Remains Default)
+- `UseNNUE` (`check`, default `false`): toggles NNUE evaluation. Setting `true` activates the currently loaded network or auto-resolves default `net.nnue` (`CHESS_NNUE_EVAL_FILE` → `./net.nnue` → `chess_engine/nnue/weights/net.nnue` → `../chess_engine/nnue/weights/net.nnue`).
+- `EvalFile` (`string`, default `<empty>`):
+  - `<path>`: loads & SHA-256 validates a `.nnue` file and enables NNUE across `SearchPool` (main + all Lazy SMP helper threads).
+  - `fallback`: loads and enables the built-in linear material network.
+  - `<empty>`, `none`, or `off`: disables NNUE and returns cleanly to Classical HCE.
+
+### CLI Subcommands
+```bash
+# Single-position evaluation (prints raw=<int> eval=<int> and network summary)
+./cpp_engine/chess_cpp nnue-eval fallback
+./cpp_engine/chess_cpp nnue-eval chess_engine/nnue/weights/net.nnue "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+# Static (S|) + multi-ply lazy incremental & skip-ply catch-up (Q|) parity vs Python/Numba
+python cpp_engine/tools/gen_nnue_reference.py --run-parity
+./cpp_engine/chess_cpp nnue-parity <net.nnue|fallback> <ref_file>
+
+# Throughput benchmark (reports AVX2/Scalar mode, warm static evals/s, and 10-pos search NPS)
+./cpp_engine/chess_cpp nnue-bench fallback 10 1
+./cpp_engine/chess_cpp nnue-bench chess_engine/nnue/weights/net.nnue 10 4
+```
+
+### `match-worker` & SPRT Support
+- `match-worker` supports `set-nnue <a|b> <off|fallback|path>` (replying `ok <summary>` or `err <msg>`) without changing the existing 6-field `pair` protocol.
+- `cpp_engine/tools/cpp_match_backend.py` exposes optional `nnue_a` / `nnue_b` arguments on `CppMatchWorker`, `CppWorkerPool`, and `run_match_cpp`.
+- `cpp_engine/tools/sprt_match_cpp.py` adds `--nnue-a` / `--nnue-b` (and `--mode nnue`) for direct NNUE vs HCE or Net A vs Net B SPRT matches:
+  ```bash
+  # NNUE vs Classical HCE SPRT (no JSON weight files required)
+  python cpp_engine/tools/sprt_match_cpp.py --nnue-a off --nnue-b chess_engine/nnue/weights/net.nnue --nodes 20000 --games 200 --sprt 0,10 -c 8
+  ```
+
+### Zero Impact on HCE Default Parity & Standalone Extractability
+- Default mode remains Classical HCE (`UseNNUE=false`); `SearchContext` stores only an 8-byte `std::unique_ptr<NnueState>` behind `__builtin_expect(ctx.nnue_active(), 0)` guards, preserving 100% exact HCE parity (`parity`, `eval-parity`, `see-parity`, `search-parity`, `suite 5`) with negligible HCE overhead.
+- `src/nnue.{h,cpp}` is strictly self-contained inside `cpp_engine/` with zero external dependencies and zero hardcoded parent paths, keeping `cpp_engine/` freely extractable into a standalone repository.
+
 ## Next Steps
 
 - Run SPRT matches against `classical_old` (or external UCI engines) to validate Elo strength and Lazy SMP scaling in real games.
-- Consider algorithmic C++-native optimizations that intentionally diverge from Python node-for-node parity if further speed is desired (e.g., compact incremental NNUE / attack-state caching, non-atomic-free thread-local history tuning, larger TT hash defaults).
+- Train and benchmark Stage 1 / Stage 2 `net.nnue` weights against Classical HCE via `sprt_match_cpp.py --nnue-a off --nnue-b <net.nnue>` and explore Finny tables for fast Stage 2 king-bucket refreshes.

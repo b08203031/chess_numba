@@ -1,764 +1,665 @@
-# chess_engine/constants.py
+"""Engine constants, HCE tables, and search/ordering thresholds."""
 
 import numpy as np
 import math
-
-"""
-此模組定義了西洋棋引擎中使用的所有常量。
-包含了棋盤表示、棋子值、位置分數（PST）、搜尋參數、剪枝開關以及位元棋盤的輔助常量。
-"""
-
-# =============================================================================
-# --- Basic Definitions / 基本定義 ---
-# =============================================================================
-
-# --- MovePicker Stages ---
-STAGE_TT_MOVE       = 0
-STAGE_GEN_CAPTURES  = 1
+STAGE_TT_MOVE = 0
+STAGE_GEN_CAPTURES = 1
 STAGE_GOOD_CAPTURES = 2
-STAGE_GEN_QUIETS    = 3
-STAGE_GOOD_QUIETS   = 4
-STAGE_BAD_CAPTURES  = 5
-STAGE_BAD_QUIETS    = 6
-STAGE_DONE          = 7
-
-WHITE, BLACK = 0, 1
-PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 0, 1, 2, 3, 4, 5
-
-# =============================================================================
-# --- Material Values (Tapered) / 棋子材質值（漸進式） ---
-# =============================================================================
-# Values are in centipawns / 單位為分（centipawns）
-
-# Index mapping for pieces / 棋子索引映射
-# PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING
-#  0  ,   1   ,   2   ,  3  ,   4  ,  5
-
-# 中局（Middle Game）材質值
-MG_MATERIAL_VALUES = np.array([100, 320, 330, 500, 900, 0], dtype=np.int32)
-# 殘局（End Game）材質值
-EG_MATERIAL_VALUES = np.array([120, 310, 340, 530, 950, 0], dtype=np.int32)
-
-# =============================================================================
-# --- Game Phase Calculation / 遊戲階段計算 ---
-# =============================================================================
-# Weights for each piece type to determine the game phase / 每個棋子類型的權重，用於確定遊戲階段
-PHASE_WEIGHTS = np.array([0, 1, 1, 2, 4, 0], dtype=np.int32)
-# 最大階段值（初始局面所有非兵棋子的權重總和）
-MAX_PHASE = np.sum(PHASE_WEIGHTS * np.array([8, 2, 2, 2, 1, 1])) * 2 # Pawns are not counted
-
-# =============================================================================
-# --- Piece-Square Tables (PSTs) / 棋子位置分數表 ---
-# =============================================================================
-# All tables are from White's perspective.
-# For Black, the board is flipped vertically (sq ^ 56).
-# The arrays are flattened 8x8 matrices, index 0 is A1, 63 is H8.
-# 所有表格均以白方視角定義。黑方使用時需垂直翻轉棋盤。
-# 陣列為展平的 8x8 矩陣，索引 0 為 A1，63 為 H8。
-
-def _create_pst(values):
-    """
-    輔助函式：從 2D 列表創建展平的 8x8 PST 陣列。
-    
-    Args:
-        values (list of list of int): 8x8 的分數列表。
-        
-    Returns:
-        np.array: 展平的一維 numpy 陣列。
-    """
-    return np.array([val for row in reversed(values) for val in row], dtype=np.int32)
-
-# --- Middlegame PSTs / 中局位置分數表 ---
-
-PAWN_PST_MG = _create_pst([
-    [0,  0,  0,  0,  0,  0,  0,  0],
-    [50, 50, 50, 50, 50, 50, 50, 50],
-    [10, 10, 20, 30, 30, 20, 10, 10],
-    [5,  5, 10, 25, 25, 10,  5,  5],
-    [0,  0,  0, 20, 20,  0,  0,  0],
-    [5, -5,-10,  0,  0,-10, -5,  5],
-    [5, 10, 10,-20,-20, 10, 10,  5],
-    [0,  0,  0,  0,  0,  0,  0,  0]
-])
-
-KNIGHT_PST_MG = _create_pst([
-    [-50,-40,-30,-30,-30,-30,-40,-50],
-    [-40,-20,  0,  0,  0,  0,-20,-40],
-    [-30,  0, 10, 15, 15, 10,  0,-30],
-    [-30,  5, 15, 20, 20, 15,  5,-30],
-    [-30,  0, 15, 20, 20, 15,  0,-30],
-    [-30,  5, 10, 15, 15, 10,  5,-30],
-    [-40,-20,  0,  5,  5,  0,-20,-40],
-    [-50,-40,-30,-30,-30,-30,-40,-50]
-])
-
-BISHOP_PST_MG = _create_pst([
-    [-20,-10,-10,-10,-10,-10,-10,-20],
-    [-10,  0,  0,  0,  0,  0,  0,-10],
-    [-10,  0,  5, 10, 10,  5,  0,-10],
-    [-10,  5,  5, 10, 10,  5,  5,-10],
-    [-10,  0, 10, 10, 10, 10,  0,-10],
-    [-10, 10, 10, 10, 10, 10, 10,-10],
-    [-10,  5,  0,  0,  0,  0,  5,-10],
-    [-20,-10,-10,-10,-10,-10,-10,-20]
-])
-
-ROOK_PST_MG = _create_pst([
-    [0,  0,  0,  0,  0,  0,  0,  0],
-    [5, 10, 10, 10, 10, 10, 10,  5],
-    [-5,  0,  0,  0,  0,  0,  0, -5],
-    [-5,  0,  0,  0,  0,  0,  0, -5],
-    [-5,  0,  0,  0,  0,  0,  0, -5],
-    [-5,  0,  0,  0,  0,  0,  0, -5],
-    [-5,  0,  0,  0,  0,  0,  0, -5],
-    [0,  0,  0,  5,  5,  0,  0,  0]
-])
-
-QUEEN_PST_MG = _create_pst([
-    [-20,-10,-10, -5, -5,-10,-10,-20],
-    [-10,  0,  0,  0,  0,  0,  0,-10],
-    [-10,  0,  5,  5,  5,  5,  0,-10],
-    [-5,  0,  5,  5,  5,  5,  0, -5],
-    [0,  0,  5,  5,  5,  5,  0, -5],
-    [-10,  5,  5,  5,  5,  5,  0,-10],
-    [-10,  0,  5,  0,  0,  0,  0,-10],
-    [-20,-10,-10, -5, -5,-10,-10,-20]
-])
-
-KING_PST_MG = _create_pst([
-    [-30,-40,-40,-50,-50,-40,-40,-30],
-    [-30,-40,-40,-50,-50,-40,-40,-30],
-    [-30,-40,-40,-50,-50,-40,-40,-30],
-    [-30,-40,-40,-50,-50,-40,-40,-30],
-    [-20,-30,-30,-40,-40,-30,-30,-20],
-    [-10,-20,-20,-20,-20,-20,-20,-10],
-    [20, 20,  0,  0,  0,  0, 20, 20],
-    [20, 30, 10,  0,  0, 10, 30, 20]
-])
-
-
-# --- Endgame PSTs / 殘局位置分數表 ---
-
-PAWN_PST_EG = _create_pst([
-    [0,  0,  0,  0,  0,  0,  0,  0],
-    [80, 80, 80, 80, 80, 80, 80, 80],
-    [50, 50, 50, 50, 50, 50, 50, 50],
-    [30, 30, 30, 30, 30, 30, 30, 30],
-    [20, 20, 20, 20, 20, 20, 20, 20],
-    [10, 10, 10, 10, 10, 10, 10, 10],
-    [10, 10, 10, 10, 10, 10, 10, 10],
-    [0,  0,  0,  0,  0,  0,  0,  0]
-])
-
-KNIGHT_PST_EG = _create_pst([
-    [-50,-40,-30,-30,-30,-30,-40,-50],
-    [-40,-20,  0,  5,  5,  0,-20,-40],
-    [-30,  5, 10, 15, 15, 10,  5,-30],
-    [-30,  0, 15, 20, 20, 15,  0,-30],
-    [-30,  5, 15, 20, 20, 15,  5,-30],
-    [-30,  0, 10, 15, 15, 10,  0,-30],
-    [-40,-20,  0,  0,  0,  0,-20,-40],
-    [-50,-40,-30,-30,-30,-30,-40,-50]
-])
-
-# SF11-inspired EG: bishops prefer activity and central diagonals in endgame
-BISHOP_PST_EG = _create_pst([
-    [-46,-24,-30,-10,-10,-30,-24,-46],
-    [-30,-10,-14,  0,  0,-14,-10,-30],
-    [-13,  0,  0,  8,  8,  0,  0,-13],
-    [-16,  0, 14, 13, 13, 14,  0,-16],
-    [-14,  0, 12, 13, 13, 12,  0,-14],
-    [-24,  5,  3,  5,  5,  3,  5,-24],
-    [-25,-16,  0,  1,  1,  0,-16,-25],
-    [-37,-34,-30,-19,-19,-30,-34,-37]
-])
-
-# SF11-inspired EG: rooks more active, penalize confinement less, reward 7th-rank
-ROOK_PST_EG = _create_pst([
-    [ 18,  0, 19, 13, 13, 19,  0, 18],
-    [  4,  5, 20, -5, -5, 20,  5,  4],
-    [  6, -8, -2,  8,  8, -2, -8,  6],
-    [ -6,  1, -9,  7,  7, -9,  1, -6],
-    [ -5,  8,  7, -6, -6,  7,  8, -5],
-    [  6,  1, -7, 10, 10, -7,  1,  6],
-    [ -12, -9, -1, -2, -2, -1, -9,-12],
-    [ -9,-13,-10, -9, -9,-10,-13, -9]
-])
-
-# SF11-inspired EG: queens centralize more aggressively, avoid corners
-QUEEN_PST_EG = _create_pst([
-    [-75,-52,-43,-36,-36,-43,-52,-75],
-    [-57,-31,-22, -4, -4,-22,-31,-57],
-    [-47,-18, -9,  3,  3, -9,-18,-47],
-    [-26, -3, 13, 24, 24, 13, -3,-26],
-    [-29, -6,  9, 21, 21,  9, -6,-29],
-    [-39,-18,-12,  1,  1,-12,-18,-39],
-    [-55,-27,-24, -8, -8,-24,-27,-55],
-    [-69,-57,-47,-36,-36,-47,-57,-69]
-])
-
-KING_PST_EG = _create_pst([
-    [-50,-40,-30,-20,-20,-30,-40,-50],
-    [-30,-20,-10,  0,  0,-10,-20,-30],
-    [-30,-10, 20, 30, 30, 20,-10,-30],
-    [-30,-10, 30, 40, 40, 30,-10,-30],
-    [-30,-10, 30, 40, 40, 30,-10,-30],
-    [-30,-10, 20, 30, 30, 20,-10,-30],
-    [-30,-30,  0,  0,  0,  0,-30,-30],
-    [-50,-30,-30,-30,-30,-30,-30,-50]
-])
-
-
-# --- Aggregated PSTs for easier access / 聚合 PST 以便於訪問 ---
-# The order must match the piece index mapping / 順序必須與棋子索引映射匹配
-# PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING
-
+STAGE_GEN_QUIETS = 3
+STAGE_GOOD_QUIETS = 4
+STAGE_BAD_CAPTURES = 5
+STAGE_BAD_QUIETS = 6
+STAGE_DONE = 7
+(WHITE, BLACK) = (0, 1)
+(PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING) = (0, 1, 2, 3, 4, 5)
+MG_MATERIAL_VALUES = np.array([100, 363, 369, 558, 1183, 0], dtype=np.int32)
+EG_MATERIAL_VALUES = np.array([117, 407, 434, 704, 1325, 0], dtype=np.int32)
+PHASE_MIDGAME = np.int32(128)
+MAX_PHASE = PHASE_MIDGAME
+PHASE_ENDGAME_RATIO_NUM = np.int32(3915)
+PHASE_ENDGAME_RATIO_DEN = np.int32(15258)
+MIDGAME_LIMIT = np.int32(2 * (2 * int(MG_MATERIAL_VALUES[KNIGHT]) + 2 * int(MG_MATERIAL_VALUES[BISHOP]) + 2 * int(MG_MATERIAL_VALUES[ROOK]) + int(MG_MATERIAL_VALUES[QUEEN])))
+ENDGAME_LIMIT = np.int32((int(MIDGAME_LIMIT) * int(PHASE_ENDGAME_RATIO_NUM) + int(PHASE_ENDGAME_RATIO_DEN) // 2) // int(PHASE_ENDGAME_RATIO_DEN))
 PST_MG = np.array([
-    PAWN_PST_MG, KNIGHT_PST_MG, BISHOP_PST_MG, ROOK_PST_MG, QUEEN_PST_MG, KING_PST_MG
-])
-
+    [0, 0, 0, 0, 0, 0, 0, 0, -8, -8, -7, -5, -6, -7, 11, 5, -14, -25, -17, -11, -9, -5, -12, -7, -7, -16, -6, 5, 9, -1, 10, -11, 6, -2, -9, 14, 18, 10, 1, 11, 9, 11, 17, 27, 32, 16, 9, 16, 51, 49, 51, 49, 53, 46, 50, 49, 0, 0, 0, 0, 0, 0, 0, 0],
+    [-46, -34, -34, -30, -20, -25, -36, -52, -43, -24, -14, -11, -12, -5, -18, -24, -28, -8, -4, 4, 7, 1, 3, -14, -19, 4, 14, 20, 17, 20, 3, -9, -25, 2, 11, 15, 18, 23, 11, -18, -28, -7, 11, 17, 14, 5, -6, -19, -47, -27, -4, 0, 0, -3, -19, -44, -40, -44, -41, -26, -33, -30, -45, -49],
+    [-11, 6, -12, -10, -8, -17, -9, -18, -4, -6, 9, -5, -5, 3, 4, -7, -4, 14, -12, 5, 4, -6, 12, 2, -7, 0, 7, 10, 12, 7, 0, -4, -12, 5, -2, 9, 8, 8, 4, -7, -5, 8, 7, 14, 8, 0, -4, -6, -6, -6, 5, -4, 1, -1, -6, -8, -26, -7, -12, -6, -14, -1, -7, -20],
+    [-9, -6, -1, 6, 6, 5, 1, -10, -11, -4, -5, 1, -1, 3, 1, -9, -16, -5, -4, -1, 0, -2, 1, -11, -12, -2, -2, 1, -2, 1, -2, -14, -6, 7, 9, 14, 7, 6, 5, -9, -3, 10, 2, 2, 8, 0, 2, -6, 6, 7, 10, 13, 17, 8, 11, 13, 6, -1, 0, -1, -1, -4, 5, 0],
+    [-2, -6, -4, -2, -1, -13, -8, -19, -6, -2, 4, -2, -2, 5, 4, -8, -4, 6, 3, -5, -7, 5, 12, -2, 3, 2, -2, -9, -7, 7, 10, 2, -5, -1, 4, -8, -1, 2, 5, 9, -5, -3, 6, 4, 8, 6, -3, -3, -6, -17, 5, 1, -4, 4, 4, -7, -15, -8, -6, -7, -3, -14, -11, -20],
+    [18, 39, 25, 5, -4, 7, 34, 27, 28, 22, -2, 5, -14, -15, 19, 20, -7, -18, -19, -31, -20, -19, -22, -8, -16, -31, -27, -45, -41, -35, -25, -20, -31, -41, -42, -47, -47, -33, -35, -38, -30, -33, -34, -51, -48, -37, -45, -25, -24, -43, -36, -49, -53, -38, -44, -23, -25, -48, -42, -50, -52, -32, -37, -37],
+], dtype=np.int32)
 PST_EG = np.array([
-    PAWN_PST_EG, KNIGHT_PST_EG, BISHOP_PST_EG, ROOK_PST_EG, QUEEN_PST_EG, KING_PST_EG
-])
+    [0, 0, 0, 0, 0, 0, 0, 0, 11, 12, 15, 13, 25, 22, 11, -2, 9, 9, 10, 15, 13, 12, 7, 2, 10, 9, 5, 3, 4, 2, 4, 5, 26, 16, 14, 15, 8, 12, 17, 13, 48, 42, 43, 53, 50, 38, 42, 45, 75, 73, 85, 76, 80, 87, 74, 74, 0, 0, 0, 0, 0, 0, 0, 0],
+    [-49, -40, -33, -23, -24, -30, -35, -51, -40, -23, -17, -6, -7, -9, -18, -31, -32, -12, -6, 8, 7, -3, -8, -28, -20, -2, 14, 20, 23, 18, 9, -16, -23, -5, 12, 25, 25, 20, 4, -14, -30, -3, 11, 14, 16, 10, 2, -37, -37, -16, -7, 16, 9, -4, -21, -39, -49, -43, -31, -30, -25, -29, -37, -57],
+    [-33, -29, -17, -15, -15, -16, -34, -27, -19, -26, -11, -5, -9, -9, -29, -23, -17, 0, -6, 1, 2, -7, -5, -19, -17, -1, 6, 9, 9, 5, 3, -16, -15, 4, 9, 15, 9, 18, -2, -9, -17, 0, 1, 4, 4, 3, -8, 0, -30, -9, -15, 6, 5, -6, -15, -29, -42, -20, -28, -10, -11, -28, -25, -42],
+    [-11, -12, -10, -14, -16, -10, -12, -18, -19, -15, -10, -14, -15, -10, -12, -19, -9, -4, -7, -9, -10, -11, -2, -6, -1, 4, 7, 1, -1, 5, 1, -5, 6, 9, 11, 16, 12, 7, 4, 3, 8, 6, 9, 13, 11, 7, -3, 9, 3, 4, 12, 10, 7, 18, 10, 8, 12, 13, 18, 16, 15, 22, 12, 23],
+    [-61, -54, -47, -32, -36, -46, -56, -70, -54, -35, -34, -17, -23, -36, -31, -60, -43, -16, -12, -9, -8, -13, -23, -41, -32, -6, -4, 10, 14, 4, -6, -22, -28, 3, 7, 20, 20, 16, 2, -14, -41, -16, -8, -1, 7, -8, -20, -30, -44, -32, -18, -7, 2, -18, -25, -50, -70, -51, -39, -33, -33, -40, -42, -75],
+    [-52, -31, -23, -23, -38, -31, -33, -63, -25, -26, -11, -10, -10, -10, -19, -33, -39, -12, 7, 9, 7, 3, -8, -30, -29, -8, 31, 31, 23, 22, -2, -24, -20, 1, 33, 41, 38, 38, 6, -27, -26, -7, 30, 28, 29, 27, -8, -25, -29, -6, -3, -2, -6, -7, -11, -31, -57, -40, -39, -24, -9, -24, -34, -48],
+], dtype=np.int32)
+PST_PACKED = np.zeros((12, 64), dtype=np.uint64)
 
+for _pt in range(6):
+    for _sq in range(64):
+        _w_mg = int(PST_MG[_pt, _sq])
+        _w_eg = int(PST_EG[_pt, _sq])
+        PST_PACKED[_pt, _sq] = np.uint64((_w_eg << 32) + _w_mg & 18446744073709551615)
+        _b_mg = -int(PST_MG[_pt, _sq ^ 56])
+        _b_eg = -int(PST_EG[_pt, _sq ^ 56])
+        PST_PACKED[_pt + 6, _sq] = np.uint64((_b_eg << 32) + _b_mg & 18446744073709551615)
 
-# =============================================================================
-# --- Other Evaluation Constants / 其他評估常量 ---
-# =============================================================================
-
-# --- Initiative Bonus / 主動權獎勵 ---
-# A small bonus awarded to the side to move, acknowledging the advantage of having the turn.
-# This bonus is tapered and disappears in the endgame.
-# 給予輪到行棋一方的小獎勵，承認擁有下棋權的優勢。此獎勵是漸進的，在殘局中會消失。
-INITIATIVE_BONUS = 10 # centipawns
-INITIATIVE_PHASE_THRESHOLD = MAX_PHASE * 0.4 # Apply only when phase is above 40% of max / 僅在階段值高於最大值的 40% 時應用
-
-
-# =============================================================================
-# --- Mobility Constants / 機動性常量 ---
-# =============================================================================
-# Bonus for piece mobility, calculated as: (move_count - base_moves) * weight.
-# This rewards active pieces and penalizes pieces that are blocked or restricted.
-# 棋子機動性獎勵，原本的計算方式為：(移動次數 - 基礎移動數) * 權重，現已改為查表。
-# 這獎勵活躍的棋子，懲罰被阻擋或受限的棋子。
-
-# --- Knight Mobility (SF11 MobilityBonus × Pawn ratio MG×0.585 EG×0.42) --- max 8 squares
+INITIATIVE_PASSED_WEIGHT_MG = 7
+INITIATIVE_PAWN_WEIGHT_MG = 11
+INITIATIVE_OUTFLANKING_WEIGHT_MG = 5
+INITIATIVE_INFILTRATION_WEIGHT_MG = 10
+INITIATIVE_BOTH_FLANKS_WEIGHT_MG = 14
+INITIATIVE_ALMOST_UNWIN_WEIGHT_MG = 30
+INITIATIVE_OFFSET_MG = -76
+INITIATIVE_MG_OFFSET = np.int32(39)
+INITIATIVE_PASSED_WEIGHT_EG = np.int32(7)
+INITIATIVE_PAWN_WEIGHT_EG = 4
+INITIATIVE_OUTFLANKING_WEIGHT_EG = 3
+INITIATIVE_INFILTRATION_WEIGHT_EG = 8
+INITIATIVE_BOTH_FLANKS_WEIGHT_EG = 17
+INITIATIVE_ALMOST_UNWIN_WEIGHT_EG = 25
+INITIATIVE_OFFSET_EG = -44
+INITIATIVE_NO_NPM_WEIGHT_EG = np.int32(29)
+TEMPO_BONUS = 21
+LAZY_EVAL_THRESHOLD = np.int32(1100)
+PINNED_UNCOMPUTED_SENTINEL = np.uint64(18446744073709551615)
+UNSTOPPABLE_PAWN_BONUS = 800
+KING_PAWN_PROXIMITY_FACTOR = 3
+SPACE_THRESHOLD = 6000
+SPACE_BONUS_DIVISOR = 10
+SPACE_SCALE_DIVISOR = 5
 KNIGHT_MOBILITY_BONUS = np.array([
-    [-36, -34], [-31, -23], [ -7, -13], [ -2,  -6],
-    [  2,   3], [  8,   6], [ 13,  10], [ 17,  11], [ 20,  14]
-], dtype=np.int32)  # index 0..8
-
-# --- Bishop Mobility (SF11 MobilityBonus × Pawn ratio MG×0.585 EG×0.42) --- max 13 squares
+    [-17, -26],
+    [-12, -19],
+    [0, -9],
+    [2, 3],
+    [3, 7],
+    [5, 12],
+    [10, 16],
+    [16, 16],
+    [18, 16],
+], dtype=np.int32)
 BISHOP_MOBILITY_BONUS = np.array([
-    [-28, -25], [-12, -10], [  9,  -2], [ 15,   5],
-    [ 23,  10], [ 30,  18], [ 32,  23], [ 37,  24],
-    [ 37,  27], [ 40,  31], [ 47,  33], [ 47,  36],
-    [ 53,  37], [ 57,  41]
-], dtype=np.int32)  # index 0..13
-
-# --- Rook Mobility (SF11 MobilityBonus × Pawn ratio MG×0.585 EG×0.42) --- max 14 squares
+    [-10, -18],
+    [5, -13],
+    [16, -1],
+    [22, 9],
+    [26, 19],
+    [30, 29],
+    [30, 36],
+    [30, 41],
+    [33, 41],
+    [35, 43],
+    [47, 44],
+    [49, 45],
+    [56, 47],
+    [62, 48],
+], dtype=np.int32)
 ROOK_MOBILITY_BONUS = np.array([
-    [-34, -32], [-16,  -8], [ -9,  12], [ -6,  23],
-    [ -3,  29], [ -2,  35], [  5,  47], [  9,  50],
-    [ 17,  56], [ 17,  60], [ 19,  65], [ 23,  69],
-    [ 27,  70], [ 28,  71], [ 34,  72]
-], dtype=np.int32)  # index 0..14
-
-# --- Queen Mobility (SF11 MobilityBonus × Pawn ratio MG×0.585 EG×0.42) --- max 27 squares
+    [-27, -32],
+    [-1, -1],
+    [15, 20],
+    [15, 33],
+    [15, 43],
+    [15, 55],
+    [16, 61],
+    [21, 65],
+    [25, 70],
+    [26, 75],
+    [26, 80],
+    [31, 83],
+    [31, 84],
+    [32, 84],
+    [37, 84],
+], dtype=np.int32)
 QUEEN_MOBILITY_BONUS = np.array([
-    [-23, -15], [-12,  -6], [  2,   3], [  2,   8],
-    [  8,  14], [ 13,  23], [ 17,  26], [ 24,  31],
-    [ 26,  33], [ 28,  39], [ 33,  40], [ 35,  44],
-    [ 35,  47], [ 38,  50], [ 39,  52], [ 41,  53],
-    [ 41,  56], [ 43,  57], [ 47,  59], [ 52,  60],
-    [ 52,  62], [ 58,  70], [ 60,  71], [ 60,  74],
-    [ 62,  77], [ 64,  80], [ 66,  86], [ 68,  89]
-], dtype=np.int32)  # index 0..27
-
-
-# =============================================================================
-# --- Piece Coordination Constants / 棋子協同常量 ---
-# =============================================================================
-
-# --- Bishop Pair / 雙象優勢 ---
-# Bonus for having both bishops. This bonus is generally stronger in open positions.
-# 擁有雙象的獎勵。這個獎勵在開放局面中通常更強。
-BISHOP_PAIR_BONUS = np.array([20, 30], dtype=np.int32) # MG, EG
-
-# --- Rook on Open/Semi-Open File / 車在開放線/半開放線 ---
-# Bonus for a rook on a file with no friendly pawns (semi-open)
-# or no pawns at all (open).
-# 車在沒有己方兵（半開放線）或完全沒有兵（開放線）的直線上的獎勵。
-ROOK_ON_SEMI_OPEN_FILE_BONUS = np.array([15, 10], dtype=np.int32) # MG, EG
-ROOK_ON_OPEN_FILE_BONUS = np.array([25, 15], dtype=np.int32) # MG, EG
-
-ROOK_ON_SEVENTH_BONUS = np.array([20, 50], dtype=np.int32) # MG, EG
-
-# =============================================================================
-# --- Pawn Structure Constants / 兵型結構常量 ---
-# =============================================================================
-
-# --- Passed Pawns / 通路兵 ---
-# Bonus for having a passed pawn, scaled by its rank. (Values increased significantly)
-# Index corresponds to the pawn's rank (1-8, though rank 1 and 8 are not used for pawns).
-# 通路兵的獎勵，根據其橫排進行縮放。（數值已顯著增加）
-# 索引對應於兵的橫排（1-8，雖然 1 和 8 橫排不用於兵）。
+    [-26, -10],
+    [-13, -4],
+    [8, 8],
+    [13, 8],
+    [19, 17],
+    [26, 21],
+    [27, 34],
+    [33, 37],
+    [39, 38],
+    [41, 48],
+    [44, 57],
+    [46, 58],
+    [47, 64],
+    [48, 66],
+    [48, 66],
+    [48, 72],
+    [49, 74],
+    [49, 74],
+    [50, 74],
+    [51, 74],
+    [56, 76],
+    [58, 78],
+    [61, 78],
+    [65, 78],
+    [66, 79],
+    [69, 89],
+    [73, 92],
+    [77, 93],
+], dtype=np.int32)
+BISHOP_PAIR_BONUS = np.array([12, 9], dtype=np.int32)
+BISHOP_PAIR_PAWN_SCALE = np.array([17, 32], dtype=np.int32)
+ROOK_ON_SEMI_OPEN_FILE_BONUS = np.array([16, 2], dtype=np.int32)
+ROOK_ON_OPEN_FILE_BONUS = np.array([30, 18], dtype=np.int32)
 PASSED_PAWN_BONUS = np.array([
-    # MG, EG
-    [  0,   0], # Rank 1
-    [ 0,  0], # Rank 2
-    [ 10,  20], # Rank 3
-    [ 30, 50],  # Rank 4
-    [ 50, 80],  # Rank 5
-    [ 80, 150], # Rank 6
-    [150, 250], # Rank 7
-    [  0,   0]  # Rank 8
+    [0, 0],
+    [0, 14],
+    [0, 20],
+    [0, 36],
+    [30, 52],
+    [66, 102],
+    [126, 95],
+    [0, 0],
 ], dtype=np.int32)
-
-# Candidate Passed Pawns Bonus by Rank (0-7).
-# Pawns that are not passed yet, but can become passed easily (e.g. facing only one enemy pawn that is at the same rank or ahead on adjacent file).
-# Bonus is roughly half that of a true passed pawn.
-CANDIDATE_PASSED_PAWN_BONUS = np.array([
-    [  0,   0], # Rank 1
-    [  0,   0], # Rank 2
-    [  5,  10], # Rank 3
-    [ 15,  25], # Rank 4
-    [ 25,  40], # Rank 5
-    [ 40,  75], # Rank 6
-    [ 75, 125], # Rank 7
-    [  0,   0]  # Rank 8
-], dtype=np.int32)
-
-# --- Isolated Pawns / 孤兵 ---
-# Penalty for each isolated pawn on a file.
-# 每一個孤兵的懲罰。
-ISOLATED_PAWN_PENALTY = np.array([-10, -5], dtype=np.int32) # MG, EG
-
-# --- Doubled Pawns / 重疊兵 ---
-# Penalty for each doubled pawn on a file.
-# 每一個重疊兵的懲罰。
-DOUBLED_PAWN_PENALTY = np.array([-15, -10], dtype=np.int32) # MG, EG
-
-# --- Connected Pawn Bonus by Rank (SF11) / SF11 連結兵獎勵（按橫排） ---
-# Applied to ALL pawns that are in phalanx (side-by-side) or supported (diagonally behind).
-# 適用於所有處於並列或受支撐狀態的兵。
-CONNECTED_BONUS = np.array([0, 4, 7, 12, 19, 28, 39, 0], dtype=np.int32)
-CONNECTED_SUPPORT_WEIGHT = np.int32(10)  # SF11 value was 21
-
-# --- Connected Passed Pawns / 連結通路兵 --- (legacy, kept for reference)
-CONNECTED_PASSED_PAWN_BONUS = np.array([15, 35], dtype=np.int32) # MG, EG (not used in evaluation)
-
-# =============================================================================
-# --- Outpost Constants / 前哨常量 ---
-# =============================================================================
-# Bonus for knights and bishops on outpost squares (supported by pawn, not attacked by pawn).
-# 前哨方格上的騎士和主教的獎勵（由兵支持，且未被兵攻擊）。
-
-# Outpost Bonuses by Rank (0-7).
-# Indices: Rank 0 to Rank 7.
-# Values: [MG, EG]
-# 騎士前哨獎勵
+PASSED_FILE_BONUS = np.array([11, 6], dtype=np.int32)
+CANDIDATE_PASSER_DIVISOR = 2
+PASSED_PATH_SAFE_NONE_ATTACK = 9
+PASSED_PATH_SAFE_EDGE_ATTACK = 6
+PASSED_PATH_SAFE_BLOCK_ONLY = 2
+PASSED_PATH_SUPPORT_BONUS = 3
+PASSED_DYNAMICS_MULT = 4
+PASSED_DYNAMICS_OFFSET = -10
+KING_PROXIMITY_MAX_DIST = 5
+KING_PROX_ENEMY_MULT = 8
+KING_PROX_ENEMY_DIV = 3
+KING_PROX_FRIENDLY_MULT = 1
+KING_PROX_MIN_BONUS = -500
+KING_PROX_MAX_BONUS = 500
+ISOLATED_PAWN_PENALTY = np.array([0, -8], dtype=np.int32)
+DOUBLED_PAWN_PENALTY = np.array([-14, -27], dtype=np.int32)
+WEAK_LEVER_PENALTY = np.array([-5, -27], dtype=np.int32)
+WEAK_UNOPPOSED_PENALTY = np.array([-9, -5], dtype=np.int32)
+CONNECTED_BONUS = np.array([0, 2, 7, 7, 8, 35, 68, 0], dtype=np.int32)
+CONNECTED_BONUS_EG = np.array([0, 4, 4, 11, 16, 21, 31, 0], dtype=np.int32)
+CONNECTED_SUPPORT_WEIGHT = 15
+CONNECTED_SUPPORT_WEIGHT_EG = 4
+PASSED_CONNECTED_BONUS = np.array([0, 0, 2, 3, 7, 22, 54, 0], dtype=np.int32)
+PASSED_PHALANX_BONUS = np.array([0, 0, 5, 12, 23, 40, 75, 0], dtype=np.int32)
 OUTPOST_BONUS_KNIGHT = np.array([
-    [0, 0],    # Rank 1
-    [0, 0],    # Rank 2
-    [10, 5],   # Rank 3
-    [30, 15],  # Rank 4
-    [50, 40],  # Rank 5
-    [40, 30],  # Rank 6 (Octopus)
-    [20, 10],  # Rank 7
-    [0, 0]     # Rank 8
+    [0, 0],
+    [0, 0],
+    [12, 2],
+    [25, 19],
+    [43, 28],
+    [38, 18],
+    [21, 1],
+    [0, 0],
 ], dtype=np.int32)
-
-# 主教前哨獎勵
 OUTPOST_BONUS_BISHOP = np.array([
-    [0, 0],    # Rank 1
-    [0, 0],    # Rank 2
-    [10, 5],   # Rank 3
-    [20, 15],  # Rank 4
-    [30, 25],  # Rank 5
-    [20, 15],  # Rank 6
-    [10, 5],   # Rank 7
-    [0, 0]     # Rank 8
+    [0, 0],
+    [0, 0],
+    [4, 5],
+    [23, 13],
+    [25, 20],
+    [25, 21],
+    [8, 1],
+    [0, 0],
 ], dtype=np.int32)
+REACHABLE_OUTPOST_BONUS = np.array([12, 6], dtype=np.int32)
+_MG_SCALE_NUM = 100
+_MG_SCALE_DEN = 128
 
-# Bonus if the outpost is a "Hole" (cannot be attacked by enemy pawns at all).
-# 如果前哨是“洞”（完全無法被敵方兵攻擊），則給予額外獎勵。
-OUTPOST_HOLE_BONUS = np.array([25, 15], dtype=np.int32) # MG, EG
+def _sf_danger_to_ours(sf_val: int) -> np.int32:
+    return np.int32(int(sf_val) * _MG_SCALE_NUM // _MG_SCALE_DEN)
 
-# =============================================================================
-# --- King Safety Constants (NEW - based on Chessprogramming Wiki) / 王的安全常量 ---
-# =============================================================================
-
-# --- Phase 2: Attacking the King Zone (Non-Linear Model) / 攻擊王翼區域（非線性模型） ---
-# Attack units for each piece type. Order: P, N, B, R, Q
-# 每個棋子類型的攻擊單位。順序：兵、馬、象、車、后
-KING_SAFETY_ATTACK_UNITS = np.array([1, 4, 3, 3, 5], dtype=np.int32) # P, N, B, R, Q
-
-# --- kingDanger Linear Formula Weights (Inspired by Stockfish 11) ---
-# These contribute to a kingDanger score that is then squared.
-# 這些值貢獻到 kingDanger 分數，最後進行二次轉換。
-
-# Weight per weak square in king zone (attacked by enemy, not defended by us except K)
-# 王圈內弱格（被敵攻、只被王守或不守）每個的 danger 貢獻
-KING_DANGER_WEAK_SQ = np.int32(3)
-
-# Weight per unsafe check square (enemy can check but not safely)
-# 不安全將軍格每個的 danger 貢獻
-KING_DANGER_UNSAFE_CHECK = np.int32(2)
-
-# Weight per enemy attack on squares adjacent to king (KING_ATTACKS[ksq])
-# 敵方攻擊到王鄰格每次的 danger 貢獻
-KING_DANGER_ATTACK_ON_KING_SQ = np.int32(1)
-
-# Flat deduction from kingDanger when enemy has no queen
-# 敵方無后時的固定 danger 扣除
-KING_DANGER_NO_QUEEN = np.int32(5)
-
-# Penalty per pinned piece on the defending side (SF11-inspired)
-# 防守方被牽制棋子的 danger 懲罰（直接計算成數分數，會乘以材質 scaling factor）
-KING_DANGER_PINNED = np.int32(10)
-
-# Divisor for kingDanger² conversion (controls overall penalty magnitude)
-# kingDanger² 的除數（i²/2 與舊 KING_SAFETY_TABLE 等價）
-KING_DANGER_DIVISOR = np.int32(2)
-
-# --- Safe Check Penalties (in attack units, added to total_attack_units) ---
-# Represent danger of enemy pieces being able to safely give check.
-# Scaled for our system: SF11 values (780-1080) mapped to our table-index units (~5-7).
-SAFE_CHECK_KNIGHT = np.int32(6)
-SAFE_CHECK_BISHOP = np.int32(5)
-SAFE_CHECK_ROOK = np.int32(7)
-SAFE_CHECK_QUEEN = np.int32(6)
-
-# --- Phase 3: King Tropism / 王的向性 ---
-KING_TROPISM_MAX_DISTANCE = 14 # Max MANHATTAN distance / 最大曼哈頓距離
-KING_TROPISM_WEIGHTS = np.array([0, 1, 1, 2, 3], dtype=np.int32) # P, N, B, R, Q
-
-# --- Phase 4: Advanced & Dynamic / 進階與動態 ---
-# REMOVED: Flat penalty
-# PAWN_STORM_PENALTY = -5 
-
-# NEW: Rank-based pawn storm penalty
-# Penalty for enemy pawns on files adjacent to the king, based on their rank relative to the defender's back rank.
-# Index 0: 8th rank (impossible/promotion), Index 1: 7th rank... Index 2: 2nd rank (close).
-# We interpret index as "distance from defender's back rank" or simply "relative rank".
-# For White King (Rank 0), enemy Black pawn at Rank 2 is index 2.
-# For Black King (Rank 7), enemy White pawn at Rank 5 is index 2 (7-5=2).
-# Values: [Dummy, Dummy, Rank2, Rank3, Rank4, Rank5, Rank6, Rank7]
-PAWN_STORM_PENALTY_BY_RANK = np.array([0, 120, 80, 50, 30, 10, 5, 0], dtype=np.int32)
-
-SCALING_WEIGHTS = np.array([0, 4, 4, 6, 10], dtype=np.int32) # N, B, R, Q - for scaling factor / 用於縮放因子的權重
-MAX_SCALING_MATERIAL = (2*4 + 2*4 + 2*6 + 1*10) # Sum of all weights for one side / 一方所有權重的總和
-
-PAWN_SHIELD_MISSING_PENALTY = 15
-PAWN_SHIELD_INTACT_BONUS = 10
-PAWN_SHIELD_ADVANCED_BONUS = 5
-PAWN_SHIELD_PUSHED_PENALTY = 10
-KING_OPEN_FILE_PENALTY = 10
-KING_SEMI_OPEN_FILE_PENALTY = 5
-KING_SAFETY_WEAK_SQUARE_PENALTY = 20
-
-EG_SAFETY_SCALE = 0.5 # Scale down endgame king safety impact / 縮減殘局王的安全影響
-
-# =============================================================================
-# --- Threat Evaluation Constants / 威脅評估常量 ---
-# =============================================================================
-# Derived from Stockfish 11 but simplified and scaled.
-
-# =============================================================================
-# --- Threat Evaluation Constants (SF11-inspired, scaled by Pawn ratio) ---
-# =============================================================================
-# All values scaled from SF11 by Pawn ratio: MG×0.78, EG×0.56
-
-# ThreatBySafePawn: Friendly safe pawn attacks enemy non-pawn piece.
-# 安全兵的威脅：己方安全兵攻擊敵方非兵棋子。
-THREAT_SAFE_PAWN = np.array([70, 45], dtype=np.int32)  # SF11: (173, 94)
-
-# ThreatByMinor[target_piece_type]: Minor (N/B) attacks piece of given type.
-# Index: 0=Pawn, 1=Knight, 2=Bishop, 3=Rook, 4=Queen, 5=King
-# 輕子威脅：馬/象攻擊對應類型棋子的獎勵。
-THREAT_BY_MINOR = np.array([
-    [ 5, 18],  # vs Pawn    (SF11: 6, 32)
-    [46, 23],  # vs Knight  (SF11: 59, 41)
-    [46, 23],  # vs Bishop  (SF11: 59, 41)
-    [62, 32],  # vs Rook    (SF11: 79, 56)
-    [70, 67],  # vs Queen   (SF11: 90, 119)
-    [ 0,  0],  # vs King    (should not occur)
+KING_ATTACK_WEIGHTS = np.array([0, 0, 55, 22, 32, 24], dtype=np.int32)
+SAFE_CHECK_QUEEN = 446
+SAFE_CHECK_ROOK = 458
+SAFE_CHECK_BISHOP = 373
+SAFE_CHECK_KNIGHT = 410
+KING_DANGER_WEAK_SQ = 136
+KING_DANGER_UNSAFE_CHECK = 80
+KING_DANGER_BLOCKERS = 43
+KING_DANGER_ATTACK_ON_KING_SQ = 51
+KING_DANGER_NO_QUEEN = 539
+KING_DANGER_NO_QUEEN_ROOKLESS = 867
+KING_DANGER_KNIGHT_DEF = 79
+KING_DANGER_OFFSET = 0
+KING_DANGER_THRESHOLD = 64
+KING_DANGER_OUT_MG_NUM = np.int32(141)
+KING_DANGER_OUT_MG_DEN = np.int32(4096 * _MG_SCALE_NUM)
+KING_DANGER_OUT_EG_NUM = np.int32(18096)
+KING_DANGER_OUT_EG_DEN = np.int32(_MG_SCALE_NUM * 16 * 213)
+EG_SAFETY_SCALE = 110
+SHELTER_STRENGTH = np.array([
+    [16, 55, 58, 44, 30, 20, 32, 0],
+    [-24, 32, 20, -30, -21, -7, -47, 0],
+    [2, 53, 20, 9, 21, -1, -47, 0],
+    [-29, -2, -10, -19, -27, -50, -145, 0],
 ], dtype=np.int32)
-
-# ThreatByRook[target_piece_type]: Rook attacks piece of given type (only if weak).
-# Index: 0=Pawn, 1=Knight, 2=Bishop, 3=Rook, 4=Queen, 5=King
-# 車威脅：車攻擊對應類型棋子的獎勵。
-THREAT_BY_ROOK = np.array([
-    [ 2, 25],  # vs Pawn    (SF11: 3, 44)
-    [30, 40],  # vs Knight  (SF11: 38, 71)
-    [30, 34],  # vs Bishop  (SF11: 38, 61)
-    [ 0, 21],  # vs Rook    (SF11: 0, 38)
-    [40, 21],  # vs Queen   (SF11: 51, 38)
-    [ 0,  0],  # vs King    (should not occur)
+UNBLOCKED_STORM = np.array([
+    [-66, 234, 83, -59, -42, -30, -30, 0],
+    [-34, 15, -80, -32, -24, -3, -10, 0],
+    [8, -38, -107, -13, 6, 17, 15, 0],
+    [-1, 3, -71, 7, 4, 18, 15, 0],
 ], dtype=np.int32)
-
-# ThreatByKing: King attacks a weakly defended enemy piece.
-# 王攻擊弱子：王攻擊敵方弱子的獎勵。
-THREAT_BY_KING = np.array([19, 50], dtype=np.int32)  # SF11: (24, 89)
-
-# Hanging: Enemy piece is attacked + not strongly protected.
-# 懸掛子：敵方棋子被攻擊且未被強力保護。
-THREAT_HANGING = np.array([54, 20], dtype=np.int32)  # SF11: (69, 36)
-
-# RestrictedPiece: Enemy piece moves are restricted by our attacks.
-# 限制棋子行動力：敵方棋子的走子受到我方攻擊限制。
-THREAT_RESTRICTED_PIECE = np.array([5, 4], dtype=np.int32)  # SF11: (7, 7)
-
-# ThreatByPawnPush: Pawn push threatens enemy pieces on next move.
-# 兵推威脅：兵推進後能威脅敵子。
-THREAT_PAWN_PUSH = np.array([37, 22], dtype=np.int32)  # SF11: (48, 39)
-
-# --- Legacy aliases (kept for backward compatibility, now unused in threats) ---
-# Minor Attacking Major (replaced by THREAT_BY_MINOR)
-THREAT_MINOR_ON_MAJOR = np.array([25, 15], dtype=np.int32)  # kept for reference
-# Rook Attacking Queen (replaced by THREAT_BY_ROOK)
-THREAT_ROOK_ON_QUEEN = np.array([20, 10], dtype=np.int32)   # kept for reference
-
-# =============================================================================
-# --- Per-Piece Bonus/Penalty Constants (SF11-inspired, scaled by Pawn ratio) ---
-# =============================================================================
-
-# KingProtector: Penalty for minor piece being far from own king.
-# 王保護者：輕子距離己方王越遠，懲罰越重（每格切比雪夫距離）。
-# SF11: (7, 8). Scaled to 0.75× of our previous value (which itself was already below SF11)
-# to compensate for mobility being scaled down 0.75×.
-KING_PROTECTOR = np.array([4, 3], dtype=np.int32)  # mg, eg — per distance unit
-
-# MinorBehindPawn: Bonus for minor piece sheltered behind a pawn.
-# 輕子藏兵後：輕子站在兵後方的獎勵。
-# BishopPawns: Penalty per own pawn on same color as bishop.
-# 壞象懲罰：象同色上的己方兵數量懲罰（含封閉中心加重）。
-BISHOP_PAWNS_PENALTY = np.array([2, 4], dtype=np.int32)  # SF11: (3, 7)
-
-# TrappedRook: Penalty for rook with mobility <= 3 trapped by own king.
-# 困車懲罰：車移動格數 ≤ 3 且在己方王同側。
-TRAPPED_ROOK = np.array([41, 6], dtype=np.int32)  # SF11: (52, 10)
-
-# --- Endgame Scale Factors ---
+BLOCKED_STORM = -42
+BLOCKED_STORM_EG = -31
+SHELTER_BASE_MG = 20
+SHELTER_BASE_EG = 9
+KING_PAWN_DIST_PENALTY_EG = -5
+KING_FLANK_ATTACK_NUM = np.int32(3)
+KING_FLANK_ATTACK_DEN = np.int32(8)
+KING_SHELTER_FEEDBACK_NUM = np.int32(6)
+KING_SHELTER_FEEDBACK_DEN = np.int32(8)
+KING_FLANK_DEFENSE_MULT = np.int32(4)
+PAWNLESS_FLANK = np.array([-12, -56], dtype=np.int32)
+FLANK_ATTACKS = np.array([-2, 0], dtype=np.int32)
+THREAT_SAFE_PAWN = np.array([74, 45], dtype=np.int32)
+THREAT_KNIGHT_ON_QUEEN = np.array([8, 6], dtype=np.int32)
+THREAT_SLIDER_ON_QUEEN = np.array([28, 9], dtype=np.int32)
+THREAT_BY_MINOR = np.array([[6, 15], [24, 27], [42, 29], [51, 41], [43, 73], [0, 0]], dtype=np.int32)
+THREAT_BY_ROOK = np.array([[4, 22], [22, 28], [25, 25], [1, 20], [38, 22], [0, 0]], dtype=np.int32)
+THREAT_BY_KING = np.array([18, 33], dtype=np.int32)
+THREAT_HANGING = np.array([33, 17], dtype=np.int32)
+THREAT_RESTRICTED_PIECE = np.array([3, 3], dtype=np.int32)
+THREAT_PAWN_PUSH = np.array([23, 19], dtype=np.int32)
+KING_PROTECTOR = np.array([3, 1], dtype=np.int32)
+MINOR_BEHIND_PAWN = np.array([6, 20], dtype=np.int32)
+BISHOP_PAWNS_PENALTY = np.array([0, 3], dtype=np.int32)
+BISHOP_PAWNS_CENTER_BLOCKED_FACTOR = 1
+TRAPPED_ROOK = np.array([12, -1], dtype=np.int32)
+LONG_DIAGONAL_BISHOP = np.array([22, 8], dtype=np.int32)
+ROOK_ON_QUEEN_FILE = np.array([3, 3], dtype=np.int32)
+WEAK_QUEEN = np.array([24, 2], dtype=np.int32)
 SCALE_FACTOR_NORMAL = 64
 SCALE_FACTOR_DRAW = 0
-SCALE_FACTOR_OCB_ONE_PAWN = 16
-SCALE_FACTOR_OCB_TWO_PAWNS = 32
-SCALE_FACTOR_OCB_MULTIPLE_PAWNS = 48
-
-# =============================================================================
+IMBALANCE_QUADRATIC_OURS = np.array([
+    [1221, 0, 0, 0, 0, 0],
+    [26, 12, 0, 0, 0, 0],
+    [34, 160, -53, 0, 0, 0],
+    [0, 66, 4, 0, 0, 0],
+    [-23, -6, 47, 109, -160, 0],
+    [-208, 22, 132, 149, -121, -4],
+], dtype=np.int32)
+IMBALANCE_QUADRATIC_THEIRS = np.array([
+    [0, 0, 0, 0, 0, 0],
+    [41, 0, 0, 0, 0, 0],
+    [10, 109, 0, 0, 0, 0],
+    [60, 89, 44, 0, 0, 0],
+    [49, 69, 27, -23, 0, 0],
+    [100, 187, -40, 163, 430, 0],
+], dtype=np.int32)
+IMBALANCE_DIVISOR = 20
+IMBALANCE_SCALE_MG = 65
+IMBALANCE_SCALE_EG = 80
 # --- Search Constants / 搜尋常量 ---
-# =============================================================================
-
 INFINITY = 32000
 MATE_SCORE = 30000
 MAX_PLY = 128
 MATE_IN_MAX_PLY = MATE_SCORE - MAX_PLY
 VALUE_KNOWN_WIN = 10000
 NO_MOVE = np.uint16(0)
-
-# Move Ordering Bonuses
 SCORE_TT_MOVE = 100000
-SCORE_GOOD_CAPTURE_BONUS = 20000
-SCORE_KILLER_1 = 15000
-SCORE_KILLER_2 = 14000
-SCORE_COUNTER_MOVE = 10000
-SCORE_BAD_CAPTURE_PENALTY = -5000
 GOOD_QUIET_THRESHOLD = -1200
-
-# Contempt Factor: Score penalty for draws when the engine is winning.
-# This encourages the engine to prefer winning lines over draws.
-CONTEMPT = 20 # centipawns
-
-PAWN_PUSH_RANK_BONUS = 2000
-PAWN_PUSH_ATTACK_BONUS = 3000
-KING_TROPISM_BONUS = 2500 # Bonus for improving king tropism
-KING_ATTACK_BONUS = 2000 # Bonus for quiet moves attacking the opponent's King zone
-ROOK_QUEEN_BATTERY_BONUS = 5000 # Bonus for Rook moving to same file/rank as Queen
-
-# History Heuristics Constants
-MAX_HISTORY = 16384 # Max value for history table to prevent overflow and saturation
+CAPTURE_ORDER_VICTIM_MULT = 14
+CAPTURE_ORDER_AGGRESSOR_MULT = 0
+CAPTURE_GOOD_SEE_DIV = 50
+QS_EVASION_CAPTURE_BUCKET = 20000
+QS_EVASION_QUIET_CLAMP = 5000
 HISTORY_MAX_MAIN = 16384
-HISTORY_MAX_BUTTERFLY = 16384
-HISTORY_MAX_CAPTURE = 16384
-HISTORY_MAX_CONTINUATION = 16384
-HISTORY_MAX_PAWN = 8192
-
+HISTORY_MAX_BUTTERFLY = 12288
+HISTORY_MAX_CAPTURE = 10240
+HISTORY_MAX_CONTINUATION = 12288
+HISTORY_MAX_PAWN = 4096
 PAWN_HISTORY_SIZE = 8192
 PAWN_HISTORY_MASK = 8191
-
-# 50-move rule constants
 FIFTY_MOVE_RULE_LIMIT = 100
 FIFTY_MOVE_SCALE_THRESHOLD = 80
 FIFTY_MOVE_MAX_SCALE = 256
-
-# History tuning in Search
-SEE_HISTORY_DIVISOR = 512
-LMR_HISTORY_DIVISOR = 10240
-
-# History Score Weighting in LMR (must be int)
-HISTORY_WEIGHT_MAIN = 2
-HISTORY_WEIGHT_CONT_1 = 4
+EVAL_RULE50_DAMPING_DIV = 199
+ORDERING_WEIGHT_MAIN = 3
+ORDERING_WEIGHT_PAWN = 2
+ORDERING_WEIGHT_BUTTERFLY = 1
+ORDERING_WEIGHT_CONT_1 = 5
+ORDERING_WEIGHT_CONT_2 = 2
+ORDERING_WEIGHT_CONT_3 = 1
+ORDERING_WEIGHT_CONT_4 = 2
+ORDERING_WEIGHT_CONT_5 = 1
+HISTORY_WEIGHT_MAIN = 3
+HISTORY_WEIGHT_CONT_1 = 5
 HISTORY_WEIGHT_CONT_2 = 2
+HISTORY_WEIGHT_CONT_3 = 1
 HISTORY_WEIGHT_CONT_4 = 2
-
+HISTORY_WEIGHT_CONT_5 = 1
+HISTORY_PRUNE_CONT1_FLOOR = -4096
+LOW_PLY_HISTORY_SIZE = 5
+LOW_PLY_HISTORY_MOVE_SLOTS = 4096
+LOW_PLY_HISTORY_MASK = 4095
+LOW_PLY_HISTORY_MAX = 7183
+HISTORY_QUIET_MALUS_SCALE_NUM = 956
+HISTORY_QUIET_MALUS_SCALE_DEN = 1024
+HISTORY_QUIET_MALUS_DECAY_NUM = 964
+HISTORY_QUIET_MALUS_DECAY_DEN = 1024
+HISTORY_PAWN_BONUS_NUM = 1038
+HISTORY_PAWN_MALUS_NUM = 525
+HISTORY_PAWN_SCALE_DEN = 1024
+HISTORY_PAWN_MALUS_THRESHOLD = -7
+HISTORY_LPH_SCALE_NUM = 663
+HISTORY_LPH_SCALE_DEN = 1024
+HISTORY_AGE_MAIN_NUM = 729
+HISTORY_AGE_MAIN_DEN = 1024
+LOW_PLY_HISTORY_AGE_RESET = 0
+CHECK_BONUS = 20000
+CHECK_SEE_THRESHOLD = -84
+ENABLE_CHECK_SEE_GATE = True
+PRUNING_HISTORY_THRESHOLD = -7000
+ENABLE_CONTINUATION_HISTORY_PRUNING = True
+PRUNING_CONTINUATION_THRESHOLD = -1400
 CORRECTION_HISTORY_SIZE = 16384
 CORRECTION_HISTORY_MASK = 16383
+CORRECTION_COLOR_SIZE = 32768
+CORRECTION_COLOR_MASK = 16383
+CORRECTION_COLOR_SHIFT = 14
 CORRECTION_HISTORY_LIMIT = 1024
 CORRECTION_HISTORY_DIVISOR = 131072
 CORRECTION_HISTORY_PAWN_WEIGHT = 11433
 CORRECTION_HISTORY_MINOR_WEIGHT = 8823
 CORRECTION_HISTORY_NON_PAWN_WEIGHT = 12749
 CORRECTION_HISTORY_UPDATE_DEPTH = 4
+CORRECTION_HISTORY_CNTCV_FALLBACK = 0
+CORRECTION_HISTORY_OUTER_SCALE = 1024
 SCORE_MIN = -30000
 SCORE_MAX = 30000
-CONTINUATION_HISTORY_FACTOR = 4
-
-# Special value to indicate that the search was stopped due to timeout
-# 特殊值，表示搜尋因超時而停止
-STOP_SEARCH_FLAG = 66666
-
 PAWN_KEY_INDEX = 5
 MINOR_KEY_INDEX = 6
 NON_PAWN_KEY_WHITE_INDEX = 7
 NON_PAWN_KEY_BLACK_INDEX = 8
+PSQT_SCORE_INDEX = 9
+MAILBOX_OFFSET_U64 = 10
+GAME_STATE_LEN = 18
+MATERIAL_TABLE_SIZE = 8192
+MATERIAL_TABLE_MASK = np.uint64(8191)
+ASPIRATION_WINDOW_MIN = 10
+ASPIRATION_WINDOW_BASE = 14
+ASPIRATION_WINDOW_SCALE_DIV = 120
+ASPIRATION_WINDOW_GROW_NUM = 47
+ASPIRATION_EMA_SCALE = 32
+ASPIRATION_EMA_CHI_NUM = 3
+ASPIRATION_EMA_CHI_DEN = 2
+ASPIRATION_EMA_MIN_WEIGHT = 12
+ASPIRATION_EMA_MAX_WEIGHT = 24
+ENABLE_DELTA_PRUNING = True
+LMR_TABLE_SCALE_PERCENT = 113
+LMR_NOT_IMP_NUM = 205
+ENABLE_IIR = True
+ENABLE_SINGULAR_EXTENSIONS = True
+ENABLE_MATE_DISTANCE_PRUNING = True
+MIN_SINGULAR_DEPTH = 9
+SINGULAR_DOUBLE_EXT_MULTIPLIER = 2
+ENABLE_HISTORY_PRUNING = True
+PRUNING_SHALLOW_DEPTH = 12
+PRUNING_CAPTURE_SEE_MARGIN = -97
+PRUNING_QUIET_SEE_MARGIN = -36
+ENABLE_HIST_LMR_DEPTH_PRUNING = True
+ENABLE_CAPTURE_FUTILITY = True
+CAP_FP_MAX_LMR_DEPTH = 6
+CAP_FP_BASE = 110
+CAP_FP_LMR_MULT = 100
+CAP_FP_CAPTHIST_NUM = 131
+CAP_FP_CAPTHIST_DEN = 1024
+CAP_SEE_CAPTHIST_NUM = 37
+CAP_SEE_CAPTHIST_DEN = 1024
+MAX_QUIESCENCE_DEPTH = 32
+RAZORING_MAX_DEPTH = 3
+RAZORING_COEFF = 506
+FP_BASE = 165
+FP_MULTIPLIER = 96
+RFP_MAX_DEPTH = 16
+RFP_BASE_MULT = 150
+RFP_NO_TT_PENALTY = -20
+RFP_SCORE_BETA_WEIGHT = 412
+NMP_MIN_SIDE_NON_PAWNS = 1
+NMP_VERIFICATION_DEPTH = 16
+PROBCUT_STYLE_MODE = 0
+LMR_MIN_DEPTH = 3
+LMR_MIN_QUIET_MOVE_INDEX = 2
+LMP_MOVE_COUNT = np.array([0 if d == 0 else max(1, (6 + d * d) // 2 - 1) for d in range(MAX_PLY)], dtype=np.int32)
+LMP_SCALE_PERCENT = 165
+REDUCTIONS = np.zeros(256, dtype=np.int32)
 
-# --- Aspiration Windows / 期望窗口 ---
-ASPIRATION_WINDOW_SIZE = 32 # centipawns (H8: tightened from 100 to detect score instability)
+for i in range(1, 256):
+    REDUCTIONS[i] = int(24.8 * math.log(i))
 
-# --- Pruning Techniques / 剪枝技術 ---
-# Master switches for new pruning techniques / 新剪枝技術的總開關
-ENABLE_LMP = True           # Late Move Pruning
-ENABLE_PROBCUT = True       # ProbCut
-ENABLE_DELTA_PRUNING = True # Delta Pruning in Quiescence Search
-ENABLE_IIR = True           # Internal Iterative Reduction (Replaces old IID)
-ENABLE_SINGULAR_EXTENSIONS = True # Singular Extensions
-ENABLE_MATE_DISTANCE_PRUNING = True # Mate Distance Pruning
-ENABLE_MULTICUT = False  # Multi-Cut Pruning (disabled — causes regression, needs redesign)
-
-# Multi-Cut Parameters
-MULTICUT_MIN_DEPTH = 5  # Only apply Multi-Cut at this depth or higher
-MULTICUT_M = 3          # Number of fail-highs required to trigger prune
-MULTICUT_C = 6          # Number of moves to probe
-
-
-# IID and Singular Extension Parameters
-MIN_SINGULAR_DEPTH = 6
-SINGULAR_EXTENSION_MARGIN = 190 # centipawns
-
-# NEW: Pruning Switches (based on Stockfish Analysis)
-ENABLE_SHALLOW_SEE_PRUNING = True  # Enable SEE pruning for captures/quiets at shallow depth
-ENABLE_HISTORY_PRUNING = True      # Enable pruning based on History Score
-
-# NEW: Pruning Parameters (Tightened for Performance/Strength Balance)
-PRUNING_SHALLOW_DEPTH = 12         # Prune moves only if depth is below this (was 8)
-PRUNING_CAPTURE_SEE_MARGIN = -185 # Stockfish dynamic margin: -185 * depth
-PRUNING_QUIET_SEE_MARGIN = -25    # Stockfish dynamic margin: -25 * depth^2
-PRUNING_HISTORY_THRESHOLD = -1000 # Adjusted from -1000 to match V2 linear history scale
-
-# Master switches for existing pruning techniques / 現有剪枝技術的總開關
-ENABLE_NMP = True           # Null Move Pruning
-ENABLE_RAZORING = True      # Razoring
-ENABLE_FP = True            # Futility Pruning
-ENABLE_RFP = True           # Reverse Futility Pruning
-ENABLE_LMR = True           # Late Move Reductions
-
-NULL_MOVE_REDUCTION = 2
-MAX_QUIESCENCE_DEPTH = 12
-
-# Razoring
-RAZORING_MARGIN = 760 # Tightened from 700
-
-# Futility Pruning
-FP_BASE = 254      # 增加邊際
-FP_MULTIPLIER = 254 # 增加邊際
-
-# Reverse Futility Pruning
-RFP_MAX_DEPTH = 6            # 降低深度限制增加安全性
-RFP_BASE_MULT = 254           # 增加邊際
-RFP_NO_TT_PENALTY = 50       # Extra margin multiplier if TT info is missing
-
-NMP_STATIC_MARGIN = 190
-NMP_MIN_SIDE_NON_PAWNS = 2
-LOW_MATERIAL_PRUNING_PIECE_COUNT = 7
-
-# Late Move Reductions (LMR)
-LMR_MIN_DEPTH = 4           # 延後 LMR
-LMR_MIN_QUIET_MOVE_INDEX = 4 # 延後 LMR
-LMR_REDUCTION = 1           # Depth reduction for LMR / LMR 的深度減少值
-
-# Late Move Pruning (LMP) - Prune moves after a certain number of quiet moves have been searched
-# 晚期移動剪枝（LMP） - 在搜尋了一定數量的寧靜步後剪枝
-LMP_MOVE_COUNT = np.array([
-    0 if d == 0 else 3 + 2 * d * d for d in range(8)
-], dtype=np.int32)
-
-# LMR Table (Precomputed)
-# A1: Formula tuned — divisor 2.25→2.0, offset 0.5→0.77 (matching modern Stockfish)
-# Using 256 as max move count (enough for almost all positions)
-LMR_TABLE = np.zeros((MAX_PLY, 256), dtype=np.int32)
-for d in range(MAX_PLY):
-    for mc in range(256):
-        if d < 2 or mc < 2:
-            LMR_TABLE[d, mc] = 0
-        else:
-            LMR_TABLE[d, mc] = int(0.77 + math.log(d) * math.log(mc) / 2.0)
-
-
-# ProbCut
-PROBCUT_R = 4
-PROBCUT_MARGIN = 190 # centipawns
-
-# Delta Pruning
-DELTA_PRUNING_MARGIN = 508
-
-# --- Static Exchange Evaluation (SEE) Threshold / SEE 閾值 ---
-SEE_THRESHOLD = 0  # centipawns (H6: tightened from -200, only search non-losing captures in QSearch)
-ENABLE_SEE_IN_QUIESCENCE = True # Master switch to enable/disable SEE in quiescence search / 啟用/禁用靜態搜尋中 SEE 的總開關
-
-# =============================================================================
-# --- Bitboard Utilities Constants / 位元棋盤工具常量 ---
-# =============================================================================
-
+LMR_BASE_OFFSET = 432
+LMR_TTPV_INCREASE = 768
+LMR_TTPV_DECREASE_BASE = 2048
+LMR_TTPV_PV_BONUS = 768
+LMR_CUTNODE_BONUS = 1833
+LMR_TTCAPTURE_BONUS = 1207
+LMR_BAD_CAPTURE_BONUS = 1046
+LMR_GOOD_CAPTURE_RELIEF = 1030
+LMR_KILLER_COUNTER_RELIEF = 1024
+LMR_MOVECOUNT_FACTOR = 27
+LMR_HISTORY_SCALE = 198
+LMR_CUTOFF_CNT_BASE = 128
+LMR_CUTOFF_CNT_EXTRA = 512
+LMR_ALLNODE_EXTRA = 512
+LMR_TTMOVE_REDUCTION = 1024
+LMR_NO_TTMOVE_BONUS = 1068
+LMR_CORRECTION_DIVISOR = 32768
+LMR_ALLNODE_SCALE_NUM = 260
+LMR_ALLNODE_SCALE_DENOM_BASE = 256
+LMR_ALLNODE_SCALE_DENOM_OFFSET = 305
+PROBCUT_MARGIN = 170
+PROBCUT_R_IMPROVING = 5
+PROBCUT_R_NOT_IMPROVING = 3
+PROBCUT_SF_BASE = 189
+PROBCUT_SF_IMPROVING = 45
+ENABLE_PROBCUT_TT_SHORTCUT = True
+PROBCUT_TT_SHORTCUT_MARGIN = 290
+DELTA_PRUNING_MARGIN = 365
+QS_MOVE_COUNT_LIMIT = 2
+QS_SEE_THRESHOLD = -86
+ENABLE_SEE_IN_QUIESCENCE = True
+HCE_SCALE_NUM = 78
+HCE_SCALE_DEN = 100
+HINDSIGHT_REDUCE_MIN_PRIOR = 3
+HINDSIGHT_INCREASE_MIN_PRIOR = 2
+HINDSIGHT_EVAL_SUM_MARGIN = 200
+DISSONANCE_TT_DEPTH_SLACK = 2
+FP_DISSONANCE_THRESHOLD = 190
+FULL_EVAL_KNOWN_WIN_MARGIN = 500
+TT_CUTOFF_HALFMOVE_MAX = 96
+TT_CONSISTENCY_MIN_DEPTH = 4
+TT_DEEP_VERIFY_DEPTH = 7
+TT_PENALIZE_MIN_DEPTH = 5
+HISTORY_BONUS_SCALE = 137
+HISTORY_BONUS_CAP = 2026
+HISTORY_MALUS_CAP = 1500
+HISTORY_NODE_WIDTH_DIV = 256
+CAPTURE_MALUS_SCALE_NUM = 1126
+CAPTURE_MALUS_SCALE_DEN = 1024
+FAIL_LOW_MIN_LEGAL_MOVES = 4
+TT_CUT_PRIOR_QUIET_MALUS = 1100
+TT_CUT_PRIOR_QUIET_MAX_MC = 5
+QUIET_ORDER_KILLER_1 = 400000
+QUIET_ORDER_COUNTER = 300000
+LPH_ORDER_SCALE = 8
+QUIET_THREAT_BY_LESSER_MULT = 45
+PRIOR_CAPTURE_FAIL_LOW_BONUS = 560
+NMP_MIN_DEPTH = 1
+NMP_BETA_FLOOR = -960
+NMP_BASE = 230
+NMP_DEPTH_COEF = 12
+NMP_IMP_COEF = 45
+NMP_EVAL_MARGIN_DIV = 155
+NMP_EVAL_MARGIN_MAX = 4
+NMP_R_BASE = 7
+NMP_R_DIV = 3
+IIR_MIN_DEPTH = 4
+FP_MAX_DEPTH = 6
+FP_MAX_LMR_DEPTH = 12
+STEP15_TTPV_REDUCTION = 929
+LMP_MIN_LIMIT = 2
+STOP_CHECK_MASK = 4095
+SINGULAR_TT_DEPTH_SLACK = 3
+SINGULAR_MARGIN_BASE = 58
+SINGULAR_TTPV_BONUS = 65
+SINGULAR_MARGIN_DIV = 64
+SINGULAR_DOUBLE_EXT_MIN_DEPTH = 10
+LMR_REDUCTION_BASE_ADD = 1027
+LMR_NOT_IMP_DEN = 512
+LMR_TT_SCORE_GT_ALPHA = 838
+LMR_TT_DEPTH_GE = 923
+LMR_TT_DEPTH_GE_CUT = 955
+LMR_ADVANCED_PAWN_RELIEF = 1536
+LMR_ADVANCED_PAWN_WHITE_RANK = 5
+LMR_ADVANCED_PAWN_BLACK_RANK = 2
+LMR_TTMOVE_CUTNODE_EXTRA = 150
+LMR_R_FLOOR = -10
+LMR_D_MAX_EXTRA = 2
+LMR_CAPTURE_VICTIM_SCALE = 796
+LMR_CAPTURE_VICTIM_DIV = 128
+LMR_STAT_SCORE_DIV = 3900
+LMR_DIVISOR_MIN_DEPTH = 10
+LMR_DIVISOR_DEPTH_STEP = 128
+LMR_RESEARCH_DEEPER_MARGIN = 26
+LMR_RESEARCH_SHALLOWER_MARGIN = 15
+QS_SMOOTH_DIV = 1024
+QS_STANDPAT_SMOOTH_A = 625
+QS_STANDPAT_SMOOTH_B = QS_SMOOTH_DIV - QS_STANDPAT_SMOOTH_A
+QS_FAILHIGH_SMOOTH_A = 481
+QS_FAILHIGH_SMOOTH_B = QS_SMOOTH_DIV - QS_FAILHIGH_SMOOTH_A
+CORRECTION_CNTCV_WEIGHT = 10000
+CORRECTION_BONUS_HAS_MOVE_DIV = 10
+CORRECTION_BONUS_NO_MOVE_DIV = 7
+CORRECTION_MINOR_SCALE_NUM = 170
+CORRECTION_MINOR_SCALE_DEN = 128
+CORRECTION_NP_SCALE_NUM = 195
+CORRECTION_NP_SCALE_DEN = 128
+CORRECTION_CONT_2PLY_NUM = 156
+CORRECTION_CONT_4PLY_NUM = 78
+CORRECTION_CONT_SCALE_DEN = 128
 BB_SQUARES = np.array([np.uint64(1) << i for i in range(64)], dtype=np.uint64)
-"""
-位元棋盤陣列，其中每個位元棋盤在對應的方格索引處設置了一個位元。
-"""
+RANK_MASKS = np.array([np.uint64(255) << np.uint64(i * 8) for i in range(8)], dtype=np.uint64)
+DARK_SQUARES = np.uint64(12273903644374837845)
+LIGHT_SQUARES = np.uint64(6172840429334713770)
+TT_SIZE_MB = 512
+BACKWARD_PAWN_PENALTY = np.array([0, 0], dtype=np.int32)
+NOT_A_FILE = ~np.uint64(72340172838076673)
+NOT_H_FILE = ~np.uint64(9259542123273814144)
+QUEEN_SIDE_BB = np.uint64(1085102592571150095)
+KING_SIDE_BB = np.uint64(17361641481138401520)
+KING_FLANKS = np.array([
+    np.uint64(506381209866536711), np.uint64(1085102592571150095), np.uint64(1085102592571150095), np.uint64(4340410370284600380), np.uint64(4340410370284600380), np.uint64(17361641481138401520), np.uint64(17361641481138401520), np.uint64(16204198715729174752),
+], dtype=np.uint64)
 
-# Rank Masks / 橫排掩碼
-RANK_MASKS = np.array([np.uint64(0xFF) << np.uint64(i * 8) for i in range(8)], dtype=np.uint64)
+# ---------------------------------------------------------------------------
+# Runtime SearchContext.tune[] slot indices (50 slots: 0..49)
+# ---------------------------------------------------------------------------
+TUNE_RFP_MULT = 0
+TUNE_RAZOR_COEFF = 1
+TUNE_FP_BASE = 2
+TUNE_FP_MULT = 3
+TUNE_SEE_CAP_MARGIN = 4
+TUNE_SEE_QUIET_MARGIN = 5
+TUNE_LMR_BASE_OFFSET = 6
+TUNE_LMR_HIST_SCALE = 7
+TUNE_DELTA_MARGIN = 8
+TUNE_PROBCUT_MARGIN = 9
+TUNE_BAD_CAP_BONUS = 10
+TUNE_GOOD_CAP_RELIEF = 11
+TUNE_LMP_SCALE = 12
+TUNE_KILLER_RELIEF = 13
+TUNE_QS_SEE = 14
+TUNE_LMR_CUTNODE = 15
+TUNE_LMR_NO_TTMOVE = 16
+TUNE_LMR_TTCAP = 17
+TUNE_LMR_MC_FACTOR = 18
+TUNE_LMR_TTMOVE_RED = 19
+TUNE_NMP_EVAL_DIV = 20
+TUNE_SINGULAR_MARGIN_BASE = 21
+TUNE_SINGULAR_TTPV_BONUS = 22
+TUNE_PROBCUT_STYLE = 23
+TUNE_LMR_TABLE_SCALE = 24
+TUNE_LMR_NOT_IMP = 25
+TUNE_NMP_BASE = 26
+TUNE_NMP_DEPTH_COEF = 27
+TUNE_NMP_IMP_COEF = 28
+TUNE_RFP_BLEND_BETA = 29
+TUNE_NMP_R_BASE = 30
+TUNE_NMP_R_DIV = 31
+TUNE_NMP_VERIFY_DEPTH = 32
+TUNE_CONT_PRUNE_THR = 33
+TUNE_HIST_BONUS_SCALE = 34
+TUNE_HIST_BONUS_CAP = 35
+TUNE_HIST_MALUS_CAP = 36
+TUNE_ORDER_KILLER_1 = 37
+TUNE_ORDER_COUNTER = 38
+TUNE_HIST_MALUS_DECAY = 39
+TUNE_LMR_DIV_STEP = 40
+TUNE_HIST_MALUS_SCALE = 41
+TUNE_CHECK_SEE_THR = 42
+TUNE_CAP_SEE_HIST_NUM = 43
+TUNE_RFP_MAX_DEPTH = 44
+TUNE_RFP_NO_TT_PENALTY = 45
+TUNE_HIST_PRUNE_THR = 46
+TUNE_LMR_TTPV_DEC_BASE = 47
+TUNE_LMR_TTPV_PV_BONUS = 48
+TUNE_STEP15_TTPV_RED = 49
+TUNE_SIZE = 50
 
-# De Bruijn sequence for fast bit scanning / 用於快速位掃描的 De Bruijn 序列
-DE_BRUIJN_SEQUENCE = np.uint64(0x03f79d71b4cb0a89)
 
-# Lookup table for mapping the De Bruijn hash to a square index (0-63)
-# 將 De Bruijn 哈希映射到方格索引（0-63）的查找表
-DE_BRUIJN_INDEX = np.array([
-     0,  1, 48,  2, 57, 49, 28,  3,
-    61, 58, 50, 42, 38, 29, 17,  4,
-    62, 55, 59, 36, 53, 51, 43, 22,
-    45, 39, 33, 30, 24, 18, 12,  5,
-    63, 47, 56, 27, 60, 41, 37, 16,
-    54, 35, 52, 21, 44, 32, 23, 11,
-    46, 26, 40, 15, 34, 20, 31, 10,
-    25, 14, 19,  9, 13,  8,  7,  6
-], dtype=np.int32)
-
-
-# =============================================================================
-# --- Transposition Table Constants / 置換表常量 ---
-# =============================================================================
-
-TT_SIZE_MB = 256
-
-# --- Backward Pawns / 後兵 ---
-# Penalty for a backward pawn.
-# 後兵的懲罰。
-# Negative values, applied with += (consistent with ISOLATED_PAWN_PENALTY and DOUBLED_PAWN_PENALTY)
-BACKWARD_PAWN_PENALTY = np.array([-10, -25], dtype=np.int32) # MG, EG
-
-# File constants
-NOT_A_FILE = ~np.uint64(0x0101010101010101)
-NOT_H_FILE = ~np.uint64(0x8080808080808080)
-
+def default_search_tune_array() -> np.ndarray:
+    """Return a contiguous int32 array initialized to default search constants."""
+    arr = np.empty(TUNE_SIZE, dtype=np.int32)
+    arr[TUNE_RFP_MULT] = RFP_BASE_MULT
+    arr[TUNE_RAZOR_COEFF] = RAZORING_COEFF
+    arr[TUNE_FP_BASE] = FP_BASE
+    arr[TUNE_FP_MULT] = FP_MULTIPLIER
+    arr[TUNE_SEE_CAP_MARGIN] = PRUNING_CAPTURE_SEE_MARGIN
+    arr[TUNE_SEE_QUIET_MARGIN] = PRUNING_QUIET_SEE_MARGIN
+    arr[TUNE_LMR_BASE_OFFSET] = LMR_BASE_OFFSET
+    arr[TUNE_LMR_HIST_SCALE] = LMR_HISTORY_SCALE
+    arr[TUNE_DELTA_MARGIN] = DELTA_PRUNING_MARGIN
+    arr[TUNE_PROBCUT_MARGIN] = PROBCUT_MARGIN
+    arr[TUNE_BAD_CAP_BONUS] = LMR_BAD_CAPTURE_BONUS
+    arr[TUNE_GOOD_CAP_RELIEF] = LMR_GOOD_CAPTURE_RELIEF
+    arr[TUNE_LMP_SCALE] = LMP_SCALE_PERCENT
+    arr[TUNE_KILLER_RELIEF] = LMR_KILLER_COUNTER_RELIEF
+    arr[TUNE_QS_SEE] = QS_SEE_THRESHOLD
+    arr[TUNE_LMR_CUTNODE] = LMR_CUTNODE_BONUS
+    arr[TUNE_LMR_NO_TTMOVE] = LMR_NO_TTMOVE_BONUS
+    arr[TUNE_LMR_TTCAP] = LMR_TTCAPTURE_BONUS
+    arr[TUNE_LMR_MC_FACTOR] = LMR_MOVECOUNT_FACTOR
+    arr[TUNE_LMR_TTMOVE_RED] = LMR_TTMOVE_REDUCTION
+    arr[TUNE_NMP_EVAL_DIV] = NMP_EVAL_MARGIN_DIV
+    arr[TUNE_SINGULAR_MARGIN_BASE] = SINGULAR_MARGIN_BASE
+    arr[TUNE_SINGULAR_TTPV_BONUS] = SINGULAR_TTPV_BONUS
+    arr[TUNE_PROBCUT_STYLE] = PROBCUT_STYLE_MODE
+    arr[TUNE_LMR_TABLE_SCALE] = LMR_TABLE_SCALE_PERCENT
+    arr[TUNE_LMR_NOT_IMP] = LMR_NOT_IMP_NUM
+    arr[TUNE_NMP_BASE] = NMP_BASE
+    arr[TUNE_NMP_DEPTH_COEF] = NMP_DEPTH_COEF
+    arr[TUNE_NMP_IMP_COEF] = NMP_IMP_COEF
+    arr[TUNE_RFP_BLEND_BETA] = RFP_SCORE_BETA_WEIGHT
+    arr[TUNE_NMP_R_BASE] = NMP_R_BASE
+    arr[TUNE_NMP_R_DIV] = NMP_R_DIV
+    arr[TUNE_NMP_VERIFY_DEPTH] = NMP_VERIFICATION_DEPTH
+    arr[TUNE_CONT_PRUNE_THR] = PRUNING_CONTINUATION_THRESHOLD
+    arr[TUNE_HIST_BONUS_SCALE] = HISTORY_BONUS_SCALE
+    arr[TUNE_HIST_BONUS_CAP] = HISTORY_BONUS_CAP
+    arr[TUNE_HIST_MALUS_CAP] = HISTORY_MALUS_CAP
+    arr[TUNE_ORDER_KILLER_1] = QUIET_ORDER_KILLER_1
+    arr[TUNE_ORDER_COUNTER] = QUIET_ORDER_COUNTER
+    arr[TUNE_HIST_MALUS_DECAY] = HISTORY_QUIET_MALUS_DECAY_NUM
+    arr[TUNE_LMR_DIV_STEP] = LMR_DIVISOR_DEPTH_STEP
+    arr[TUNE_HIST_MALUS_SCALE] = HISTORY_QUIET_MALUS_SCALE_NUM
+    arr[TUNE_CHECK_SEE_THR] = CHECK_SEE_THRESHOLD
+    arr[TUNE_CAP_SEE_HIST_NUM] = CAP_SEE_CAPTHIST_NUM
+    arr[TUNE_RFP_MAX_DEPTH] = RFP_MAX_DEPTH
+    arr[TUNE_RFP_NO_TT_PENALTY] = RFP_NO_TT_PENALTY
+    arr[TUNE_HIST_PRUNE_THR] = PRUNING_HISTORY_THRESHOLD
+    arr[TUNE_LMR_TTPV_DEC_BASE] = LMR_TTPV_DECREASE_BASE
+    arr[TUNE_LMR_TTPV_PV_BONUS] = LMR_TTPV_PV_BONUS
+    arr[TUNE_STEP15_TTPV_RED] = STEP15_TTPV_REDUCTION
+    return arr

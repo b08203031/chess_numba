@@ -8,22 +8,31 @@ class TestNodeLimitReset(unittest.TestCase):
             source = Path(filename).read_text(encoding='utf-8')
             reset = 'nodes_searched_array[0] = np.uint64(0)'
             self.assertGreaterEqual(source.count(reset), 2, filename)
-        classical = Path('chess_engine/classical/search.py').read_text(encoding='utf-8')
-        nnue = Path('chess_engine/nnue/search.py').read_text(encoding='utf-8')
-        self.assertIn('Fixed-node stopping is', classical)
-        self.assertIn('checked directly in JIT through nodes_searched_array[1].', classical)
-        self.assertIn('current root/depth', nnue)
-        self.assertIn('iteration.', nnue)
+            self.assertIn('Fixed-node stopping is', source, filename)
+            self.assertIn('checked directly in JIT through nodes_searched_array[1].', source, filename)
 
     def test_classical_return_keeps_search_and_qnodes_separate(self):
-        source = Path('chess_engine/classical/search.py').read_text(encoding='utf-8')
-        self.assertIn('total_search_nodes += res[2]', source)
-        self.assertIn(
-            'return (final_best_move, last_score, total_search_nodes, total_q_nodes,',
-            source,
-        )
-        self.assertIn('Preserve completed child telemetry even when the timer fired', source)
-        self.assertIn('Count the child before propagating a stop.', source)
+        for filename in ('chess_engine/classical/search.py', 'chess_engine/nnue/search.py'):
+            source = Path(filename).read_text(encoding='utf-8')
+            self.assertIn('total_search_nodes += res[2]', source, filename)
+            self.assertIn(
+                'return (final_best_move, last_score, total_search_nodes, total_q_nodes,',
+                source,
+                filename,
+            )
+            self.assertEqual(
+                source.count('q_nodes += child_q_nodes\n        if stop_ptr[0] != 0:'),
+                2,
+                filename,
+            )
+            self.assertIn(
+                'nodes_searched += child_nodes\n'
+                '        quiescence_nodes += child_q_nodes\n'
+                '        tt_hits += child_tt_hits\n'
+                '        if stop_ptr[0] != 0:',
+                source,
+                filename,
+            )
 
     def test_classical_stop_check_cadence_is_bounded_for_100k_searches(self):
         constants = Path('chess_engine/classical/constants.py').read_text(encoding='utf-8')

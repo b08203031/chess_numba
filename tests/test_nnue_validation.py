@@ -1,381 +1,330 @@
-import unittest
-import numpy as np
+"""Comprehensive validation suite for the modernized SCReLU NNUE engine."""
+
 import os
-import sys
+import tempfile
+import unittest
 
-# Ensure project root is in path
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+import numpy as np
 
-# Import components to test
-from chess_engine.nnue.ml_eval.train import validate_dataset_schema
-from chess_engine.nnue.ml_eval.inference import (
-    _sf_hm_king_bucket,
-    nnue_forward_incremental,
-    init_accumulator,
-    update_accumulator,
-    get_bb_differences,
-    FC1_WEIGHT,
-    FC1_BIAS,
-    NUM_FEATURES,
-    PADDING_INDEX
+from chess_engine.nnue.board_operations import (
+    make_move_undo,
+    make_null_move_raw,
+    unmake_move_undo,
 )
+from chess_engine.nnue.constants import MAX_PLY, VALUE_KNOWN_WIN
+from chess_engine.nnue.core import generate_legal_moves
+from chess_engine.nnue.engine_types import (
+    RP_NNUE_FLAGS,
+    bind_network_to_context,
+    create_default_search_context,
+    reset_search_context,
+    undo_entry_dtype,
+)
+from chess_engine.nnue.evaluation import _evaluate_position_jit, evaluate_position
+from chess_engine.nnue.fen_parser import parse_fen
+from chess_engine.nnue.move import move_to_uci
+from chess_engine.nnue.nnue_net import (
+    NNUE_FLAG_HORIZONTAL_MIRROR,
+    STAGE2_LAYOUT32,
+    _call_init_root_sym,
+    create_fallback_network,
+    create_random_network,
+    evaluate_numpy_reference,
+    load_nnue_network,
+    nnue_forward_raw,
+    nnue_init_root_raw,
+    nnue_record_move_dirty_raw,
+    nnue_record_null_dirty_raw,
+    pack_bullet_quantised_bin,
+    save_nnue_network,
+)
+from chess_engine.nnue.search import iterative_deepening_search
+
+TEST_FENS = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+    "r2q1rk1/ppp2ppp/2n1bn2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQ1RK1 b - - 4 7",
+    "6k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1",
+    "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+    "3k4/8/8/8/8/8/4P3/3K4 w - - 0 1",
+    "4k3/8/8/8/8/8/4P3/4K3 b - - 0 1",
+    "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5",
+    "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+    "rn1qkbnr/ppp2ppp/3p4/4p3/2B1P1b1/5N2/PPPP1PPP/RNBQK2R w KQkq - 2 4",
+    "2rq1rk1/1b1nbppp/p2ppn2/1p6/3NP3/1BN1B3/PPP1QPPP/2RR2K1 w - - 6 12",
+    "r1b2rk1/2q1bppp/p2p1n2/np2p3/3PP3/1BN2N2/PP3PPP/R1BQR1K1 b - - 0 13",
+    "8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1",
+    "8/8/4kpp1/3p1b2/p6P/2B5/6P1/6K1 b - - 0 40",
+    "rnbqk2r/pppp1ppp/5n2/2b1p3/4P3/2N2N2/PPPP1PPP/R1BQKB1R b KQkq - 3 4",
+    "r3r1k1/pp3pbp/1qp3p1/2B5/2BP2b1/Q1n2N2/P4PPP/3R1RK1 w - - 0 17",
+    "4rrk1/ppq3pp/2p2n2/3p4/3P4/2NB2Q1/PPP3PP/R4RK1 w - - 2 18",
+    "1r3rk1/2p2ppp/p1n5/1p1pP3/3P4/P1P2N2/2Q2PPP/R3R1K1 b - - 0 19",
+    "k7/8/8/8/8/8/1Q6/K7 w - - 0 1",
+    "7k/8/8/8/8/8/6Q1/7K w - - 0 1",
+    "3rk3/8/8/8/8/8/8/3RK3 w - - 0 1",
+    "4rk2/8/8/8/8/8/8/4RK2 w - - 0 1",
+    "rnbqkb1r/pp1p1ppp/2p2n2/4p3/4P3/2N2N2/PPPP1PPP/R1BQKB1R w KQkq - 0 4",
+    "r1bqk2r/pp2bppp/2n1pn2/2pp4/3P4/2PBPN2/PP1N1PPP/R1BQK2R w KQkq - 2 7",
+    "r2q1rk1/pp2bppp/2n1bn2/3pp3/8/1P2PN2/PBPPBPPP/RN1Q1RK1 w - - 4 8",
+    "3r2k1/1p3ppp/p3p3/3q4/3P4/P3PN2/1P3PPP/2R3K1 b - - 0 22",
+]
+
+
+def _flip_fen_colors(fen: str) -> str:
+    """Vertically flip board and swap piece colors & side to move for Negamax symmetry tests."""
+    parts = fen.split()
+    ranks = parts[0].split("/")
+    flipped_ranks = [r.swapcase() for r in reversed(ranks)]
+    stm = "b" if parts[1] == "w" else "w"
+    return f"{'/'.join(flipped_ranks)} {stm} - - 0 1"
+
+
+def _eval_with_ctx(p_bbs, o_bbs, g_state, ctx, ply=0, refresh=True):
+    pb_p = np.int64(p_bbs.ctypes.data)
+    ob_p = np.int64(o_bbs.ctypes.data)
+    gs_p = np.int64(g_state.ctypes.data)
+    ctx_p = np.int64(ctx.raw_ptrs_addr)
+    if refresh:
+        nnue_init_root_raw(pb_p, ctx_p)
+        return int(nnue_forward_raw(pb_p, ob_p, gs_p, np.int32(0), ctx_p))
+    return int(nnue_forward_raw(pb_p, ob_p, gs_p, np.int32(ply), ctx_p))
+
 
 class TestNNUEValidation(unittest.TestCase):
+    def _assert_all_kernels_match(self, net):
+        ctx_simd = create_default_search_context(tt_mb=1, net=net, use_simd=True)
+        ctx_scalar = create_default_search_context(tt_mb=1, net=net, use_simd=False)
+        for fen in TEST_FENS:
+            p_bbs, o_bbs, g_state = parse_fen(fen)
+            np_cp = evaluate_numpy_reference(p_bbs, int(g_state[0]), net)
+            simd_cp = _eval_with_ctx(p_bbs, o_bbs, g_state, ctx_simd, refresh=True)
+            scalar_cp = _eval_with_ctx(p_bbs, o_bbs, g_state, ctx_scalar, refresh=True)
+            self.assertEqual(np_cp, scalar_cp, f"NumPy vs Scalar mismatch on {fen}")
+            self.assertEqual(simd_cp, scalar_cp, f"SIMD vs Scalar mismatch on {fen}")
 
-    def test_sign_aware_integer_division(self):
-        """1. Test sign-aware integer division truncation (trunc_toward_zero)"""
-        def trunc_div(x, d=41):
-            if x >= 0:
-                return x // d
-            return -((-x) // d)
-            
-        self.assertEqual(trunc_div(82), 2)
-        self.assertEqual(trunc_div(41), 1)
-        self.assertEqual(trunc_div(40), 0)
-        self.assertEqual(trunc_div(0), 0)
-        self.assertEqual(trunc_div(-40), 0)
-        self.assertEqual(trunc_div(-41), -1)
-        self.assertEqual(trunc_div(-82), -2)
+    def test_stage1_kernel_parity_exact(self):
+        net = create_random_network(input_buckets=1, hidden_size=256, output_buckets=8, flags=0, seed=101)
+        self._assert_all_kernels_match(net)
 
-    def test_piece_count_bucket_index_routing(self):
-        """2. Test piece count bucket index routing boundary cases"""
-        def get_bucket(pc):
-            b = (pc - 1) // 4
-            return max(0, min(7, b))
-            
-        self.assertEqual(get_bucket(2), 0)
-        self.assertEqual(get_bucket(4), 0)
-        self.assertEqual(get_bucket(5), 1)
-        self.assertEqual(get_bucket(8), 1)
-        self.assertEqual(get_bucket(9), 2)
-        self.assertEqual(get_bucket(28), 6)
-        self.assertEqual(get_bucket(29), 7)
-        self.assertEqual(get_bucket(32), 7)
+    def test_stage2_hm_kernel_parity_exact(self):
+        net = create_random_network(
+            input_buckets=10,
+            hidden_size=512,
+            output_buckets=8,
+            flags=NNUE_FLAG_HORIZONTAL_MIRROR,
+            layout32=STAGE2_LAYOUT32,
+            seed=202,
+        )
+        self._assert_all_kernels_match(net)
 
-    def test_dataset_schema_validator(self):
-        """3. Test dataset schema validator behavior with correct and malformed schemas"""
-        valid_data = {
-            'features_stm': np.zeros((10, 32), dtype=np.int32),
-            'features_nstm': np.zeros((10, 32), dtype=np.int32),
-            'targets': np.zeros(10, dtype=np.float32),
-            'piece_counts': np.full(10, 16, dtype=np.int8)
-        }
-        
-        # Should not raise any exception
-        validate_dataset_schema(valid_data, "dummy_valid")
-        
-        # Test missing key
-        invalid_missing = dict(valid_data)
-        del invalid_missing['piece_counts']
-        with self.assertRaises(ValueError):
-            validate_dataset_schema(invalid_missing, "dummy_missing")
-            
-        # Test shape inconsistency
-        invalid_shape = dict(valid_data)
-        invalid_shape['targets'] = np.zeros(9, dtype=np.float32)
-        with self.assertRaises(ValueError):
-            validate_dataset_schema(invalid_shape, "dummy_shape")
-            
-        # Test piece_counts out of range [2, 32]
-        invalid_pc = dict(valid_data)
-        invalid_pc['piece_counts'] = np.full(10, 1, dtype=np.int8)
-        with self.assertRaises(ValueError):
-            validate_dataset_schema(invalid_pc, "dummy_pc")
-            
-        # Test feature out of range [0, 22528]
-        invalid_features = dict(valid_data)
-        invalid_features['features_stm'] = np.full((10, 32), 22529, dtype=np.int32)
-        with self.assertRaises(ValueError):
-            validate_dataset_schema(invalid_features, "dummy_features")
+    def test_save_load_sha256_and_bullet_packer(self):
+        net1 = create_random_network(input_buckets=1, hidden_size=256, output_buckets=8, flags=0, seed=7)
+        net2 = create_random_network(
+            input_buckets=10,
+            hidden_size=512,
+            output_buckets=8,
+            flags=NNUE_FLAG_HORIZONTAL_MIRROR,
+            layout32=STAGE2_LAYOUT32,
+            seed=8,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = os.path.join(tmp, "net_s1.nnue")
+            save_nnue_network(p1, net1)
+            loaded1 = load_nnue_network(p1)
+            self.assertEqual(loaded1.sha256, net1.sha256)
+            self.assertTrue(np.array_equal(loaded1.l0w, net1.l0w))
+            self.assertTrue(np.array_equal(loaded1.l1w, net1.l1w))
 
-    def test_accumulator_differential_updates(self):
-        """4. Test accumulator state differential check: incremental vs full rebuilds"""
-        bbs = np.zeros(12, dtype=np.uint64)
-        bbs[5] = np.uint64(1 << 4)   # White King
-        bbs[11] = np.uint64(1 << 60) # Black King
-        bbs[0] = np.uint64(1 << 8)    # White Pawn on a2
-        
-        # Initial rebuild
-        stack_full = np.zeros((2, 2, 512), dtype=np.int32)
-        init_accumulator(bbs, stack_full)
-        
-        # Move White Pawn a2 -> a3 (8 -> 16)
-        bbs_new = np.copy(bbs)
-        bbs_new[0] = np.uint64(1 << 16)
-        
-        # Full rebuild of new state
-        stack_rebuild = np.zeros((2, 2, 512), dtype=np.int32)
-        init_accumulator(bbs_new, stack_rebuild)
-        
-        # Incremental update of new state from old
-        added, removed = get_bb_differences(bbs, bbs_new)
-        self.assertIn(0 * 64 + 16, added)
-        self.assertIn(0 * 64 + 8, removed)
-        
-        stack_inc = np.copy(stack_full)
-        update_accumulator(bbs_new, added, removed, 1, stack_inc)
-        
-        # Compare White accumulator (index 0) and Black accumulator (index 1)
-        np.testing.assert_array_equal(stack_rebuild[0, 0, :], stack_inc[1, 0, :])
-        np.testing.assert_array_equal(stack_rebuild[0, 1, :], stack_inc[1, 1, :])
+            # Tamper detection
+            with open(p1, "rb") as f:
+                tampered = bytearray(f.read())
+            tampered[-1] ^= 0x01
+            p_bad = os.path.join(tmp, "bad.nnue")
+            with open(p_bad, "wb") as f:
+                f.write(tampered)
+            with self.assertRaises(ValueError):
+                load_nnue_network(p_bad)
 
-    def test_king_bucket_mirroring(self):
-        """5. Test Stockfish HalfKAv2_hm king bucket horizontal mirroring"""
-        self.assertEqual(_sf_hm_king_bucket(4), 31)
-        self.assertEqual(_sf_hm_king_bucket(3), 31)
-        self.assertEqual(_sf_hm_king_bucket(2), _sf_hm_king_bucket(5))
-
-    def test_forward_pass_overflow_safety(self):
-        """6. Test forward pass safety with overflow mock weights"""
-        stack = np.zeros((1, 2, 512), dtype=np.int32)
-        stack[0, 0, :] = 32767
-        stack[0, 1, :] = 32767
-        
-        score = nnue_forward_incremental(0, 0, stack, 16)
-        self.assertTrue(isinstance(score, (int, np.integer)))
-
-    def test_converter_vs_inference_feature_consistency(self):
-        """7. Test feature index consistency between converter, inference, and train FEN mapper"""
-        # We need to import the converter functions
-        import sys
-        sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../tuner/nnue_pipeline")))
-        from convert_bullet_bin import get_halfka_indices_bullet, get_halfka_indices_bullet_nstm
-        from chess_engine.nnue.ml_eval.train import fen_to_halfka_indices
-        
-        # Helper to make bullet inputs
-        def make_bullet_inputs(pieces_dict):
-            sorted_sqs = sorted(pieces_dict.keys())
-            occupancy = np.uint64(0)
-            for sq in sorted_sqs:
-                occupancy |= np.uint64(1) << np.uint64(sq)
-                
-            pieces_arr = np.zeros(16, dtype=np.uint8)
-            for p_idx, sq in enumerate(sorted_sqs):
-                our_piece = pieces_dict[sq]
-                if our_piece < 6:
-                    bullet_piece = our_piece
-                else:
-                    bullet_piece = our_piece + 2
-                    
-                byte_idx = p_idx // 2
-                if p_idx % 2 == 1:
-                    pieces_arr[byte_idx] |= (bullet_piece & 0x0F) << 4
-                else:
-                    pieces_arr[byte_idx] |= (bullet_piece & 0x0F)
-                    
-            return occupancy, pieces_arr
-
-        # Helper to generate FEN
-        def pieces_to_fen(pieces_dict, stm_color):
-            char_map = {
-                0: 'P', 1: 'N', 2: 'B', 3: 'R', 4: 'Q', 5: 'K',
-                6: 'p', 7: 'n', 8: 'b', 9: 'r', 10: 'q', 11: 'k'
-            }
-            grid = [['' for _ in range(8)] for _ in range(8)]
-            for sq, p in pieces_dict.items():
-                r = sq // 8
-                f = sq % 8
-                grid[7 - r][f] = char_map[p]
-                
-            rows = []
-            for r in range(8):
-                empty = 0
-                row_str = ""
-                for f in range(8):
-                    char = grid[r][f]
-                    if char == '':
-                        empty += 1
-                    else:
-                        if empty > 0:
-                            row_str += str(empty)
-                            empty = 0
-                        row_str += char
-                if empty > 0:
-                    row_str += str(empty)
-                rows.append(row_str)
-            board_part = '/'.join(rows)
-            return f"{board_part} {stm_color} - - 0 1"
-
-        def get_inference_indices_via_accumulator(pieces_dict, stm_color):
-            orig_weight = FC1_WEIGHT.copy()
-            orig_bias = FC1_BIAS.copy()
-            try:
-                FC1_BIAS[:] = 0
-                FC1_WEIGHT[:, 0] = np.arange(NUM_FEATURES) % 256
-                FC1_WEIGHT[:, 1] = np.arange(NUM_FEATURES) // 256
-                FC1_WEIGHT[PADDING_INDEX:, :] = 0
-                
-                wk_sq = next((sq for sq, p in pieces_dict.items() if p == 5), None)
-                bk_sq = next((sq for sq, p in pieces_dict.items() if p == 11), None)
-                
-                stm = 0 if stm_color == 'w' else 1
-                
-                # Get empty stack to capture bias
-                empty_bbs = np.zeros(12, dtype=np.uint64)
-                stack_empty = np.zeros((1, 2, 512), dtype=np.int32)
-                init_accumulator(empty_bbs, stack_empty)
-                
-                # 1. White Perspective features (only depends on wk_sq)
-                stm_indices_w = []
-                nstm_indices_w = []
-                if wk_sq is not None:
-                    # Get White King own feature under White perspective
-                    wk_only_bbs = np.zeros(12, dtype=np.uint64)
-                    wk_only_bbs[5] |= np.uint64(1) << np.uint64(wk_sq)
-                    stack_wk = np.zeros((1, 2, 512), dtype=np.int32)
-                    init_accumulator(wk_only_bbs, stack_wk)
-                    
-                    diff_wk = stack_wk[0, 0, :] - stack_empty[0, 0, :]
-                    f_wk_w = diff_wk[1] * 256 + diff_wk[0]
-                    
-                    if stm == 0:
-                        stm_indices_w.append(f_wk_w)
-                    else:
-                        nstm_indices_w.append(f_wk_w)
-                        
-                    # Get features of all other pieces under White perspective
-                    for sq, p in pieces_dict.items():
-                        if p == 5:
-                            continue
-                        test_bbs = np.zeros(12, dtype=np.uint64)
-                        test_bbs[5] |= np.uint64(1) << np.uint64(wk_sq)
-                        test_bbs[p] |= np.uint64(1) << np.uint64(sq)
-                        
-                        stack_test = np.zeros((1, 2, 512), dtype=np.int32)
-                        init_accumulator(test_bbs, stack_test)
-                        
-                        # Difference gives the feature index
-                        diff = stack_test[0, 0, :] - stack_wk[0, 0, :]
-                        f_piece_w = diff[1] * 256 + diff[0]
-                        if stm == 0:
-                            stm_indices_w.append(f_piece_w)
-                        else:
-                            nstm_indices_w.append(f_piece_w)
-                            
-                # 2. Black Perspective features (only depends on bk_sq)
-                stm_indices_b = []
-                nstm_indices_b = []
-                if bk_sq is not None:
-                    # Get Black King own feature under Black perspective
-                    bk_only_bbs = np.zeros(12, dtype=np.uint64)
-                    bk_only_bbs[11] |= np.uint64(1) << np.uint64(bk_sq)
-                    stack_bk = np.zeros((1, 2, 512), dtype=np.int32)
-                    init_accumulator(bk_only_bbs, stack_bk)
-                    
-                    diff_bk = stack_bk[0, 1, :] - stack_empty[0, 1, :]
-                    f_bk_b = diff_bk[1] * 256 + diff_bk[0]
-                    
-                    if stm == 1:
-                        stm_indices_b.append(f_bk_b)
-                    else:
-                        nstm_indices_b.append(f_bk_b)
-                        
-                    # Get features of all other pieces under Black perspective
-                    for sq, p in pieces_dict.items():
-                        if p == 11:
-                            continue
-                        test_bbs = np.zeros(12, dtype=np.uint64)
-                        test_bbs[11] |= np.uint64(1) << np.uint64(bk_sq)
-                        test_bbs[p] |= np.uint64(1) << np.uint64(sq)
-                        
-                        stack_test = np.zeros((1, 2, 512), dtype=np.int32)
-                        init_accumulator(test_bbs, stack_test)
-                        
-                        # Difference gives the feature index
-                        diff = stack_test[0, 1, :] - stack_bk[0, 1, :]
-                        f_piece_b = diff[1] * 256 + diff[0]
-                        if stm == 1:
-                            stm_indices_b.append(f_piece_b)
-                        else:
-                            nstm_indices_b.append(f_piece_b)
-                            
-                if stm == 0:
-                    return sorted(stm_indices_w), sorted(nstm_indices_b)
-                else:
-                    return sorted(stm_indices_b), sorted(nstm_indices_w)
-            finally:
-                FC1_WEIGHT[:] = orig_weight
-                FC1_BIAS[:] = orig_bias
-
-        test_positions = [
-            (
-                "Initial position, White to move",
-                {
-                    4: 5, 60: 11, # Kings
-                    8: 0, 9: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0, # White pawns
-                    48: 6, 49: 6, 50: 6, 51: 6, 52: 6, 53: 6, 54: 6, 55: 6, # Black pawns
-                },
-                "w"
-            ),
-            (
-                "Initial position, Black to move",
-                {
-                    4: 5, 60: 11, # Kings
-                    8: 0, 9: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0, # White pawns
-                    48: 6, 49: 6, 50: 6, 51: 6, 52: 6, 53: 6, 54: 6, 55: 6, # Black pawns
-                },
-                "b"
-            ),
-            (
-                "White king on c1 (18), Black king on f8 (61)",
-                {
-                    18: 5, 61: 11,
-                    24: 0, # White Pawn on a4
-                    40: 6, # Black Pawn on a6
-                },
-                "w"
-            ),
-            (
-                "White king on f1 (21), Black king on c8 (58)",
-                {
-                    21: 5, 58: 11,
-                    25: 1, # White Knight on b4
-                    42: 7, # Black Knight on c6
-                },
-                "b"
-            ),
-            (
-                "Endgame with only kings",
-                {
-                    36: 5, 44: 11,
-                },
-                "w"
+            # Raw Bullet quantised.bin packer round-trip (Stage 2)
+            raw_bin = os.path.join(tmp, "quantised.bin")
+            with open(raw_bin, "wb") as f:
+                f.write(np.ascontiguousarray(net2.l0w, dtype="<i2").tobytes())
+                f.write(np.ascontiguousarray(net2.l0b, dtype="<i2").tobytes())
+                f.write(np.ascontiguousarray(net2.l1w, dtype="<i2").tobytes())
+                f.write(np.ascontiguousarray(net2.l1b, dtype="<i2").tobytes())
+            p2 = os.path.join(tmp, "net_s2.nnue")
+            packed2 = pack_bullet_quantised_bin(
+                raw_bin,
+                p2,
+                input_buckets=10,
+                hidden_size=512,
+                output_buckets=8,
+                flags=NNUE_FLAG_HORIZONTAL_MIRROR,
+                layout32=STAGE2_LAYOUT32,
             )
-        ]
+            self.assertEqual(packed2.sha256, net2.sha256)
+            self.assertTrue(np.array_equal(load_nnue_network(p2).kb_map64, net2.kb_map64))
 
-        for desc, pieces_dict, stm_color in test_positions:
-            with self.subTest(desc=desc, stm=stm_color):
-                inf_stm, inf_nstm = get_inference_indices_via_accumulator(pieces_dict, stm_color)
-                
-                fen = pieces_to_fen(pieces_dict, stm_color)
-                t_stm_raw, t_nstm_raw, _ = fen_to_halfka_indices(fen)
-                t_stm = sorted([int(x) for x in t_stm_raw if x != PADDING_INDEX])
-                t_nstm = sorted([int(x) for x in t_nstm_raw if x != PADDING_INDEX])
-                
-                bullet_pieces_dict = {}
-                if stm_color == 'w':
-                    wk_sq = next(sq for sq, p in pieces_dict.items() if p == 5)
-                    bk_sq = next(sq for sq, p in pieces_dict.items() if p == 11) ^ 56
-                    bullet_pieces_dict = pieces_dict.copy()
-                else:
-                    wk_sq = next(sq for sq, p in pieces_dict.items() if p == 11) ^ 56
-                    bk_sq = next(sq for sq, p in pieces_dict.items() if p == 5)
-                    for sq, p in pieces_dict.items():
-                        new_p = p + 6 if p < 6 else p - 6
-                        bullet_pieces_dict[sq ^ 56] = new_p
-                
-                occ, pieces_arr = make_bullet_inputs(bullet_pieces_dict)
-                
-                c_stm_raw = get_halfka_indices_bullet(occ, pieces_arr, np.uint8(wk_sq), np.uint8(bk_sq))
-                c_nstm_raw = get_halfka_indices_bullet_nstm(occ, pieces_arr, np.uint8(wk_sq), np.uint8(bk_sq))
-                c_stm = sorted([int(x) for x in c_stm_raw if x != PADDING_INDEX])
-                c_nstm = sorted([int(x) for x in c_nstm_raw if x != PADDING_INDEX])
-                
-                self.assertEqual(inf_stm, t_stm, f"Inference vs Train STM mismatch in '{desc}'\nInf: {inf_stm}\nTrain: {t_stm}")
-                self.assertEqual(inf_nstm, t_nstm, f"Inference vs Train NSTM mismatch in '{desc}'\nInf: {inf_nstm}\nTrain: {t_nstm}")
-                
-                self.assertEqual(c_stm, t_stm, f"Converter vs Train STM mismatch in '{desc}'\nConv: {c_stm}\nTrain: {t_stm}")
-                self.assertEqual(c_nstm, t_nstm, f"Converter vs Train NSTM mismatch in '{desc}'\nConv: {c_nstm}\nTrain: {t_nstm}")
+    def _run_lazy_sequence(self, net, fen, uci_moves, use_simd=True):
+        import numba
+
+        @numba.njit(cache=False)
+        def _step_record(pb, ob, gs, mv, undo, ply, ctx_p):
+            mpt, cpt = make_move_undo(pb, ob, gs, mv, undo, ply)
+            nnue_record_move_dirty_raw(np.int64(gs.ctypes.data), mv, mpt, cpt, ply, ctx_p)
+
+        @numba.njit(cache=False)
+        def _null_record(gs, ply, ctx_p):
+            make_null_move_raw(np.int64(gs.ctypes.data))
+            nnue_record_null_dirty_raw(ply, ctx_p)
+
+        ctx_lazy = create_default_search_context(tt_mb=1, net=net, use_simd=use_simd)
+        ctx_ref = create_default_search_context(tt_mb=1, net=net, use_simd=use_simd)
+        p_bbs, o_bbs, g_state = parse_fen(fen)
+        undo = np.zeros(MAX_PLY + 4, dtype=undo_entry_dtype)
+        ctx_p = np.int64(ctx_lazy.raw_ptrs_addr)
+        nnue_init_root_raw(np.int64(p_bbs.ctypes.data), ctx_p)
+
+        ply = 0
+        for uci in uci_moves:
+            if uci == "null":
+                s_side, s_ep, s_hm, s_key = g_state[0], g_state[2], g_state[3], g_state[4]
+                _null_record(g_state, ply, ctx_p)
+                ply += 1
+                lazy_cp = _eval_with_ctx(p_bbs, o_bbs, g_state, ctx_lazy, ply=ply, refresh=False)
+                ref_cp = _eval_with_ctx(p_bbs, o_bbs, g_state, ctx_ref, refresh=True)
+                self.assertEqual(lazy_cp, ref_cp, f"Null move mismatch at ply {ply}")
+                g_state[0], g_state[2], g_state[3], g_state[4] = s_side, s_ep, s_hm, s_key
+                ply -= 1
+                continue
+
+            legal = generate_legal_moves(p_bbs, o_bbs, g_state)
+            target = None
+            for mv in legal:
+                if move_to_uci(mv) == uci:
+                    target = mv
+                    break
+            self.assertIsNotNone(target, f"Move {uci} not legal from {fen}")
+            _step_record(p_bbs, o_bbs, g_state, target, undo, ply, ctx_p)
+            ply += 1
+            # Skip evaluating some plies to explicitly test multi-ply lazy catch-up.
+            if ply % 2 == 1:
+                continue
+            lazy_cp = _eval_with_ctx(p_bbs, o_bbs, g_state, ctx_lazy, ply=ply, refresh=False)
+            ref_cp = _eval_with_ctx(p_bbs, o_bbs, g_state, ctx_ref, refresh=True)
+            self.assertEqual(lazy_cp, ref_cp, f"Lazy incremental mismatch after {uci} (ply {ply})")
+        # Always verify final ply.
+        lazy_cp = _eval_with_ctx(p_bbs, o_bbs, g_state, ctx_lazy, ply=ply, refresh=False)
+        ref_cp = _eval_with_ctx(p_bbs, o_bbs, g_state, ctx_ref, refresh=True)
+        self.assertEqual(lazy_cp, ref_cp, "Final lazy mismatch")
+
+    def test_lazy_incremental_special_moves_stage1_and_stage2(self):
+        scenarios = [
+            # Castling both sides, captures, null move
+            ("r3k2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQK2R w KQkq - 4 4",
+             ["e1g1", "e8g8", "null", "c4f7", "f8f7", "d2d3", "d7d6"]),
+            # En passant capture + queenside castling + king move crossing d<->e
+            ("r3k2r/ppp1pppp/8/3pP3/8/8/PPPP1PPP/R3K2R w KQkq d6 0 1",
+             ["e5d6", "e8c8", "e1d1", "c8b8", "d1e1", "d8d6", "e1e2", "b8c8"]),
+            # Promotion (queen + knight) and capture-promotion
+            ("1n1rk3/P1P5/8/8/8/8/8/4K3 w - - 0 1",
+             ["a7b8q", "e8d7", "c7c8n", "d7e8", "e1f1", "e8d7"]),
+            # Kiwipete captures, castle, king move
+            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+             ["e1g1", "e8g8", "e2a6", "b4c3", "d5e6", "d7e6", "d2c3", "g8h8"]),
+        ]
+        for net in (
+            create_random_network(1, 256, 8, 0, seed=31),
+            create_random_network(10, 512, 8, NNUE_FLAG_HORIZONTAL_MIRROR, STAGE2_LAYOUT32, seed=32),
+        ):
+            for idx, (fen, seq) in enumerate(scenarios):
+                self._run_lazy_sequence(net, fen, seq, use_simd=True)
+                if idx == 0:
+                    self._run_lazy_sequence(net, fen, seq, use_simd=False)
+
+    def test_negamax_color_symmetry(self):
+        net = create_random_network(10, 512, 8, NNUE_FLAG_HORIZONTAL_MIRROR, STAGE2_LAYOUT32, seed=99)
+        ctx = create_default_search_context(tt_mb=1, net=net, use_simd=True)
+        for fen in (
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r2q1rk1/ppp2ppp/2n1bn2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQ1RK1 b - - 4 7",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        ):
+            p1, o1, g1 = parse_fen(fen)
+            p2, o2, g2 = parse_fen(_flip_fen_colors(fen))
+            s1 = _eval_with_ctx(p1, o1, g1, ctx, refresh=True)
+            s2 = _eval_with_ctx(p2, o2, g2, ctx, refresh=True)
+            self.assertEqual(s1, s2, f"Color-swap symmetry failed for {fen}")
+
+    def test_endgame_short_circuit_and_rule50_damping(self):
+        net = create_fallback_network()
+        ctx = create_default_search_context(tt_mb=1, net=net, use_simd=True)
+        # KQK must return known-win scale from endgame.py
+        p_kqk, o_kqk, g_kqk = parse_fen("7k/8/6K1/8/8/8/8/7Q w - - 0 1")
+        sc_kqk, _, _ = _evaluate_position_jit(p_kqk, o_kqk, g_kqk, np.int32(0), ctx)
+        self.assertGreaterEqual(abs(int(sc_kqk)), VALUE_KNOWN_WIN)
+
+        # Fallback material network should strictly damp toward 0 with high rule50
+        p0, o0, g0 = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        p0[6] &= ~np.uint64(1 << 48)  # remove a7 pawn -> White clearly up a pawn
+        o0[1] &= ~np.uint64(1 << 48)
+        o0[2] &= ~np.uint64(1 << 48)
+        g0[3] = np.uint64(0)
+        sc_fresh = int(evaluate_position(p0, o0, g0, ctx=ctx)[0])
+        g0[3] = np.uint64(90)
+        sc_damp = int(evaluate_position(p0, o0, g0, ctx=ctx)[0])
+        self.assertGreater(sc_fresh, 0)
+        self.assertGreater(sc_fresh, sc_damp)
+
+    def test_hot_swap_eval_network_and_lazy_smp_search(self):
+        net1 = create_fallback_network(hidden_size=256)
+        net2 = create_random_network(10, 512, 8, NNUE_FLAG_HORIZONTAL_MIRROR, STAGE2_LAYOUT32, seed=55)
+        ctx = create_default_search_context(tt_mb=1, net=net1, use_simd=True)
+        p_bbs, o_bbs, g_state = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        bm1, sc1, n1, q1, _, d1 = iterative_deepening_search(
+            p_bbs, o_bbs, g_state, 4, {"optimum_time": 0, "maximum_time": 0}, ctx, verbose=False, num_threads=2
+        )
+        self.assertNotEqual(int(bm1), 0)
+        self.assertGreater(int(n1 + q1), 0)
+        self.assertGreaterEqual(int(d1), 1)
+
+        # Hot-swap Stage 1 (256) -> Stage 2 (512 hm) in-place with zero JIT recompile.
+        bind_network_to_context(ctx, net2, use_simd=True)
+        reset_search_context(ctx, reset_shared=True)
+        bm2, sc2, n2, q2, _, d2 = iterative_deepening_search(
+            p_bbs, o_bbs, g_state, 3, {"optimum_time": 0, "maximum_time": 0}, ctx, verbose=False, num_threads=2
+        )
+        self.assertNotEqual(int(bm2), 0)
+        self.assertGreater(int(n2 + q2), 0)
+        self.assertTrue(int(ctx.raw_ptrs[RP_NNUE_FLAGS]) & 1)
+
+    def test_same_process_coexistence_with_classical(self):
+        import chess_engine.classical.engine_types as c_et
+        import chess_engine.classical.fen_parser as c_fp
+        import chess_engine.classical.search as c_search
+
+        c_ctx = c_et.create_default_search_context(tt_mb=1)
+        n_ctx = create_default_search_context(tt_mb=1, net=create_fallback_network(), use_simd=True)
+        cp, co, cg = c_fp.parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        np_p, np_o, np_g = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+
+        c_bm, _, cn, cqn, _, _ = c_search.iterative_deepening_search(
+            cp, co, cg, 3, {"optimum_time": 0, "maximum_time": 0}, c_ctx, verbose=False
+        )
+        n_bm, _, nn, nqn, _, _ = iterative_deepening_search(
+            np_p, np_o, np_g, 3, {"optimum_time": 0, "maximum_time": 0}, n_ctx, verbose=False
+        )
+        self.assertNotEqual(int(c_bm), 0)
+        self.assertNotEqual(int(n_bm), 0)
+        self.assertGreater(int(cn + cqn), 0)
+        self.assertGreater(int(nn + nqn), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

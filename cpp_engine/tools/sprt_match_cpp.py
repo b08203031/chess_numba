@@ -2,8 +2,8 @@
 """Fast C++-backed paired-opening SPRT / fixed-games matcher.
 
 Supports fixed nodes (`--nodes N`) and fixed movetime (`--movetime-ms MS`) per
-move, HCE eval weight JSONs (`--mode eval`) or runtime search tune JSONs
-(`--mode search`).
+move, HCE eval weight JSONs (`--mode eval`), runtime search tune JSONs
+(`--mode search`), and NNUE networks (`--mode nnue` or `--nnue-a` / `--nnue-b`).
 """
 from __future__ import annotations
 
@@ -54,13 +54,50 @@ def _parse_sprt(raw: str):
     return (e0, e1)
 
 
+def _resolve_nnue_arg(raw: Optional[str]) -> Optional[str]:
+    """Resolve `--nnue-a` / `--nnue-b` to `'off'`, `'fallback'`, or an absolute path."""
+    if raw is None:
+        return None
+    s = raw.strip()
+    low = s.lower()
+    if low in ("", "off", "none", "<empty>"):
+        return "off"
+    if low == "fallback":
+        return "fallback"
+    p = Path(s)
+    if p.is_file():
+        return str(p.resolve())
+    cand = CPP_ROOT / p
+    if cand.is_file():
+        return str(cand.resolve())
+    raise FileNotFoundError(f"NNUE weights file not found: {p}")
+
+
+def _format_nnue_label(spec: Optional[str]) -> str:
+    if spec is None or spec == "off":
+        return "off"
+    if spec == "fallback":
+        return "fallback"
+    return Path(spec).name
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="C++-accelerated SPRT / match runner")
     ap.add_argument("--repo", default="", help="Path to chess_numba repo (auto-detected)")
     ap.add_argument("--exe", default="", help="Path to chess_cpp binary (auto-detected)")
-    ap.add_argument("--mode", choices=("eval", "search"), default="eval")
+    ap.add_argument("--mode", choices=("eval", "search", "nnue"), default="eval")
     ap.add_argument("--base-json", default="", help="Baseline param JSON (empty = engine defaults)")
     ap.add_argument("--cand-json", default="", help="Candidate param JSON (empty = engine defaults)")
+    ap.add_argument(
+        "--nnue-a",
+        default=None,
+        help="Side A (baseline) NNUE spec: off, fallback, or path to .nnue file (default: HCE/off)",
+    )
+    ap.add_argument(
+        "--nnue-b",
+        default=None,
+        help="Side B (candidate) NNUE spec: off, fallback, or path to .nnue file (default: HCE/off)",
+    )
     ap.add_argument("--nodes", type=int, default=100000, help="Fixed nodes per move (0 to disable)")
     ap.add_argument("--movetime-ms", type=int, default=0, help="Fixed movetime ms per move (0 to disable)")
     ap.add_argument("--games", type=int, default=200)
@@ -82,6 +119,9 @@ def main() -> int:
     if args.nodes <= 0 and args.movetime_ms <= 0:
         raise ValueError("Specify --nodes > 0 and/or --movetime-ms > 0")
 
+    nnue_a = _resolve_nnue_arg(args.nnue_a)
+    nnue_b = _resolve_nnue_arg(args.nnue_b)
+
     repo = _resolve_repo(args.repo or None)
     if str(repo) not in sys.path:
         sys.path.insert(0, str(repo))
@@ -96,7 +136,22 @@ def main() -> int:
 
     base_d = _load_param_dict(args.base_json)
     cand_d = _load_param_dict(args.cand_json)
-    if args.mode == "eval":
+    if args.mode == "nnue":
+        if base_d or cand_d:
+            raise ValueError(
+                "--mode nnue does not accept --base-json/--cand-json; "
+                "use --mode eval or --mode search to combine JSON overrides with --nnue-a/--nnue-b."
+            )
+        ew_a = "-"
+        ew_b = "-"
+        tune_a = "-"
+        tune_b = "-"
+    elif not base_d and not cand_d:
+        ew_a = "-"
+        ew_b = "-"
+        tune_a = "-"
+        tune_b = "-"
+    elif args.mode == "eval":
         from tune_eval_match.eval_weights import EVAL_PARAM_INDEX  # noqa: E402
 
         ew_a = format_overrides(EVAL_PARAM_INDEX, base_d)
@@ -131,8 +186,12 @@ def main() -> int:
     if batch % 2:
         batch += 1
 
+    nnue_info = ""
+    if nnue_a is not None or nnue_b is not None or args.mode == "nnue":
+        nnue_info = f" nnue_a={_format_nnue_label(nnue_a)} nnue_b={_format_nnue_label(nnue_b)}"
+
     print(
-        f"[sprt-cpp] exe={exe_path.name} mode={args.mode} games<={total_target} "
+        f"[sprt-cpp] exe={exe_path.name} mode={args.mode}{nnue_info} games<={total_target} "
         f"nodes={args.nodes} movetime={args.movetime_ms}ms c={args.concurrency} "
         f"thr={args.threads} tt={args.tt_mb}MB openings={len(openings)} sprt={sprt}",
         flush=True,
@@ -149,6 +208,8 @@ def main() -> int:
         tt_mb=args.tt_mb,
         threads=args.threads,
         exe_path=exe_path,
+        nnue_a=nnue_a,
+        nnue_b=nnue_b,
     ) as pool:
         while games_done < total_target:
             this_batch = min(batch, total_target - games_done)

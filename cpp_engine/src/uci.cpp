@@ -231,6 +231,8 @@ void uci_loop() {
             std::printf("option name Move Overhead type spin default 10 min 0 max 5000\n");
             std::printf("option name EvalWeights type string default default\n");
             std::printf("option name SearchTune type string default default\n");
+            std::printf("option name UseNNUE type check default false\n");
+            std::printf("option name EvalFile type string default <empty>\n");
             std::printf("uciok\n");
             std::fflush(stdout);
         } else if (cmd == "isready") {
@@ -314,6 +316,35 @@ void uci_loop() {
                     std::printf("info string SearchTune updated (%d overrides)\n", overrides);
                 } else {
                     std::printf("info string Invalid SearchTune spec: %s\n", opt_val.c_str());
+                }
+                std::fflush(stdout);
+            } else if (opt_low == "usennue" && !opt_val.empty()) {
+                stop_and_join(search_thread, pool);
+                const bool want = (to_lower(trim(opt_val)) == "true");
+                std::string err;
+                if (pool.set_use_nnue(want, err)) {
+                    std::printf("info string UseNNUE set to %s (%s)\n",
+                                pool.nnue_enabled() ? "true" : "false",
+                                pool.nnue_summary().c_str());
+                } else {
+                    std::printf("info string Failed to set UseNNUE: %s\n", err.c_str());
+                }
+                std::fflush(stdout);
+            } else if (opt_low == "evalfile") {
+                stop_and_join(search_thread, pool);
+                const std::string val_trim = trim(opt_val);
+                const std::string val_low = to_lower(val_trim);
+                if (val_trim.empty() || val_low == "<empty>" || val_low == "none" || val_low == "off") {
+                    pool.set_nnue_network(nullptr, false);
+                    std::printf("info string EvalFile cleared; using Classical HCE\n");
+                } else {
+                    std::string err;
+                    if (pool.load_nnue(val_trim, err, true)) {
+                        std::printf("info string Loaded NNUE: %s\n", pool.nnue_summary().c_str());
+                    } else {
+                        std::printf("info string Failed to load NNUE from %s: %s\n",
+                                    val_trim.c_str(), err.c_str());
+                    }
                 }
                 std::fflush(stdout);
             }

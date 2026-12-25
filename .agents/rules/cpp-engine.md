@@ -12,11 +12,11 @@ Manual: [`cpp_engine/README.md`](../../cpp_engine/README.md).
 
 ## 1. Self-Contained Package & Extractability Invariant (MUST)
 
-* **Keep everything bundled inside `cpp_engine/`**: **All** C++ sources (`src/`), build scripts (`Makefile`, `build.bat`), C++ parity test references (`tests/`), C++-specific helper tools (`tools/`), and C++ documentation (`README.md`) **MUST** reside strictly inside `cpp_engine/`.
+* **Keep everything bundled inside `cpp_engine/`**: **All** C++ sources (`src/`, including optional native NNUE `src/nnue.{h,cpp}` with zero external library dependencies), build scripts (`Makefile`, `build.bat`), C++ parity test references (`tests/`), C++-specific helper tools (`tools/`), and C++ documentation (`README.md`) **MUST** reside strictly inside `cpp_engine/`.
 * **No scattered files**: **MUST NOT** place `.cpp`, `.h`, C++ Makefiles, or C++ helper scripts under `chess_engine/`, `tools/`, `tune_eval_match/`, or the repository root.
 * **Zero hard-coded parent dependencies in C++**: `cpp_engine/src/*` and `cpp_engine/Makefile` **MUST** compile and run 100% standalone if `cpp_engine/` is copied out into its own independent repository.
 * **Thin adapter boundary only**: Any Python caller in `chess_numba` (e.g., `tune_eval_match/spsa_match.py`, `assistant.py`, `tools/tournament.py`) **MUST** interact with `cpp_engine/` solely through UCI, `match-worker`, or `cpp_engine/tools/cpp_match_backend.py`, with a clean fallback or actionable error message when `cpp_engine/` is absent or unbuilt.
-* **Dual-layout auto-detection**: Python tools under `cpp_engine/tools/` and `src/book.cpp` **MUST** auto-resolve both embedded (`chess_numba/cpp_engine/`) and standalone (`../chess_numba/...` or `--repo`) layouts — never hardcode machine-specific absolute paths.
+* **Dual-layout auto-detection**: Python tools under `cpp_engine/tools/` and `src/book.cpp` / `src/nnue.cpp` **MUST** auto-resolve both embedded (`chess_numba/cpp_engine/`) and standalone (`../chess_numba/...` or `--repo`) layouts — never hardcode machine-specific absolute paths.
 * **No duplicate large assets**: When embedded in `chess_numba`, do **NOT** duplicate `assistant.py`, `tools/screen_recognizer.py`, `polyglot.bin`, `data/models/`, or `data/templates/` inside `cpp_engine/`.
 
 ---
@@ -44,3 +44,8 @@ Manual: [`cpp_engine/README.md`](../../cpp_engine/README.md).
   * `see-parity` (`352/352` exact)
   * `search-parity` (`12/12` EXACT)
   * `suite 5` (`25/25` OK)
+* Whenever `cpp_engine/src/nnue.{h,cpp}` or NNUE search/eval/UCI hooks change, ALSO run and pass `nnue-parity` (`max_diff=0` across Stage 1, Stage 2, and `fallback` for both static and multi-ply lazy incremental sequences):
+  ```bash
+  python cpp_engine/tools/gen_nnue_reference.py --run-parity
+  python -m unittest tests.test_cpp_nnue_parity -v
+  ```

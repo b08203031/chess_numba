@@ -1,6 +1,7 @@
 // Driver: UCI (default/uci), perft, divide, suite, checksum, parity, eval, eval-parity, see-parity,
 // eval-bench, search-parity, bench.
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 #include "eval.h"
 #include "match_worker.h"
 #include "movegen.h"
+#include "nnue.h"
 #include "pawns.h"
 #include "position.h"
 #include "profiler.h"
@@ -568,6 +570,321 @@ int run_bench_time(int ms, int threads) {
     return 0;
 }
 
+std::string to_lower_str(std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::shared_ptr<NnueNetwork> load_nnue_spec(const std::string& spec, std::string& err_out) {
+    if (to_lower_str(spec) == "fallback") {
+        return create_fallback_network();
+    }
+    return load_nnue_network(spec, err_out);
+}
+
+Move find_legal_uci_move(Position& pos, const std::string& uci) {
+    Move list[MAX_MOVES];
+    const int n = generate_legal(pos, list);
+    for (int i = 0; i < n; ++i) {
+        if (move_to_uci(list[i]) == uci) return list[i];
+    }
+    return 0;
+}
+
+int run_nnue_eval(const std::string& spec, const std::string& fen) {
+    std::string err;
+    auto net = load_nnue_spec(spec, err);
+    if (!net) {
+        std::printf("Failed to load NNUE (%s): %s\n", spec.c_str(), err.c_str());
+        return 1;
+    }
+    Position pos;
+    if (!pos.set_fen(fen)) {
+        std::printf("Bad FEN: %s\n", fen.c_str());
+        return 1;
+    }
+    EvalContext eval_ctx;
+    NnueState state(net);
+    state.init_root(pos);
+    const int32_t raw = nnue_forward(pos, 0, state);
+    const EvalResult full = evaluate_nnue(pos, 0, eval_ctx, state);
+    std::printf("NNUE: %s (simd=%s)\n", net->summary().c_str(), nnue_simd_mode());
+    std::printf("FEN: %s\n", fen.c_str());
+    std::printf("raw=%d eval=%d\n", raw, full.score);
+    return 0;
+}
+
+// Reference format (tools/gen_nnue_reference.py):
+//   S|<fen>|<exp_raw>|<exp_eval>
+//   Q|<start_fen>|<space_sep_uci_moves_with_optional_null>|<comma_sep_exp_evals>
+int run_nnue_parity(const std::string& spec, const std::string& ref_path) {
+    std::string err;
+    auto net = load_nnue_spec(spec, err);
+    if (!net) {
+        std::printf("Failed to load NNUE (%s): %s\n", spec.c_str(), err.c_str());
+        return 1;
+    }
+    std::ifstream in(ref_path);
+    if (!in) {
+        std::printf("Cannot open %s\n", ref_path.c_str());
+        return 1;
+    }
+
+    EvalContext eval_ctx;
+    NnueState inc_state(net);
+    NnueState fresh_state(net);
+
+    int static_total = 0, static_fails = 0;
+    int seq_total = 0, step_total = 0, step_fails = 0, skip_fails = 0;
+    int max_diff = 0;
+    int printed_fails = 0;
+
+    for (std::string line; std::getline(in, line);) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        auto f = split_pipe(line);
+        if (f.size() < 4) continue;
+
+        if (f[0] == "S") {
+            const std::string& fen = f[1];
+            const int32_t exp_raw = std::stoi(f[2]);
+            const int32_t exp_eval = std::stoi(f[3]);
+            ++static_total;
+
+            Position pos;
+            if (!pos.set_fen(fen)) {
+                ++static_fails;
+                if (++printed_fails <= 30) std::printf("BAD FEN (S): %s\n", fen.c_str());
+                continue;
+            }
+            fresh_state.init_root(pos);
+            const int32_t got_raw = nnue_forward(pos, 0, fresh_state);
+            const int32_t got_eval = evaluate_nnue(pos, 0, eval_ctx, fresh_state).score;
+            const int d = std::max(std::abs(got_raw - exp_raw), std::abs(got_eval - exp_eval));
+            if (d > max_diff) max_diff = d;
+            if (got_raw != exp_raw || got_eval != exp_eval) {
+                ++static_fails;
+                if (++printed_fails <= 30) {
+                    std::printf("STATIC MISMATCH raw(cpp=%d py=%d) eval(cpp=%d py=%d)  %s\n",
+                                got_raw, exp_raw, got_eval, exp_eval, fen.c_str());
+                }
+            }
+        } else if (f[0] == "Q") {
+            const std::string& start_fen = f[1];
+            std::vector<std::string> move_toks;
+            {
+                std::istringstream mss(f[2]);
+                for (std::string tok; mss >> tok;) move_toks.push_back(tok);
+            }
+            std::vector<int32_t> exp_evals;
+            {
+                std::stringstream ess(f[3]);
+                for (std::string tok; std::getline(ess, tok, ',');) {
+                    if (!tok.empty()) exp_evals.push_back(std::stoi(tok));
+                }
+            }
+            ++seq_total;
+            if (move_toks.size() != exp_evals.size()) {
+                ++step_fails;
+                if (++printed_fails <= 30) {
+                    std::printf("SEQ LENGTH MISMATCH moves=%zu evals=%zu  %s\n",
+                                move_toks.size(), exp_evals.size(), start_fen.c_str());
+                }
+                continue;
+            }
+
+            // Pass 1: evaluate at every step (lazy incremental vs fresh vs expected).
+            Position pos;
+            if (!pos.set_fen(start_fen)) {
+                ++step_fails;
+                if (++printed_fails <= 30) std::printf("BAD FEN (Q): %s\n", start_fen.c_str());
+                continue;
+            }
+            inc_state.init_root(pos);
+            int ply = 0;
+            bool seq_ok = true;
+            for (size_t idx = 0; idx < move_toks.size(); ++idx) {
+                ++step_total;
+                const std::string& tok = move_toks[idx];
+                const int32_t exp_ev = exp_evals[idx];
+                if (tok == "null") {
+                    UndoEntry u;
+                    pos.make_null(u);
+                    inc_state.record_null_dirty(ply);
+                    const int32_t inc_ev = evaluate_nnue(pos, ply + 1, eval_ctx, inc_state).score;
+                    fresh_state.init_root(pos);
+                    const int32_t fr_ev = evaluate_nnue(pos, 0, eval_ctx, fresh_state).score;
+                    pos.unmake_null(u);
+                    const int d = std::max(std::abs(inc_ev - exp_ev), std::abs(fr_ev - exp_ev));
+                    if (d > max_diff) max_diff = d;
+                    if (inc_ev != exp_ev || fr_ev != exp_ev) {
+                        ++step_fails;
+                        seq_ok = false;
+                        if (++printed_fails <= 30) {
+                            std::printf("SEQ NULL MISMATCH step=%zu inc=%d fresh=%d py=%d  %s\n",
+                                        idx, inc_ev, fr_ev, exp_ev, pos.fen().c_str());
+                        }
+                    }
+                } else {
+                    const Move m = find_legal_uci_move(pos, tok);
+                    if (m == 0) {
+                        ++step_fails;
+                        seq_ok = false;
+                        if (++printed_fails <= 30) {
+                            std::printf("ILLEGAL MOVE %s at step %zu in %s\n",
+                                        tok.c_str(), idx, pos.fen().c_str());
+                        }
+                        break;
+                    }
+                    UndoEntry u;
+                    const MoveResult mr = pos.make_move(m, u);
+                    inc_state.record_move_dirty(pos, m, mr, ply);
+                    ++ply;
+                    const int32_t inc_ev = evaluate_nnue(pos, ply, eval_ctx, inc_state).score;
+                    fresh_state.init_root(pos);
+                    const int32_t fr_ev = evaluate_nnue(pos, 0, eval_ctx, fresh_state).score;
+                    const int d = std::max(std::abs(inc_ev - exp_ev), std::abs(fr_ev - exp_ev));
+                    if (d > max_diff) max_diff = d;
+                    if (inc_ev != exp_ev || fr_ev != exp_ev) {
+                        ++step_fails;
+                        seq_ok = false;
+                        if (++printed_fails <= 30) {
+                            std::printf("SEQ MOVE MISMATCH step=%zu mv=%s inc=%d fresh=%d py=%d  %s\n",
+                                        idx, tok.c_str(), inc_ev, fr_ev, exp_ev, pos.fen().c_str());
+                        }
+                    }
+                }
+            }
+
+            // Pass 2 & 3: multi-ply skip catch-up (skip odd plies -> 2-ply catch-up, and 3-ply catch-up).
+            if (seq_ok) {
+                for (int stride = 2; stride <= 3; ++stride) {
+                    pos.set_fen(start_fen);
+                    inc_state.init_root(pos);
+                    ply = 0;
+                    for (size_t idx = 0; idx < move_toks.size(); ++idx) {
+                        const std::string& tok = move_toks[idx];
+                        const int32_t exp_ev = exp_evals[idx];
+                        if (tok == "null") {
+                            UndoEntry u;
+                            pos.make_null(u);
+                            inc_state.record_null_dirty(ply);
+                            const int32_t got_ev = evaluate_nnue(pos, ply + 1, eval_ctx, inc_state).score;
+                            pos.unmake_null(u);
+                            const int d = std::abs(got_ev - exp_ev);
+                            if (d > max_diff) max_diff = d;
+                            if (got_ev != exp_ev) {
+                                ++skip_fails;
+                                if (++printed_fails <= 30) {
+                                    std::printf("SEQ SKIP(s=%d) NULL MISMATCH step=%zu got=%d py=%d  %s\n",
+                                                stride, idx, got_ev, exp_ev, pos.fen().c_str());
+                                }
+                            }
+                        } else {
+                            const Move m = find_legal_uci_move(pos, tok);
+                            if (m == 0) break;
+                            UndoEntry u;
+                            const MoveResult mr = pos.make_move(m, u);
+                            inc_state.record_move_dirty(pos, m, mr, ply);
+                            ++ply;
+                            if ((ply % stride) == 0 || idx + 1 == move_toks.size()) {
+                                const int32_t got_ev = evaluate_nnue(pos, ply, eval_ctx, inc_state).score;
+                                const int d = std::abs(got_ev - exp_ev);
+                                if (d > max_diff) max_diff = d;
+                                if (got_ev != exp_ev) {
+                                    ++skip_fails;
+                                    if (++printed_fails <= 30) {
+                                        std::printf("SEQ SKIP(s=%d) MISMATCH step=%zu mv=%s got=%d py=%d  %s\n",
+                                                    stride, idx, tok.c_str(), got_ev, exp_ev, pos.fen().c_str());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const int total_fails = static_fails + step_fails + skip_fails;
+    if (total_fails == 0) {
+        std::printf("nnue-parity PASSED: static=%d/%d seq=%d steps=%d/%d skip_2_3=OK (max_diff=%d, simd=%s)\n",
+                    static_total - static_fails, static_total, seq_total,
+                    step_total - step_fails, step_total, max_diff, nnue_simd_mode());
+        return 0;
+    }
+    std::printf("nnue-parity FAILED: static_fails=%d step_fails=%d skip_fails=%d (max_diff=%d, simd=%s)\n",
+                static_fails, step_fails, skip_fails, max_diff, nnue_simd_mode());
+    return 1;
+}
+
+int run_nnue_bench(const std::string& spec, int depth, int threads) {
+    std::string err;
+    auto net = load_nnue_spec(spec, err);
+    if (!net) {
+        std::printf("Failed to load NNUE (%s): %s\n", spec.c_str(), err.c_str());
+        return 1;
+    }
+    std::printf("NNUE Bench: %s  SIMD=%s  madd16=%s\n",
+                net->summary().c_str(), nnue_simd_mode(), net->l1w_fits_madd16 ? "yes" : "no");
+
+    // Warm static forward-only throughput on startpos
+    {
+        Position pos;
+        pos.set_fen(POSITIONS[0].fen);
+        EvalContext eval_ctx;
+        NnueState state(net);
+        state.init_root(pos);
+        volatile int64_t sink = 0;
+        for (int i = 0; i < 1000; ++i) sink += nnue_forward(pos, 0, state);
+        constexpr int FWD_ITERS = 500000;
+        const double t0 = now_sec();
+        for (int i = 0; i < FWD_ITERS; ++i) sink += nnue_forward(pos, 0, state);
+        const double dt_fwd = now_sec() - t0;
+
+        constexpr int REF_ITERS = 50000;
+        const double t1 = now_sec();
+        for (int i = 0; i < REF_ITERS; ++i) {
+            state.init_root(pos);
+            sink += evaluate_nnue(pos, 0, eval_ctx, state).score;
+        }
+        const double dt_ref = now_sec() - t1;
+        std::printf("  Warm forward-only : %d evals in %.4fs  %.0f evals/sec  (%.1f ns/eval, sink=%lld)\n",
+                    FWD_ITERS, dt_fwd, dt_fwd > 0 ? double(FWD_ITERS) / dt_fwd : 0.0,
+                    dt_fwd > 0 ? 1e9 * dt_fwd / double(FWD_ITERS) : 0.0, (long long)sink);
+        std::printf("  Full refresh+eval : %d evals in %.4fs  %.0f evals/sec  (%.1f ns/eval)\n",
+                    REF_ITERS, dt_ref, dt_ref > 0 ? double(REF_ITERS) / dt_ref : 0.0,
+                    dt_ref > 0 ? 1e9 * dt_ref / double(REF_ITERS) : 0.0);
+    }
+
+    uint64_t total_nodes = 0;
+    double total_time = 0.0;
+    SearchPool pool(16, threads);
+    pool.set_nnue_network(net, true);
+    for (const auto& bp : BENCH_POSITIONS) {
+        Position pos;
+        if (!pos.set_fen(bp.fen)) continue;
+        pool.reset();
+        SearchLimits limits;
+        limits.max_depth = depth;
+        std::vector<uint64_t> hist{pos.key};
+
+        const double t0 = now_sec();
+        const SearchResult res = pool.search(pos, limits, hist, 1, false);
+        const double dt = now_sec() - t0;
+        const uint64_t nodes = res.search_nodes + res.q_nodes;
+        total_nodes += nodes;
+        total_time += dt;
+        std::printf("%-12s d%d  t%d  best=%-6s score=%6d  nodes=%-10llu time=%.4fs  nps=%.0f\n",
+                    bp.name, depth, threads, move_to_uci(res.best_move).c_str(), res.score,
+                    (unsigned long long)nodes, dt, dt > 0 ? double(nodes) / dt : 0.0);
+    }
+    std::printf("\nTotal (NNUE t%d, %s): %llu nodes  %.4fs  %.0f NPS\n",
+                threads, nnue_simd_mode(), (unsigned long long)total_nodes, total_time,
+                total_time > 0 ? double(total_nodes) / total_time : 0.0);
+    return 0;
+}
+
 void usage() {
     std::printf(
         "Usage:\n"
@@ -584,6 +901,9 @@ void usage() {
         "  chess_cpp search-parity [ref_file]     compare search against tools/gen_search_reference.py\n"
         "  chess_cpp bench [depth=9] [threads=1]  fixed-depth search benchmark (10 positions)\n"
         "  chess_cpp bench-time [ms=500] [thr=1]  fixed-time Lazy SMP scaling benchmark\n"
+        "  chess_cpp nnue-eval <net|fallback> [fen...]\n"
+        "  chess_cpp nnue-parity <net|fallback> <ref_file>\n"
+        "  chess_cpp nnue-bench <net|fallback> [depth=10] [threads=1]\n"
         "  chess_cpp match-worker [tt_mb=16] [thr=1]  persistent SPSA/SPRT self-play worker\n");
 }
 
@@ -653,6 +973,17 @@ int main(int argc, char** argv) {
         const int ms = args.size() >= 2 ? std::stoi(args[1]) : 500;
         const int threads = args.size() >= 3 ? std::stoi(args[2]) : 1;
         return run_bench_time(ms, threads);
+    }
+    if (cmd == "nnue-eval" && args.size() >= 2) {
+        return run_nnue_eval(args[1], resolve_fen(args, 2));
+    }
+    if (cmd == "nnue-parity" && args.size() >= 3) {
+        return run_nnue_parity(args[1], args[2]);
+    }
+    if (cmd == "nnue-bench" && args.size() >= 2) {
+        const int depth = args.size() >= 3 ? std::stoi(args[2]) : 10;
+        const int threads = args.size() >= 4 ? std::stoi(args[3]) : 1;
+        return run_nnue_bench(args[1], depth, threads);
     }
     if (cmd == "match-worker") {
         const int tt_mb = args.size() >= 2 ? std::stoi(args[1]) : 16;

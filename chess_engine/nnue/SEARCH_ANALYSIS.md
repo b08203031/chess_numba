@@ -1,15 +1,12 @@
 # NNUE 搜尋演算法分析：理念、意義、細節與方法論
 
-本文件對 NNUE 模組中實現的搜尋演算法（[search.py](search.py)）及相關模組（如 [constants.py](constants.py)、[transposition_table.py](transposition_table.py)）進行了全面的分析。它闡明了底層邏輯（理念）、參數的意義、具體的實現選擇以及整體的算法方法論。
+> **2026-12 更新**：[`chess_engine/nnue/search.py`](search.py) 已全面同步並獨立快照自 `chess_engine/classical/search.py`（Wave 1–6 PVS / QS / 無鎖 Lazy SMP / zero-NRT raw pointer，`nnue_*` LLVM 符號隔離），並於 5 處遞迴走步／空著點接入 **SCReLU 懶更新累加器**（詳見 [ARCHITECTURE.md](ARCHITECTURE.md) 與 [古典搜尋算法分析](../classical/SEARCH_ANALYSIS.md)）。
 
----
-
-## 1. 總覽
-
-引擎在**迭代加深 (Iterative Deepening)** 框架內採用了**主要變例搜尋 (Principal Variation Search, PVS)**。這是現代西洋棋引擎的標準做法，通過優先嘗試最優可能的移動（主要變例，PV），並以極低的開銷證明其他移動皆劣於當前最優解（零窗口搜尋，Zero Window Search），從而高效地探索博弈樹。
+本文件保留 NNUE 搜尋框架核心概念導覽：
 
 **核心檔案：**
-*   [search.py](search.py)：核心搜尋邏輯（迭代加深、PVS、靜態搜尋）。
+*   [search.py](search.py)：核心搜尋邏輯（迭代加深、PVS、靜態搜尋、Lazy SMP、懶更新累加器掛勾）。
+*   [nnue_net.py](nnue_net.py) / [nnue_simd.py](nnue_simd.py)：SCReLU 量化前向與 `llvmlite.ir` SIMD 核心。
 *   [constants.py](constants.py)：調優參數、剪枝邊界與權重。
 *   [transposition_table.py](transposition_table.py)：置換表（哈希表）的實現。
 

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "eval.h"
+#include "nnue.h"
 #include "position.h"
 #include "search_tune.h"
 #include "tables_generated.h"
@@ -240,10 +241,24 @@ struct alignas(64) SearchContext {
     uint8_t tt_generation = 0;
     int nmp_min_ply = 0;
 
+    // Optional per-thread NNUE lazy accumulator state (nullptr in HCE mode -> +8B only on SearchContext)
+    std::unique_ptr<NnueState> nnue_state;
+
     // Cross-thread node publication (cache-line isolated to prevent false sharing)
     alignas(64) std::atomic<uint64_t> published_nodes{0};
     const std::atomic<uint64_t>* helper_published[64] = {};
     int helper_published_count = 0;
+
+    inline bool nnue_active() const noexcept { return nnue_state != nullptr; }
+
+    void set_nnue(std::shared_ptr<const NnueNetwork> net, bool enable) {
+        if (enable && net) {
+            if (!nnue_state) nnue_state = std::make_unique<NnueState>(std::move(net));
+            else nnue_state->set_network(std::move(net));
+        } else {
+            nnue_state.reset();
+        }
+    }
 
     SearchContext()
         : owned_shared(std::make_unique<SharedSearchState>()),
@@ -317,6 +332,7 @@ struct alignas(64) SearchContext {
         tt_generation = 0;
         nmp_min_ply = 0;
         eval_ctx.clear_tables();
+        if (nnue_state) nnue_state->invalidate_all();
         if (stop_flag) stop_flag->store(false, std::memory_order_relaxed);
     }
 

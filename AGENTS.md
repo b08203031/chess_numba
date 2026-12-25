@@ -32,8 +32,8 @@
 | [board-integrity.md](.agents/rules/board-integrity.md) | `board_operations` / `move_generator` / `zobrist` / `bitboard_utils` / `move` / `fen_parser` | 佔用同步、make/unmake、Zobrist |
 | [search-constraints.md](.agents/rules/search-constraints.md) | `search` / `search_heuristics` / `time_manager` / `transposition_table` | Negamax、將死距離、重複/50 步、剪枝安全 |
 | [hce-evaluation.md](.agents/rules/hce-evaluation.md) | `evaluation` / `pawns` / `material` / `endgame` / `constants` | HCE↔SF11、殘局尺度 |
-| [nnue-specification.md](.agents/rules/nnue-specification.md) | `chess_engine/nnue/**/*.py` | 拓撲、HalfKA、累加器、整數推理 |
-| [nnue-training.md](.agents/rules/nnue-training.md) | `chess_engine/nnue/ml_eval/**/*.py` | Factorizer 導出、loss、LR、採樣 |
+| [nnue-specification.md](.agents/rules/nnue-specification.md) | `chess_engine/nnue/**/*.py` | SCReLU 單層拓撲、Bullet 特徵、懶惰累加器、net.nnue 與整數/SIMD 推理 |
+| [nnue-training.md](.agents/rules/nnue-training.md) | `chess_engine/nnue/ml_eval/**/*.py` | Colab Pro Rust Bullet / PyTorch 訓練、量化導出與 bit-exact 驗證 |
 | [texel-tuner.md](.agents/rules/texel-tuner.md) | `tuner/**/*.{py,ipynb}` | 無 `K=1.000`、混合/純 WDL `K*` 分離、子桶守衛、Notebook 同步與跨平台路徑 |
 | [cpp-engine.md](.agents/rules/cpp-engine.md) | `cpp_engine/**` | 自包含獨立打包邊界、MinGW/Colab 建置與 LTO/PGO、與 Numba 一致性驗證 |
 

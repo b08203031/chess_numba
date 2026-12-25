@@ -33,8 +33,9 @@ python tools/run_sts.py --suite v6 --limit n50000 -c 4   # Strategic Test Suite 
 
 | 目錄 | 職責說明 |
 | :--- | :--- |
-| `chess_engine/` | 核心引擎套件：`classical/`（現行 HCE + 搜尋）、`classical_old/`（凍結對戰快照，僅用 `tools/sync_classical_old.py` 同步 `.py`）、`nnue/`（HalfKAv2_hm + `ml_eval/` 訓練/量化/推理）、`polyglot.bin`。模組詳情見 [chess_engine/README.md](chess_engine/README.md) |
-| `cpp_engine/` | **自包含原生 C++17 移植包**（Lazy SMP、PGO、Polyglot 開局庫、`match-worker` SPSA/SPRT 加速端）；整包集中並維持可隨時獨立拆出成獨立倉庫之邊界，見 [cpp_engine/README.md](cpp_engine/README.md) 與 [.agents/rules/cpp-engine.md](.agents/rules/cpp-engine.md) |
+| `chess_engine/` | 核心引擎套件：`classical/`（現行 HCE + 搜尋）、`classical_old/`（凍結對戰快照，僅用 `tools/sync_classical_old.py` 同步 `.py`）、`nnue/`（獨立現代搜尋快照 + 單層 SCReLU NNUE + `llvmlite.ir` SIMD + `net.nnue` 載入器）、`polyglot.bin`。模組詳情見 [chess_engine/README.md](chess_engine/README.md) |
+| `cpp_engine/` | **自包含原生 C++17 移植包**（HCE + 選配原生 AVX2 SCReLU NNUE 共用 `net.nnue`、Lazy SMP、PGO、Polyglot 開局庫、`match-worker` SPSA/SPRT 加速端）；整包集中並維持可隨時獨立拆出成獨立倉庫之邊界，見 [cpp_engine/README.md](cpp_engine/README.md) 與 [.agents/rules/cpp-engine.md](.agents/rules/cpp-engine.md) |
+| `nnue_trainer/` | 現代 SCReLU NNUE 訓練與封裝工具（Colab Pro Rust Bullet 工作台 `bullet_colab_runner.ipynb`、`chess_numba_trainer.rs`、`pack_bullet_to_nnue.py`） |
 | `tuner/` | Classical HCE 靜態 Texel / SPSA 調參工作台（`texel_tuner_runner.ipynb`、`data_pipeline/`、`nnue_pipeline/`） |
 | `tune_search/` | 搜尋常數 SPSA 調優器（44 軸 runtime `SearchContext.tune[]` 單次 JIT + UCI compile-time 路徑） |
 | `tune_eval_match/` | 對局式 HCE 評估權重 SPSA（單進程共享 JIT、`SearchContext.eval_weights`） |
@@ -52,12 +53,12 @@ python tools/run_sts.py --suite v6 --limit n50000 -c 4   # Strategic Test Suite 
 ### 1. 核心手冊與 AI 規範（日常優先閱讀）
 * **[AI 助手入口 (`AGENTS.md`)](AGENTS.md)** 與 **`.agents/rules/`**（工作流、Numba JIT、棋盤完整性、搜尋約束、HCE、NNUE、Texel 調參規範）
 * **[引擎核心架構說明書](chess_engine/README.md)**：UCI、分層架構與 `classical` / `classical_old` / `nnue` 模組清單
-* **[原生 C++17 引擎包說明書](cpp_engine/README.md)**：自包含 `cpp_engine/` 架構、MinGW/Colab LTO/PGO 建置、`--backend cpp` SPSA 加速與獨立拆分指南
+* **[原生 C++17 引擎包說明書](cpp_engine/README.md)**：自包含 `cpp_engine/` 架構、選配原生 AVX2 SCReLU NNUE（共用 `net.nnue`）、MinGW/Colab LTO/PGO 建置、`--backend cpp` SPSA/SPRT 加速與獨立拆分指南
 * **[Classical HCE 調參手冊](tuner/README.md)**：20M EPD / `val_pgn` / `SF19` 混合標籤、per-dataset `K*` 分離、SPSA `scales^2` 與子桶守衛
 * **[搜尋參數 SPSA 手冊](tune_search/README.md)**：96/44 軸清冊、Fishtest `inprocess` SPSA、L0→L2 SPRT 流程與非對稱峭壁經驗
 * **[對局式 HCE 權重 SPSA](tune_eval_match/README.md)**：單進程共享 JIT 的 `eval_weights`（99 軸含威脅/王安全/空間）對局 SPSA 與 `L1→L2→400k` 驗證
 * **[引擎對戰指南](tools/TOURNAMENT_TUTORIAL.md)**、**[對戰分析框架](tournament_analysis/README.md)**、**[SPRT 統計原理](tournament_analysis/sprt_tutorial.md)**
-* **[NNUE 架構設計說明](chess_engine/nnue/ARCHITECTURE.md)** 與 **[NNUE 訓練及量化說明書](chess_engine/nnue/ml_eval/ml_eval_documentation_and_architecture.md)**
+* **[NNUE 架構設計說明](chess_engine/nnue/ARCHITECTURE.md)** 與 **[NNUE 訓練及封裝說明書](chess_engine/nnue/ml_eval/ml_eval_documentation_and_architecture.md)**
 
 ### 2. 現行系統分析、審計與專題報告
 * **[HCE 與 SF11 對齊審核](chess_engine/classical/HCE_SF11_GAP_AUDIT.md)**（HCE 對齊主文件）與 **[殘局 vs Stockfish 驗證](chess_engine/classical/ENDGAME_SF_VERIFICATION.md)**

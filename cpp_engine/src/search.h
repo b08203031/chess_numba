@@ -72,12 +72,20 @@ public:
     const int32_t* eval_weights() const { return active_ew_; }
     const int32_t* search_tune() const { return active_tune_; }
 
+    bool load_nnue(const std::string& path, std::string& err_out, bool enable = true);
+    void set_nnue_network(std::shared_ptr<const NnueNetwork> net, bool enable = true);
+    bool set_use_nnue(bool enable, std::string& err_out);
+    bool nnue_enabled() const { return use_nnue_ && nnue_net_ != nullptr; }
+    bool has_nnue_network() const { return nnue_net_ != nullptr; }
+    std::string nnue_summary() const;
+
     SearchResult search(Position& pos, const SearchLimits& limits,
                         const std::vector<uint64_t>& game_history, uint8_t tt_gen = 1,
                         bool verbose = true);
 
 private:
     struct HelperWorker;
+    void sync_nnue_contexts();
 
     TranspositionTable tt_;
     SharedSearchState shared_;
@@ -85,5 +93,7 @@ private:
     std::vector<std::unique_ptr<HelperWorker>> workers_;
     int32_t active_ew_[EW_SIZE];
     int32_t active_tune_[TUNE_SIZE];
+    std::shared_ptr<const NnueNetwork> nnue_net_;
+    bool use_nnue_ = false;
     int num_threads_ = 1;
 };

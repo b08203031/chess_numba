@@ -1,61 +1,112 @@
-# NNUE 架構說明文件 (Deployed LayerStackNNUE)
+# NNUE 架構說明文件 (Modern Standalone SCReLU NNUE)
 
-本文檔詳細說明了本引擎目前實際部署運行的神經網路評價函數（NNUE）架構及其設計理念。
-
----
-
-## 1. 架構總覽 (Architecture Overview)
-
-目前部署運行的網路是一個多層前饋神經網路，具備 **8 個獨立的決策分桶 (LayerStack Buckets)** 與 **結構重參數化 (Structural Re-parameterization)** 技術，專門為西洋棋的稀疏特徵與 JIT 即時推論進行了極限優化。
-
-**拓撲結構：**
-`22528 (Sparse) -> 512 (Accumulator) x 2 -> 1024 (Concatenated) -> [8 Buckets x (FC2: 32 -> FC3: 32 -> FC4: 1)]`
-
-### 第一層：共享特徵累積層 (Accumulator / Feature Transformer)
-*   **輸入特徵**：HalfKAv2_hm (King-Relative Piece Square, featuring interleaved channels and horizontal mirroring). 考慮了己方國王位置（經水平鏡像映射到 a-d 檔案）與全場其餘棋子位置的組合，共 **22,528** 種特徵。
-*   **維度**：**512**。能精準捕捉細微的局面結構差異。
-*   **計算方式**：採用增量更新（Incremental Update）。在搜尋樹遍歷中，每走一步只需對 Accumulator 進行加減法向量運算（除了國王移動觸發全重構外），運算複雜度為 $O(1)$。
-*   **激活函數**：在訓練期（浮點數域）為 `ClippedReLU(0.0, 127.0)`。在推理期（整數域）由於輸入被乘以 $Q_1 = 127$ 進行縮放，其對應的激活邊界為 `ClippedReLU(0, 16129)`（其中 $127 \times 127 = 16129$）。
-*   **特徵拼接 (Concat)**：將行棋方 STM 的 512 維向量與非行棋方 NSTM 的 512 維向量拼接，形成 **1024** 維向量作為決策層的輸入。
-
-### 第二層至第四層：決策分桶層 (8 LayerStack Buckets)
-決策層共有 **8 個分桶 (Buckets)**。系統依據棋盤上當前的**總子力數 (Piece Count)** 自動路由至對應的決策分桶：
-$$\text{bucket} = \text{clamp}\left(\frac{\text{piece\_count} - 1}{4}, 0, 7\right)$$
-
-每個分桶內部包含三層全連接層：
-*   **FC2 (特徵融合層)**：$1024 \to 32$。激活函數在訓練期為 `ClippedReLU(0.0, 127.0)`，推理期量化後對應為整數域的 `ClippedReLU(0, 16129)`。
-*   **FC3 (特徵壓縮層)**：$32 \to 32$。激活同上。
-*   **FC4 (決策輸出層)**：$32 \to 1$。線性輸出（Logit），隨後經量化縮放轉換為 Centipawn (cp) 分數。
+本文件說明 `chess_engine/nnue/` 的現代單隱藏層 **SCReLU NNUE** 架構、自描述 `net.nnue` 權重格式、懶更新累加器、可攜式 `llvmlite.ir` SIMD 核，以及與 `classical/` 的零衝突隔離設計。
 
 ---
 
-## 2. 核心設計理念 (Design Philosophy)
+## 1. 架構總覽與兩階段參數化設計
 
-### A. 結構重參數化 (Structural Re-parameterization)
-這是本架構在工程與訓練上的核心突破：
-1.  **訓練期 (Training Phase)**：
-    *   為了防止分桶過多導致罕見局面（如少子殘局 Bucket 0）訓練不足，模型引入了**全域基礎流形 (Factorizer)** 加上**每個分桶獨立的殘差偏置 ($\Delta W, \Delta b$)**。
-    *   全域基礎層接受全數據集的梯度流更新，而各分桶殘差只接收該分桶樣本的梯度。分桶殘差在初始化時被設為零，使 Factorizer 在訓練早期主導學習。
-    *   計算公式：
-        $$W_{\text{effective}} = W_{\text{fact}} + \Delta W_b$$
-        $$b_{\text{effective}} = b_{\text{fact}} + \Delta b_b$$
-2.  **推論期 (Inference Phase / Export)**：
-    *   在訓練完成後，我們在代數上將 Factorizer 權重與各分桶殘差**精確融合**（$W_{\text{export}}[b] = W_{\text{fact}} + \Delta W_b$），直接將其導出為獨立的 8 組量化參數。
-    *   因此，Numba 即時推論端**完全不需要**做任何多餘的分支相加，推理耗時降為零，保持極限 NPS。
+`chess_engine/nnue/` 透過獨立快照完整複用 `classical/` 的現代搜尋核心（Wave 1–6 PVS、QS、Lazy SMP、zero-NRT raw pointer），並將所有 LLVM 外部符號加上 **`nnue_*`** 前綴（`nnue_ro_blob`、`nnue_fn_*`），可與 `chess_engine.classical` 在**同一 Python 進程**內零衝突高速對戰。
 
-### B. 零記憶體開銷與 JIT 優化 (Zero-Memory Overhead & JIT Optimization)
-*   **整數化量化 (Integer Quantization)**：
-    *   模型透過 $Q_1 = 127$ 與 $Q_{\text{hidden}} = 128$ 進行整數化。
-    *   在 Numba 推理中，所有的除法與激活操作被轉化為極快的二進位位移運算（`>> 7`）和 `max/min` 邊界限制，完美契合 CPU 緩存與 SIMD 自動向量化。最終輸出使用與 $\sigma(0.0025 \times \text{cp})$ 對齊的 `trunc_toward_zero(output, 41)`（即 `trunc(output / 41)`：對正數使用 `output // 41`，對負數使用 `-((-output) // 41)`，以確保正負估值在整數截斷時的對稱性，避免 Negamax 搜尋因非對稱截斷產生偏差）。
-*   **物理極限防爆 (Physical Weight Bounds)**：
-    *   在訓練期對 FC1 稀疏層進行物理上限夾逼（Clamping），限制單個權重絕對值不超過 `FC1_MAX_WEIGHT = 4.0`。由於第一層量化因子 $Q_1 = 127$，對應的整數權重最大絕對值限制為 $4.0 \times 127 = 508$。
-    *   由於一盤西洋棋最多只有 32 個棋子，即稀疏輸入特徵在任一局面下最多有 32 個激活值。在最極端的多子密集局面下，累加器單維最大可能值為 $32 \times 508 = 16,256$，這完全在 `int16` / `int32` 的數值安全範圍內，保證累加與前向傳播絕不溢出，大幅提升了數值穩定性。
+**統一拓撲（無 FC2/FC3 矩陣乘法）：**
+
+```text
+Input (KB × 768 sparse)
+  → Shared Feature Transformer (int16 accumulator, H) × 2 perspectives
+  → Clipped Squared ReLU: clamp(acc, 0, QA)^2
+  → Output Buckets (OB = 8, MaterialCount) → scalar int16/int32 dot → cp
+```
+
+| 階段 | Input Buckets (`KB`) | 水平鏡像 (`HM`) | Hidden (`H`) | Output Buckets (`OB`) | 權重大小 |
+| :--- | ---: | :---: | ---: | ---: | ---: |
+| **Stage 1（預設）** | `1`（`Chess768`） | 否 (`flags=0`) | `256` | `8` | ~0.4 MB |
+| **Stage 2（主力）** | `10`（`ChessBucketsMirrored`） | 是 (`flags=1`) | `512` | `8` | ~8.0 MB |
 
 ---
 
-## 3. 性能指標與參數
+## 2. 特徵編碼與 Output Bucket（嚴格對齊 `jw1912/bullet`）
 
-*   **單桶決策參數**：約 3.4 萬個 dense 參數（總共 8 個桶約 27 萬個）。
-*   **累加器參數 (FC1)**：約 2,300 萬個參數（由 8 個分桶共享）。
-*   **訓練目標**：BCEWithLogitsLoss (WDL 勝平負機率預測)。
-*   **適用資料集**：`ultimate_halfka_farseerT75.npz` (包含子力分桶特徵與 WDL 標籤)。
+棋子索引沿用本引擎約定：`0..5` 為白方 `P/N/B/R/Q/K`，`6..11` 為黑方 `P/N/B/R/Q/K`；方格編號 `a1=0, h1=7, a8=56, h8=63`。
+
+對視角 `persp`（`0=White`、`1=Black`）：
+- White：`is_opp = 0`（己方 `0..5`）或 `1`（敵方 `6..11`），`sq_o = sq`，`ksq_o = king_w_sq`。
+- Black：`is_opp = 1`（`0..5`）或 `0`（`6..11`），`sq_o = sq ^ 56`，`ksq_o = king_b_sq ^ 56`。
+- 若啟用水平鏡像（`flags & 1`）且 `(ksq_o & 7) > 3`：`flip_h = 7`，否則 `0`。
+- `kb = kb_map64[ksq_o]`，其中 `kb_map64` 由 32 格半盤面 `layout32` 鏡像展開：
+  `kb_map64[sq] = layout32[(sq >> 3) * 4 + [0, 1, 2, 3, 3, 2, 1, 0][sq & 7]]`。
+- 特徵索引：`kb * 768 + is_opp * 384 + pt * 64 + (sq_o ^ flip_h)`。
+
+Output Bucket（對齊 Bullet `MaterialCount::<OB>`）：
+- `divisor = (32 + OB - 1) // OB`（`OB=8` 時為 `4`）
+- `bucket = clamp((piece_count - 2) // divisor, 0, OB - 1)`
+
+---
+
+## 3. 量化前向算術與防溢位保證
+
+量化常數（對齊 Bullet 標準）：`QA = 255`、`QB = 64`、`SCALE = 400`。
+
+1. 每個視角神經元執行 SCReLU：`c = clamp(acc[i], 0, QA)`。
+2. `STM` 與 `NTM` 分別於 `<8 x i32>` 向量暫存器內累加 `int32(c) * int32(w) * int32(c)`，再將 16 條 lane 全數 sign-extend 為 `int64` 加總。
+   - 在 `H <= 1024`、`QA = 255`、`|w| <= 127` 下，單 lane 最大累加值約 `1.06e9 < INT32_MAX`，零溢位風險。
+3. 雙段向零截斷整數除法（維持 Negamax 嚴格對稱）：
+   - `raw = trunc_div(dot64, QA) + l1b[bucket]`
+   - `cp = trunc_div(raw * SCALE, QA * QB)`
+4. `chess_engine/nnue/evaluation.py` 外層保留 `endgame.py` 專用殘局短路（`±VALUE_KNOWN_WIN`），並套用 SF19 線性 50 步衰減 `v -= trunc_div(v * rule50, 199)`，最後夾於 `(-VALUE_KNOWN_WIN + 1, VALUE_KNOWN_WIN - 1)`。
+
+---
+
+## 4. 自描述二進位權重格式（`net.nnue`）
+
+固定 **128-byte Little-Endian Header**（`<8s8I32s32s24s`）緊接零填充連續 `int16` 原始張量（與 Bullet `SavedFormat` 順序完全一致）：
+
+| 欄位 | 型別 / 大小 | 說明 |
+| :--- | :--- | :--- |
+| `magic` | `8s` | `b"CNNNUE01"` |
+| `version` | `u32` | `1` |
+| `input_buckets` | `u32` | Stage 1 = `1`，Stage 2 = `10` |
+| `hidden_size` | `u32` | `16` 的倍數，上限 `MAX_NNUE_HL = 1024` |
+| `output_buckets` | `u32` | 預設 `8` |
+| `qa`, `qb`, `scale` | `3 × u32` | 預設 `255, 64, 400` |
+| `flags` | `u32` | `bit 0`: 水平鏡像 (`HM`) |
+| `layout32` | `32s` | `uint8[32]` 半盤面王桶映射 |
+| `payload_sha256` | `32s` | Payload 原始 SHA-256 摘要（載入時強制校驗） |
+| `reserved` | `24s` | 補零對齊 128 bytes |
+
+Payload 順序：`l0w[KB*768, H]`、`l0b[H]`、`l1w[OB, 2*H]`、`l1b[OB]`（全數 `<i2`）。
+
+> 若本機尚未放置 `chess_engine/nnue/weights/net.nnue`，引擎會自動啟用內建的線性子力對稱 `create_fallback_network()`（無崩潰、無隨機亂走），透過 `CHESS_NNUE_EVAL_FILE` 或 UCI `setoption name EvalFile value <path>` 可在不重編譯 JIT 的情況下熱切換權重。
+
+---
+
+## 5. 懶更新累加器與純 Numba SIMD
+
+- **Zero-NRT Raw Pointer & `cache=True`**：`SearchContext` 配置 `nnue_acc`（flat `int16[(MAX_PLY+4)*2*1024]`）、`nnue_acc_valid`（`uint8`）、`nnue_dirty`（`int16[(MAX_PLY+4, 8)]`），並以 `raw_ptrs[RP_NNUE_*]` 傳遞權重與緩衝位址；無任何大型模組級全域陣列，全鏈維持 `cache=True`。
+- **懶更新（Lazy Accumulator）**：`make_move` / `make_null_move` 不觸碰累加器向量，只在遞迴搜尋通過合法性後寫入精簡 `nnue_dirty[ply + 1]` 並清零 `nnue_acc_valid[ply + 1]`；真正進入評估時才從最近乾淨祖先 `clean_ply` 補齊至 `ply`（遇王桶/鏡像變化則自動觸發該視角全刷新）。
+- **雙核 SIMD（`nnue_simd.py`）**：
+  - 向量核採用 `llvmlite.ir` 可攜式 `<16 x i16>` / `<8 x i32>` 指令（x86-64 自動降為 AVX2、ARM 自動降為 NEON，零 C/C++ 編譯依賴）。
+  - 純量核 `_scalar_*_i16` 供單元測試進行 **0 cp 位元等價對拍**。
+- **Lazy SMP 支援**：每個執行緒持有獨立 `nnue_acc / nnue_acc_valid / nnue_dirty`，共享唯讀權重指標與 TT / SharedHistories。
+
+---
+
+## 6. Stage 1 → Stage 2 升級路徑
+
+1. 在 `nnue_trainer/bullet_colab_runner.ipynb` 將 `STAGE = 2`（開啟 `ChessBucketsMirrored` 10 桶 + `l0f` factoriser + `HL=512`）。
+2. 用 `nnue_trainer/pack_bullet_to_nnue.py --stage 2 --verify-parity ...` 封裝為 `net_s2.nnue`。
+3. 直接以 `EvalFile` / `CHESS_NNUE_EVAL_FILE` 載入，**無須修改推論程式碼或重編譯 JIT**。
+4. （後續效能優化選項）於 `nnue_net.py` 加入每執行緒 Finny Table 快取以加速 Stage 2 國王切桶刷新。
+
+---
+
+## 7. 雙執行期等價性（`chess_engine/nnue/` Numba + `cpp_engine/` C++17 AVX2）
+
+本專案提供兩套**完全共用同一份 `CNNNUE01` `net.nnue` 權重檔**且達 **`0 cp` 位元等價（bit-exact）**的推論執行期：
+
+| 執行期 | 位置 | 向量化與累加器 | 啟動 / 介面 |
+| :--- | :--- | :--- | :--- |
+| **Python / Numba** | `chess_engine/nnue/` | Zero-NRT raw-pointer 懶累加器 + `llvmlite.ir` `<16 x i16>/<8 x i32>` SIMD | `python main_nn.py`、UCI `EvalFile`、`assistant.py`（`Python/Numba NNUE (main_nn.py)`） |
+| **原生 C++17** | `cpp_engine/src/nnue.{h,cpp}` | 64B 對齊懶累加器 `NnueState` + AVX2（`_mm256_mullo_epi16`/`_mm256_madd_epi16`）與純量回退 | `cpp_engine/chess_cpp` UCI `UseNNUE`（預設 `false`）/ `EvalFile`、CLI `nnue-eval`/`nnue-parity`/`nnue-bench`、`match-worker` `set-nnue`、`sprt_match_cpp.py --nnue-a/--nnue-b`、`assistant.py`（`C++ NNUE (cpp_engine)`） |
+
+- **完全等價保證**：兩端均實作相同特徵索引、輸出桶、雙段向零截斷量化算術（`QA=255, QB=64, SCALE=400`）、專用殘局短路、`rule50` 衰減、內建 `fallback` 網路與 SHA-256 校驗；透過 `python cpp_engine/tools/gen_nnue_reference.py --run-parity` 與 `python -m unittest tests.test_cpp_nnue_parity -v` 驗證 Stage 1、Stage 2 及 `fallback` 在靜態與多步懶更新（含王切桶／鏡像、易位、吃過路兵、升變、空步）下均為 `max_diff = 0`。
+- **維持 `cpp_engine/` 獨立可拆分邊界**：所有 C++ NNUE 實作（含自包含 FIPS 180-4 SHA-256）集中於 `cpp_engine/src/nnue.{h,cpp}`，零外部依賴、零硬編碼父目錄路徑，不影響 `cpp_engine/` 預設 HCE 等價性與隨時獨立拆出成獨立倉庫的能力（詳見 [`cpp_engine/README.md`](../../cpp_engine/README.md) 與 [`.agents/rules/cpp-engine.md`](../../.agents/rules/cpp-engine.md)）。

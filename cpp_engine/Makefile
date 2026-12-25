@@ -6,7 +6,7 @@
 #   mingw32-make ARCH=x86-64-v3   portable AVX2 build for other machines / Colab
 ARCH ?= native
 SRCS := src/main.cpp src/bitboard.cpp src/position.cpp src/movegen.cpp \
-        src/see.cpp src/pawns.cpp src/material.cpp src/endgame.cpp src/eval.cpp \
+        src/see.cpp src/pawns.cpp src/material.cpp src/endgame.cpp src/eval.cpp src/nnue.cpp \
         src/tt.cpp src/heuristics.cpp src/search.cpp src/book.cpp src/match_worker.cpp src/uci.cpp
 HDRS := $(wildcard src/*.h)
 

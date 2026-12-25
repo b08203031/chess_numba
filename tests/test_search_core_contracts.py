@@ -307,13 +307,13 @@ class TestSearchCoreContracts(unittest.TestCase):
         from chess_engine.classical.search_heuristics import _is_repetition_jit
         from chess_engine.classical.transposition_table import numba_tt_entry_type
 
-        for path_str in ('chess_engine/classical/search_heuristics.py', 'chess_engine/nnue/search.py'):
+        for path_str in ('chess_engine/classical/search_heuristics.py', 'chess_engine/nnue/search_heuristics.py'):
             src = (ROOT / path_str).read_text(encoding='utf-8')
             self.assertIn('def _is_repetition_jit(', src)
 
         for path_str in ('chess_engine/classical/search.py', 'chess_engine/nnue/search.py'):
             src = (ROOT / path_str).read_text(encoding='utf-8')
-            self.assertIn('_is_repetition_raw(' if 'classical' in path_str else '_is_repetition_jit(', src)
+            self.assertIn('_is_repetition_raw(', src)
             self.assertIn('if ply > 0:', src)
             self.assertIn('halfmove_clock_qs >= FIFTY_MOVE_RULE_LIMIT', src)
             self.assertIn('start_offset = count - limit', src)
