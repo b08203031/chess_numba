@@ -75,7 +75,7 @@ cpp_engine/
 │   ├── heuristics.{h,cpp}  # Ordering, templated gravity, LMR stats, repetition/Cuckoo checks
 │   ├── time_manager.h      # UCI time allocation
 │   ├── search.{h,cpp}      # PVS/LMR/NMP/ProbCut/SE/QS + persistent SearchPool & best-thread voting
-│   ├── uci.{h,cpp}         # Standalone UCI loop (Hash/Threads/OwnBook/BookFile/Move Overhead/EvalWeights/SearchTune/UseNNUE/EvalFile)
+│   ├── uci.{h,cpp}         # Standalone UCI loop (Hash/Threads/MultiPV/OwnBook/BookFile/Move Overhead/EvalWeights/SearchTune/UseNNUE/EvalFile)
 │   ├── book.{h,cpp}        # Polyglot .bin opening book reader
 │   ├── match_worker.{h,cpp}# Persistent stdin/stdout self-play worker for SPSA/SPRT (incl. set-nnue)
 │   ├── profiler.h          # Opt-in RDTSC cycle profiler (-DPROFILE_HOTSPOTS; zero overhead otherwise)
@@ -147,7 +147,11 @@ python tools/export_tables.py
 .\chess_cpp.exe eval-bench tests/eval_reference.txt 200
 ```
 
-Supported UCI commands: `uci`, `isready`, `setoption name Hash|Threads|Clear Hash|OwnBook|BookFile|Move Overhead|EvalWeights|SearchTune|UseNNUE|EvalFile`, `ucinewgame`, `position [startpos|kiwipete|fen ...] [moves ...]`, `go [depth|nodes|movetime|wtime|btime|winc|binc|movestogo|infinite]`, `stop`, `d`, `quit`.
+Supported UCI commands: `uci`, `isready`, `setoption name Hash|Threads|MultiPV|Clear Hash|OwnBook|BookFile|Move Overhead|EvalWeights|SearchTune|UseNNUE|EvalFile`, `ucinewgame`, `position [startpos|kiwipete|fen ...] [moves ...]`, `go [depth|nodes|movetime|wtime|btime|winc|binc|movestogo|infinite]`, `stop`, `d`, `quit`.
+
+### MultiPV Support (Shared Across HCE & NNUE)
+- `option name MultiPV type spin default 1 min 1 max 256` (default `1` keeps the exact single-PV fast path and `0`-diff `search-parity`).
+- When `MultiPV > 1`: automatically skips the opening book so all `K` lines are analyzed, clamps to legal root move count, runs a Stockfish-style root-exclusion loop (`SearchContext::root_excluded_moves`) with per-move aspiration EMA and TT/history protection (`ply == 0 && root_excluded_count > 0` skips root TT overwrite & post-search history/correction updates), supports Lazy SMP helpers (`Threads > 1`), and emits descending-score `info depth D multipv 1..K score ... pv ...` with `bestmove == multipv 1`.
 
 ### Fast C++ SPSA & SPRT (Embedded in `chess_numba`)
 

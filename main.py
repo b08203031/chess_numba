@@ -108,6 +108,7 @@ def uci_loop():
     game_history = []  # List to track Zobrist keys for repetition detection
     own_book = True
     num_threads = 1
+    multi_pv = 1
     helper_search_contexts = []
 
     while True:
@@ -132,6 +133,7 @@ def uci_loop():
                 print(f"option name Hash type spin default {TT_SIZE_MB} min 1 max 4096")
                 print("option name OwnBook type check default true")
                 print("option name Threads type spin default 1 min 1 max 64")
+                print("option name MultiPV type spin default 1 min 1 max 256")
                 print("uciok", flush=True)
             elif command == "setoption":
                 try:
@@ -139,9 +141,12 @@ def uci_loop():
                     value_idx = tokens.index("value")
                     opt_name = " ".join(tokens[name_idx+1:value_idx])
                     opt_val = " ".join(tokens[value_idx+1:])
-                    if opt_name == "OwnBook":
+                    if opt_name.lower() == "ownbook":
                         own_book = opt_val.lower() == "true"
                         print(f"info string OwnBook set to {own_book}", flush=True)
+                    elif opt_name.lower() == "multipv":
+                        multi_pv = max(1, min(256, int(opt_val)))
+                        print(f"info string MultiPV set to {multi_pv}", flush=True)
                     elif opt_name.lower() == "hash":
                         hash_mb = max(1, min(4096, int(opt_val)))
                         transposition_table = create_transposition_table(hash_mb)
@@ -296,7 +301,9 @@ def uci_loop():
                 max_depth = 128
                 time_config = {}
 
-                if "movetime" in tokens:
+                if "infinite" in tokens:
+                    time_config = {'optimum_time': 0, 'maximum_time': 0}
+                elif "movetime" in tokens:
                     movetime_ms = int(tokens[tokens.index("movetime") + 1])
                     time_config = {'optimum_time': movetime_ms, 'maximum_time': movetime_ms}
                 elif "depth" in tokens:
@@ -318,8 +325,8 @@ def uci_loop():
                 # --- Opening Book Logic / 開局書邏輯 ---
                 book_moves = []
                 zobrist_key = board_state[2][4]
-                # Only use book if own_book option is True and halfmove clock is low (early game)
-                if own_book and board_state[2][3] < 20:
+                # Only use book if own_book option is True, MultiPV == 1, and halfmove clock is low
+                if own_book and multi_pv == 1 and board_state[2][3] < 20:
                     book_moves = opening_book.lookup(zobrist_key, board_state)
 
                 if book_moves:
@@ -334,6 +341,7 @@ def uci_loop():
                 
                 # Copy history list to avoid thread safety issues if main thread modifies it (though in UCI it waits)
                 current_game_history = list(game_history)
+                current_multi_pv = multi_pv
 
                 # Start Search Thread / 啟動搜尋線程
                 def search_worker():
@@ -341,6 +349,7 @@ def uci_loop():
                         board_state[0], board_state[1], board_state[2], max_depth, time_config, global_search_context,
                         game_history_list=current_game_history, tt_generation=global_tt_generation,
                         num_threads=num_threads, helper_contexts=helper_search_contexts,
+                        multi_pv=current_multi_pv,
                     )
                     print(f"bestmove {move_to_uci(best_move)}", flush=True)
 

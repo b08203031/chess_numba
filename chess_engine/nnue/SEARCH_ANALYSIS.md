@@ -1,6 +1,6 @@
 # NNUE 搜尋演算法分析：理念、意義、細節與方法論
 
-> **2026-12 更新**：[`chess_engine/nnue/search.py`](search.py) 已全面同步並獨立快照自 `chess_engine/classical/search.py`（Wave 1–6 PVS / QS / 無鎖 Lazy SMP / zero-NRT raw pointer，`nnue_*` LLVM 符號隔離），並於 5 處遞迴走步／空著點接入 **SCReLU 懶更新累加器**（詳見 [ARCHITECTURE.md](ARCHITECTURE.md) 與 [古典搜尋算法分析](../classical/SEARCH_ANALYSIS.md)）。
+> **2026-12 更新**：[`chess_engine/nnue/search.py`](search.py) 已全面同步並獨立快照自 `chess_engine/classical/search.py`（Wave 1–6 PVS / QS / 無鎖 Lazy SMP / zero-NRT raw pointer / 原生 UCI `MultiPV` 1..256，`nnue_*` LLVM 符號隔離），並於 5 處遞迴走步／空著點接入 **SCReLU 懶更新累加器**（詳見 [ARCHITECTURE.md](ARCHITECTURE.md) 與 [古典搜尋算法分析](../classical/SEARCH_ANALYSIS.md) §19）。
 
 本文件保留 NNUE 搜尋框架核心概念導覽：
 

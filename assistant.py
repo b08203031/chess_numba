@@ -220,14 +220,19 @@ class EngineProcess:
         except Exception as e:
             self.callback_queue.put({"type": "error", "message": f"Failed to start engine: {e}"})
 
-    def start_search(self, position_cmd: str, go_cmd: str, search_id: int, own_book: bool = True):
-        """Atomically configures OwnBook, sets position (with full move history), and starts `go`."""
+    def start_search(self, position_cmd: str, go_cmd: str, search_id: int, own_book: bool = True, multi_pv: int = 1):
+        """Atomically configures OwnBook & MultiPV, sets position (with full move history), and starts `go`."""
         if not (self.running and self.process):
             return
+        try:
+            mpv = max(1, min(256, int(multi_pv)))
+        except Exception:
+            mpv = 1
         with self._lock:
             self._inflight_search_ids.append(search_id)
             try:
                 self.process.stdin.write(f"setoption name OwnBook value {'true' if own_book else 'false'}\n")
+                self.process.stdin.write(f"setoption name MultiPV value {mpv}\n")
                 self.process.stdin.write(position_cmd + "\n")
                 self.process.stdin.write(go_cmd + "\n")
                 self.process.stdin.flush()
@@ -303,11 +308,21 @@ class EngineProcess:
                 idx = parts.index("string")
                 info_data["string"] = " ".join(parts[idx + 1:])
 
+            if "multipv" in parts:
+                idx = parts.index("multipv")
+                if idx + 1 < len(parts):
+                    try:
+                        info_data["multipv"] = int(parts[idx + 1])
+                    except ValueError:
+                        pass
+
             if "score" in parts:
                 idx = parts.index("score")
                 if idx + 2 < len(parts):
                     info_data["score_type"] = parts[idx + 1]
                     info_data["score_val"] = parts[idx + 2]
+                    if idx + 3 < len(parts) and parts[idx + 3] in ("lowerbound", "upperbound"):
+                        info_data["score_bound"] = parts[idx + 3]
 
             for key in ("depth", "seldepth", "nodes", "nps", "time"):
                 if key in parts:
@@ -335,7 +350,7 @@ class ChessVisionApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("西洋棋視覺助理 (Chess Vision App)")
-        self.geometry("500x800")
+        self.geometry("500x840")
 
         # Defer topmost to avoid locking the window on startup
         self.after(500, lambda: self.attributes('-topmost', True))
@@ -361,7 +376,10 @@ class ChessVisionApp(tk.Tk):
         self.autoplay_mode_var = tk.StringVar(value="fixed")  # "fixed" or "self"
         self.use_book_var = tk.BooleanVar(value=True)
         self.threads_var = tk.StringVar(value="1")
+        self.multipv_var = tk.StringVar(value="1")
         self.default_hash_mb = 512  # 4x engine default TT_SIZE_MB (128 MB)
+        self._multipv_lines = {}
+        self.multipv_arrows = []
 
         # Manual Mode & Arrow States
         self.redo_stack = []
@@ -426,6 +444,7 @@ class ChessVisionApp(tk.Tk):
             ("auto_play", "auto_play_var"),
             ("autoplay_mode", "autoplay_mode_var"),
             ("use_book", "use_book_var"),
+            ("multipv", "multipv_var"),
             ("limit_by_depth", "limit_by_depth_var"),
             ("depth_limit", "depth_limit_var"),
             ("limit_by_nodes", "limit_by_nodes_var"),
@@ -760,6 +779,20 @@ class ChessVisionApp(tk.Tk):
         ToolTip(cb_threads, "Lazy SMP 多核心平行搜尋執行緒數\nNumber of CPU threads for Lazy SMP parallel search")
         row_idx += 1
 
+        # MultiPV (Top-K Principal Variations)
+        ttk.Label(self.tab_auto, text="多主變例 (MultiPV):").grid(row=row_idx, column=0, sticky="w")
+        cb_multipv = ttk.Combobox(
+            self.tab_auto,
+            textvariable=self.multipv_var,
+            values=["1", "2", "3", "4", "5", "6", "8", "10"],
+            width=6,
+        )
+        cb_multipv.grid(row=row_idx, column=1, columnspan=2, sticky="w")
+        cb_multipv.bind("<<ComboboxSelected>>", self.on_multipv_changed)
+        cb_multipv.bind("<FocusOut>", self.on_multipv_changed)
+        ToolTip(cb_multipv, "同時分析前 K 條最佳變例 (1..256；>1 時跳過開局書並於分析區顯示多條主線)\nNumber of principal variations to analyze")
+        row_idx += 1
+
         # Limit by Nodes Option
         self.limit_by_nodes_var = tk.BooleanVar(value=False)
         chk_limit_nodes = ttk.Checkbutton(
@@ -896,7 +929,19 @@ class ChessVisionApp(tk.Tk):
         chk_book_manual = ttk.Checkbutton(self.tab_manual, text="使用開局書 (Use Opening Book)", variable=self.use_book_var, command=self.on_toggle_book)
         chk_book_manual.grid(row=3, column=0, columnspan=3, sticky="w", pady=2)
 
-        ttk.Button(self.tab_manual, text="翻轉棋盤 (Flip Board)", command=self.flip_board).grid(row=4, column=0, columnspan=3, pady=5, sticky="ew")
+        ttk.Label(self.tab_manual, text="多主變例 (MultiPV):").grid(row=4, column=0, sticky="w", pady=2)
+        cb_multipv_manual = ttk.Combobox(
+            self.tab_manual,
+            textvariable=self.multipv_var,
+            values=["1", "2", "3", "4", "5", "6", "8", "10"],
+            width=6,
+        )
+        cb_multipv_manual.grid(row=4, column=1, columnspan=2, sticky="w", pady=2)
+        cb_multipv_manual.bind("<<ComboboxSelected>>", self.on_multipv_changed)
+        cb_multipv_manual.bind("<FocusOut>", self.on_multipv_changed)
+        ToolTip(cb_multipv_manual, "同時分析前 K 條最佳變例 (1..256)\nNumber of principal variations to analyze")
+
+        ttk.Button(self.tab_manual, text="翻轉棋盤 (Flip Board)", command=self.flip_board).grid(row=5, column=0, columnspan=3, pady=5, sticky="ew")
 
         # Tab 3: Diagnostic Log Console
         self.tab_console = ttk.Frame(self.notebook, padding=10)
@@ -931,6 +976,12 @@ class ChessVisionApp(tk.Tk):
 
         self.lbl_pv = ttk.Label(info_frame, text="變例 (PV): --", wraplength=460)
         self.lbl_pv.pack(anchor="w", fill="x")
+
+        self.txt_multipv = tk.Text(
+            info_frame, height=3, state="disabled", wrap="none",
+            font=("Consolas", 9), relief="solid", borderwidth=1,
+        )
+        self._multipv_visible = False
 
         # 4. Board Canvas
         self.canvas_size = 400
@@ -1059,6 +1110,100 @@ class ChessVisionApp(tk.Tk):
         if hasattr(self, "engine"):
             self.engine.send_command(f"setoption name Threads value {threads_val}")
         print(f"[INFO] 搜尋執行緒數設定為 (Threads set to): {threads_val}")
+
+    def _get_multipv_count(self) -> int:
+        raw = self._ui_get("multipv", "multipv_var", "1")
+        try:
+            return max(1, min(256, int(str(raw).strip())))
+        except Exception:
+            return 1
+
+    def _sync_multipv_widget_visibility(self):
+        txt = self.__dict__.get("txt_multipv")
+        if txt is None:
+            return
+        mpv = self._get_multipv_count()
+        want_visible = mpv > 1
+        cur_visible = bool(self.__dict__.get("_multipv_visible", False))
+        if want_visible:
+            target_h = min(max(2, mpv), 6)
+            try:
+                txt.configure(height=target_h)
+            except Exception:
+                pass
+            if not cur_visible:
+                txt.pack(anchor="w", fill="x", pady=(4, 0))
+                self._multipv_visible = True
+        elif cur_visible:
+            txt.pack_forget()
+            self._multipv_visible = False
+
+    @staticmethod
+    def _format_multipv_score(score_type: str, score_val: str, score_bound: str = "") -> str:
+        suffix = "≥" if score_bound == "lowerbound" else ("≤" if score_bound == "upperbound" else "")
+        try:
+            v = int(score_val)
+            if score_type == "cp":
+                return f"{v / 100.0:+.2f}{suffix}"
+            return (f"+M{v}" if v > 0 else f"-M{abs(v)}") + suffix
+        except Exception:
+            return f"{score_val}{suffix}"
+
+    def _reset_multipv_display(self):
+        self._multipv_lines = {}
+        self.multipv_arrows = []
+        self._sync_multipv_widget_visibility()
+        txt = self.__dict__.get("txt_multipv")
+        if txt is not None:
+            try:
+                txt.configure(state="normal")
+                txt.delete("1.0", tk.END)
+                txt.configure(state="disabled")
+            except Exception:
+                pass
+
+    def _render_multipv_display(self):
+        self._sync_multipv_widget_visibility()
+        lines_map = self.__dict__.get("_multipv_lines", {})
+        sorted_ranks = sorted(lines_map.keys())
+        formatted = []
+        arrows = []
+        board = self.__dict__.get("board")
+        for rank in sorted_ranks:
+            entry = lines_map[rank]
+            depth_s = entry.get("depth", "?")
+            sc_s = entry.get("score_short", "--")
+            pv_s = entry.get("pv", "")
+            formatted.append(f"#{rank} (d{depth_s:>2}) {sc_s:>7} | {pv_s}")
+            first_mv = entry.get("first_move", "")
+            if rank <= 3 and first_mv and board is not None:
+                try:
+                    mv_obj = chess.Move.from_uci(first_mv)
+                    if mv_obj in board.legal_moves:
+                        arrows.append((rank, mv_obj))
+                except Exception:
+                    pass
+        self.multipv_arrows = arrows
+        txt = self.__dict__.get("txt_multipv")
+        if txt is not None:
+            try:
+                txt.configure(state="normal")
+                txt.delete("1.0", tk.END)
+                txt.insert("1.0", "\n".join(formatted))
+                txt.configure(state="disabled")
+            except Exception:
+                pass
+
+    def on_multipv_changed(self, event=None):
+        mpv = self._get_multipv_count()
+        var = self.__dict__.get("multipv_var")
+        if var is not None:
+            var.set(str(mpv))
+        self._refresh_ui_snapshot()
+        self._sync_multipv_widget_visibility()
+        if hasattr(self, "engine"):
+            self.engine.send_command(f"setoption name MultiPV value {mpv}")
+        print(f"[INFO] 多主變例數設定為 (MultiPV set to): {mpv}")
 
     def on_canvas_resize(self, event):
         new_size = min(event.width, event.height)
@@ -1197,6 +1342,7 @@ class ChessVisionApp(tk.Tk):
         self.lbl_pv.config(text="變例 (PV): --")
         self.lbl_score.config(text="評分 (Score): --")
         self.lbl_bestmove.config(text="最佳著法 (Best Move): --")
+        self._reset_multipv_display()
         self.lbl_status.config(text="狀態 (Status): 新局面已開啟，等待下一步... (New Game Ready)", foreground="green")
         messagebox.showinfo("Info", "新局面已開啟 (New Game Started) - PGN已清空並以當前盤面作為起點")
 
@@ -1228,6 +1374,7 @@ class ChessVisionApp(tk.Tk):
         self.lbl_score.config(text="評分 (Score): 計算中...")
         self.lbl_bestmove.config(text="最佳著法 (Best Move): ...")
         self.lbl_pv.config(text="變例 (PV): ...")
+        self._reset_multipv_display()
         self.best_move_arrow = None
 
         threading.Thread(target=self._run_analysis, args=(current_fen, search_id), daemon=True).start()
@@ -1973,6 +2120,7 @@ class ChessVisionApp(tk.Tk):
                 go_cmd=go_cmd,
                 search_id=search_id,
                 own_book=bool(self._ui_get("use_book", "use_book_var", True)),
+                multi_pv=self._get_multipv_count(),
             )
 
         except Exception as e:
@@ -2010,6 +2158,9 @@ class ChessVisionApp(tk.Tk):
                         self.engine.send_command(
                             f"setoption name Threads value {self.threads_var.get()}"
                         )
+                        self.engine.send_command(
+                            f"setoption name MultiPV value {self._get_multipv_count()}"
+                        )
                         print("[INFO] Engine JIT readyok complete.")
 
                 elif mtype == "info":
@@ -2018,18 +2169,45 @@ class ChessVisionApp(tk.Tk):
                     if msg.get("search_id") != self.current_search_id:
                         continue
 
+                    pv_rank = int(msg.get("multipv", 1))
+                    target_mpv = self._get_multipv_count()
+
                     if "string" in msg and "Playing from book" in msg["string"]:
                         self.lbl_score.config(text="評分 (Score): 開局庫 (Book)")
                         self.lbl_pv.config(text="變例 (PV): [Book Move]")
 
-                    if "score_type" in msg:
+                    if "score_type" in msg and pv_rank == 1:
                         s_type = msg["score_type"]
                         s_val = msg["score_val"]
                         display_score = f"{s_val} cp" if s_type == "cp" else f"Mate in {s_val}"
                         self.lbl_score.config(text=f"評分 (Score): {display_score}")
 
-                    if "pv" in msg:
+                    if "pv" in msg and pv_rank == 1:
                         self.lbl_pv.config(text=f"變例 (PV): {msg['pv']}")
+
+                    if (target_mpv > 1 or pv_rank > 1) and ("pv" in msg or "score_type" in msg):
+                        lines_map = self.__dict__.setdefault("_multipv_lines", {})
+                        for stale_k in list(lines_map.keys()):
+                            if stale_k > max(target_mpv, pv_rank):
+                                del lines_map[stale_k]
+                        prev_entry = lines_map.get(pv_rank, {})
+                        pv_str = msg.get("pv", prev_entry.get("pv", ""))
+                        score_short = (
+                            self._format_multipv_score(
+                                msg["score_type"], msg["score_val"], msg.get("score_bound", "")
+                            )
+                            if "score_type" in msg
+                            else prev_entry.get("score_short", "--")
+                        )
+                        lines_map[pv_rank] = {
+                            "depth": msg.get("depth", prev_entry.get("depth", "?")),
+                            "score_short": score_short,
+                            "pv": pv_str,
+                            "first_move": pv_str.split()[0] if pv_str else prev_entry.get("first_move", ""),
+                        }
+                        self._render_multipv_display()
+                        if pv_rank == 1 and target_mpv > 1:
+                            self.draw_board()
 
                     if "depth" in msg and "score_type" in msg:
                         depth = msg["depth"]
@@ -2042,9 +2220,10 @@ class ChessVisionApp(tk.Tk):
                         nps = msg.get("nps", "--")
                         pv = msg.get("pv", "")
                         first_move = pv.split()[0] if pv else "--"
+                        mpv_tag = f"PV#{pv_rank:<2} | " if (target_mpv > 1 or pv_rank > 1) else ""
 
                         log_line = (
-                            f"Depth: {depth:<3} | SelDepth: {seldepth:<3} | Score: {display_score:<10} | "
+                            f"{mpv_tag}Depth: {depth:<3} | SelDepth: {seldepth:<3} | Score: {display_score:<10} | "
                             f"Time: {time_ms:<6} ms | Nodes: {nodes:<10} | NPS: {nps:<10} | Best Move: {first_move}"
                         )
                         self.log_search_info(log_line)
@@ -2245,22 +2424,38 @@ class ChessVisionApp(tk.Tk):
                     symbol = UNICODE_PIECES.get(piece.symbol())
                     self.canvas.create_text(self.drag_x, self.drag_y, text=symbol, font=("Segoe UI Symbol", 32))
 
+        # Draw MultiPV secondary arrows (#2 green, #3 amber) beneath the primary best-move arrow
+        def _get_square_center(square):
+            file_idx = chess.square_file(square)
+            rank_idx = chess.square_rank(square)
+            display_file = 7 - file_idx if is_flipped else file_idx
+            display_rank = rank_idx if is_flipped else 7 - rank_idx
+            x = offset_x + display_file * self.square_size + self.square_size // 2
+            y = offset_y + display_rank * self.square_size + self.square_size // 2
+            return x, y
+
+        mpv_arrows = self.__dict__.get("multipv_arrows", [])
+        if mpv_arrows and self._get_multipv_count() > 1:
+            secondary_styles = {2: ("#22C55E", 3, (12, 15, 5)), 3: ("#F59E0B", 2, (10, 13, 4))}
+            for rank, mv_obj in reversed(mpv_arrows):
+                if rank not in secondary_styles:
+                    continue
+                if hasattr(self, "best_move_arrow") and self.best_move_arrow == mv_obj:
+                    continue
+                col, width, shape = secondary_styles[rank]
+                try:
+                    x1, y1 = _get_square_center(mv_obj.from_square)
+                    x2, y2 = _get_square_center(mv_obj.to_square)
+                    self.canvas.create_line(x1, y1, x2, y2, fill=col, width=width, arrow=tk.LAST, arrowshape=shape)
+                except Exception:
+                    pass
+
         # Draw recommended move blue arrow
         if hasattr(self, 'best_move_arrow') and self.best_move_arrow:
             move = self.best_move_arrow
-
-            def get_square_center(square):
-                file_idx = chess.square_file(square)
-                rank_idx = chess.square_rank(square)
-                display_file = 7 - file_idx if is_flipped else file_idx
-                display_rank = rank_idx if is_flipped else 7 - rank_idx
-                x = offset_x + display_file * self.square_size + self.square_size // 2
-                y = offset_y + display_rank * self.square_size + self.square_size // 2
-                return x, y
-
             try:
-                x1, y1 = get_square_center(move.from_square)
-                x2, y2 = get_square_center(move.to_square)
+                x1, y1 = _get_square_center(move.from_square)
+                x2, y2 = _get_square_center(move.to_square)
                 self.canvas.create_line(
                     x1, y1, x2, y2,
                     fill="#1E90FF",
@@ -2517,6 +2712,7 @@ class ChessVisionApp(tk.Tk):
         self.lbl_score.config(text="評分 (Score): 計算中...")
         self.lbl_bestmove.config(text="最佳著法 (Best Move): ...")
         self.lbl_pv.config(text="變例 (PV): ...")
+        self._reset_multipv_display()
         self.best_move_arrow = None
 
         self.log_search_info(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] === 手動分析盤面 ===")
@@ -2530,6 +2726,7 @@ class ChessVisionApp(tk.Tk):
             go_cmd=go_cmd,
             search_id=search_id,
             own_book=self.use_book_var.get(),
+            multi_pv=self._get_multipv_count(),
         )
 
     def manual_undo(self):

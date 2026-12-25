@@ -13,6 +13,17 @@ struct SearchLimits {
     int optimum_time_ms = 0;
     int maximum_time_ms = 0;
     uint64_t nodes_limit = 0;
+    int multi_pv = 1;
+};
+
+struct PvLine {
+    Move move = 0;
+    int32_t score = 0;
+    int32_t uci_score = 0;
+    int depth = 0;
+    std::vector<Move> pv;
+    bool inexact_lower = false;
+    bool inexact_upper = false;
 };
 
 struct SearchResult {
@@ -23,6 +34,7 @@ struct SearchResult {
     uint64_t tt_hits = 0;
     int completed_depth = 0;
     std::vector<Move> pv;
+    std::vector<PvLine> multi_pvs;
 };
 
 struct RootThreadResult {

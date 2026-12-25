@@ -453,6 +453,8 @@ RP_CT_TRIED, RP_LIPV, RP_PAWN_TBL, RP_MAT_TBL, RP_EW = 30, 31, 32, 33, 34
 RP_NODES_SEARCHED, RP_GHIST_COUNT, RP_TT_GEN, RP_NMP_MIN_PLY, RP_LIPV_LEN, RP_EW_LEN = 35, 36, 37, 38, 39, 40
 RP_ZERO_CONT, RP_FN_TABLE, RP_EVAL_SCRATCH, RP_NODE_STATE, RP_EVAL_CACHE = 41, 42, 43, 44, 45
 RP_PAWN_DIRTY, RP_PAWN_BG, RP_TUNE = 46, 47, 48
+ROOT_EXCL_COUNT_IDX = 140
+ROOT_EXCL_MOVES_BYTE_OFF = 141 * 8
 PAWN_HIST_UNINIT = np.int16(-32768)
 FN_EVAL, FN_EVAL_AMT_KS, FN_EVAL_PASSED, FN_QS, FN_NEXT_MOVE, FN_POST_HEUR = 0, 1, 2, 3, 4, 5
 FN_PRUNE_QUIET, FN_PRUNE_CAP, FN_TT_FH, FN_TT_VERIFY, FN_PROBCUT_PREP, FN_SEARCH, FN_SCORE_QUIETS = 6, 7, 8, 9, 10, 11, 12
@@ -853,7 +855,7 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
     ctt_c = np.zeros((MAX_PLY, 64), dtype=np.int8)
     lipv_c = np.zeros(MAX_PLY, dtype=np.uint16)
     zero_cont = np.zeros(12 * 64, dtype=np.int16)
-    eval_scratch = np.zeros(140, dtype=np.uint64)
+    eval_scratch = np.zeros(208, dtype=np.uint64)
     node_state = np.zeros((MAX_PLY + 4, 32), dtype=np.uint64)
     eval_cache = np.zeros((EVAL_CACHE_SIZE, 4), dtype=np.uint64)
     if pawn_dirty is not None:

@@ -1540,8 +1540,14 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     tt_score_raw = std::min(std::max(tt_score_raw, -gen::MATE_SCORE), gen::MATE_SCORE);
     tt_is_pv = tt_hit ? tt_is_pv : false;
     Move tt_move = tt_hit ? tt_move_raw : 0;
-    if (ply == 0 && tt_move == 0 && ctx.last_iteration_pv_len > 0)
-        tt_move = ctx.last_iteration_pv[0];
+    const bool is_root_partial = (ply == 0 && ctx.root_excluded_count > 0);
+    if (__builtin_expect(is_root_partial, 0) && tt_move != 0 && ctx.is_root_excluded(tt_move))
+        tt_move = 0;
+    if (ply == 0 && tt_move == 0 && ctx.last_iteration_pv_len > 0) {
+        const Move lipv0 = ctx.last_iteration_pv[0];
+        if (!is_root_partial || !ctx.is_root_excluded(lipv0))
+            tt_move = lipv0;
+    }
     ss.tt_hit = tt_hit;
     bool tt_pv = is_exclusion ? ss.tt_pv : (is_pv || (tt_hit && tt_is_pv));
     ss.tt_pv = tt_pv;
@@ -1677,7 +1683,7 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     }
 
     if (!is_in_check && static_score != -gen::INFINITY_SCORE && static_score >= beta) improving = true;
-    if (tt_move == 0 && gen::ENABLE_IIR && !is_exclusion && !is_in_check && depth >= gen::IIR_MIN_DEPTH) --depth;
+    if (tt_move == 0 && gen::ENABLE_IIR && !is_exclusion && !is_root_partial && !is_in_check && depth >= gen::IIR_MIN_DEPTH) --depth;
 
     const int probcut_r = improving ? gen::PROBCUT_R_IMPROVING : gen::PROBCUT_R_NOT_IMPROVING;
     if (!is_pv && ply > 0 && !is_exclusion && depth >= probcut_r + 1 &&
@@ -1856,6 +1862,8 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
             move = get_next_move<SMP>(pos, ctx, ns, ply, moves_row);
         }
         if (move == 0) break;
+        if (__builtin_expect(is_root_partial, 0) && ctx.is_root_excluded(move))
+            continue;
         ExtMove* child_moves = moves_row + (ss.mp_quiets_end ? ss.mp_quiets_end : ss.mp_captures_end);
 
         const int from_sq = move_from(move), to_sq = move_to(move), flag = move_flag(move);
@@ -2116,7 +2124,7 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
 
     // Finalize node
     if (legal_tried == 0 && pruned_moves == 0) {
-        if (is_exclusion) return {ns.orig_alpha, 0, nodes_searched, q_nodes, tt_hits};
+        if (is_exclusion || is_root_partial) return {ns.orig_alpha, 0, nodes_searched, q_nodes, tt_hits};
         if (is_in_check) return {-gen::MATE_SCORE + ply, 0, nodes_searched, q_nodes, tt_hits};
         return {0, 0, nodes_searched, q_nodes, tt_hits};
     }
@@ -2125,7 +2133,7 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
         max_eval = fast_failhigh_div(depth, int64_t(max_eval) * depth + beta);
 
     const int final_flag = max_eval <= ns.orig_alpha ? TT_FLAG_ALPHA : (max_eval >= beta ? TT_FLAG_BETA : TT_FLAG_EXACT);
-    if (!is_exclusion &&
+    if (!is_exclusion && !is_root_partial &&
         ((final_flag != TT_FLAG_ALPHA && best_move != 0) ||
          (final_flag == TT_FLAG_ALPHA && ply > 0 && legal_tried > gen::FAIL_LOW_MIN_LEGAL_MOVES) ||
          (depth >= gen::CORRECTION_HISTORY_UPDATE_DEPTH && !is_in_check &&
@@ -2142,7 +2150,7 @@ NodeResult search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
         tt_pv = tt_pv || ctx.search_stack[ply - 1].tt_pv;
         ss.tt_pv = tt_pv;
     }
-    if (!is_exclusion)
+    if (!is_exclusion && !is_root_partial)
         ctx.tt->store<SMP>(tt_key, depth, score_to_tt(max_eval, ply), tt_se_store, final_flag, best_move,
                               ctx.tt_generation, tt_pv);
     const Move ret_bm = (ply == 0 && root_cand_valid) ? root_cand_move : best_move;
@@ -2175,15 +2183,35 @@ inline void update_aspiration_average_score(int32_t score, int32_t& avg_score, i
 
 void print_uci_info(int depth, int32_t score, const char* bound_suffix, uint64_t nodes,
                     double elapsed_ms, const TranspositionTable& tt, uint8_t tt_gen,
-                    const std::vector<Move>& pv) {
+                    const std::vector<Move>& pv, int multipv_idx = 0) {
     const uint64_t nps = elapsed_ms > 0.0 ? uint64_t(double(nodes) / (elapsed_ms / 1000.0)) : 0;
     const int hf = tt.hashfull(tt_gen);
-    std::printf("info depth %d score %s%s nodes %llu nps %llu hashfull %d time %lld pv",
-                depth, format_score_uci(score).c_str(), bound_suffix,
-                (unsigned long long)nodes, (unsigned long long)nps, hf, (long long)elapsed_ms);
+    if (multipv_idx > 0) {
+        std::printf("info depth %d multipv %d score %s%s nodes %llu nps %llu hashfull %d time %lld pv",
+                    depth, multipv_idx, format_score_uci(score).c_str(), bound_suffix,
+                    (unsigned long long)nodes, (unsigned long long)nps, hf, (long long)elapsed_ms);
+    } else {
+        std::printf("info depth %d score %s%s nodes %llu nps %llu hashfull %d time %lld pv",
+                    depth, format_score_uci(score).c_str(), bound_suffix,
+                    (unsigned long long)nodes, (unsigned long long)nps, hf, (long long)elapsed_ms);
+    }
     for (Move m : pv) std::printf(" %s", move_to_uci(m).c_str());
     std::printf("\n");
     std::fflush(stdout);
+}
+
+struct MoveAspState {
+    Move move = 0;
+    int32_t avg_score = 0;
+    int64_t avg_effort = 0;
+    bool has_avg = false;
+};
+
+MoveAspState& find_or_add_asp(std::vector<MoveAspState>& table, Move m) {
+    for (auto& st : table)
+        if (st.move == m) return st;
+    table.push_back(MoveAspState{m, 0, 0, false});
+    return table.back();
 }
 
 struct HelperOutcome {
@@ -2195,7 +2223,8 @@ struct HelperOutcome {
 
 HelperOutcome run_helper_loop(Position pos, int max_depth, SearchContext& ctx, int thread_idx,
                               const std::vector<uint64_t>& game_history, uint8_t tt_gen,
-                              bool use_time_limit, int64_t end_time_ns, uint64_t node_limit) {
+                              bool use_time_limit, int64_t end_time_ns, uint64_t node_limit,
+                              int multi_pv = 1) {
     ctx.age_private_histories();
     if (ctx.shared) ctx.pawn_bg = ctx.shared->pawn_bg;
 
@@ -2207,6 +2236,7 @@ HelperOutcome run_helper_loop(Position pos, int max_depth, SearchContext& ctx, i
     ctx.tt_generation = tt_gen;
     ctx.nmp_min_ply = 0;
     ctx.last_iteration_pv_len = 0;
+    ctx.root_excluded_count = 0;
     ctx.nodes_searched = 0;
     ctx.main_committed_nodes = 0;
     ctx.published_nodes.store(0, std::memory_order_relaxed);
@@ -2229,6 +2259,149 @@ HelperOutcome run_helper_loop(Position pos, int max_depth, SearchContext& ctx, i
     std::vector<Move> cand_pv, last_best_pv;
     uint64_t total_search_nodes = 0, total_q_nodes = 0, total_tt_hits = 0;
     const int32_t asp_base = gen::ASPIRATION_WINDOW_BASE + (thread_idx & 7);
+
+    if (multi_pv > 1) {
+        Move root_legal[MAX_MOVES];
+        const int n_legal = generate_legal(pos, root_legal);
+        const int eff_mpv = std::min(multi_pv, n_legal);
+        std::vector<PvLine> prev_lines;
+        std::vector<MoveAspState> asp_table;
+        asp_table.reserve(size_t(std::max(1, n_legal)));
+
+        for (int current_depth = 1; current_depth <= max_depth && eff_mpv > 0; ++current_depth) {
+            if (stopped(ctx)) break;
+            std::vector<PvLine> cur_lines;
+            cur_lines.reserve(size_t(eff_mpv));
+            ctx.root_excluded_count = 0;
+            bool aborted = false;
+
+            for (int pv_idx = 0; pv_idx < eff_mpv; ++pv_idx) {
+                if (stopped(ctx)) {
+                    aborted = true;
+                    break;
+                }
+                const PvLine* hint = nullptr;
+                for (const auto& pl : prev_lines) {
+                    if (!ctx.is_root_excluded(pl.move)) {
+                        hint = &pl;
+                        break;
+                    }
+                }
+                if (hint != nullptr) {
+                    const int lpv_len = std::min(int(hint->pv.size()), MAX_PLY);
+                    for (int k = 0; k < lpv_len; ++k) ctx.last_iteration_pv[k] = hint->pv[k];
+                    ctx.last_iteration_pv_len = lpv_len;
+                } else {
+                    ctx.last_iteration_pv_len = 0;
+                }
+
+                int32_t alpha = -gen::INFINITY_SCORE, beta = gen::INFINITY_SCORE;
+                int32_t delta = gen::ASPIRATION_WINDOW_MIN;
+                if (current_depth > 1 && hint != nullptr) {
+                    const MoveAspState& st = find_or_add_asp(asp_table, hint->move);
+                    const int32_t center_score = st.has_avg ? st.avg_score : hint->score;
+                    delta = std::max(gen::ASPIRATION_WINDOW_MIN,
+                                     asp_base + std::abs(center_score) / gen::ASPIRATION_WINDOW_SCALE_DIV);
+                    alpha = std::max(-gen::INFINITY_SCORE, center_score - delta);
+                    beta = std::min(gen::INFINITY_SCORE, center_score + delta);
+                }
+
+                int failed_high_cnt = 0;
+                int32_t pv_sc = 0;
+                Move pv_mv = 0;
+                std::vector<Move> pv_seq;
+                int64_t step_nodes = 0;
+                while (true) {
+                    if (stopped(ctx)) {
+                        aborted = true;
+                        break;
+                    }
+                    ctx.search_stack[0].reduction = 0;
+                    const NodeResult res = search_node<true>(pos, std::max(1, current_depth - failed_high_cnt),
+                                                             alpha, beta, ctx, 0, 0, true, false, ctx.moves_stack.get());
+                    pv_sc = res.score;
+                    step_nodes = int64_t(res.nodes) + int64_t(res.q_nodes);
+                    total_search_nodes += res.nodes;
+                    total_q_nodes += res.q_nodes;
+                    total_tt_hits += res.tt_hits;
+                    ctx.published_nodes.store(total_search_nodes + total_q_nodes, std::memory_order_relaxed);
+                    if (res.best_move != 0 && !ctx.is_root_excluded(res.best_move)) {
+                        pv_mv = res.best_move;
+                        pv_seq.clear();
+                        for (int k = 0; k < MAX_PLY && ctx.pv_table[0][k] != 0; ++k)
+                            pv_seq.push_back(ctx.pv_table[0][k]);
+                        if (pv_seq.empty()) pv_seq.push_back(pv_mv);
+                    }
+                    if (stopped(ctx)) {
+                        aborted = true;
+                        break;
+                    }
+                    if (pv_sc <= alpha) {
+                        beta = alpha;
+                        alpha = std::max(-gen::INFINITY_SCORE, pv_sc - delta);
+                        failed_high_cnt = 0;
+                        delta = std::min(2 * gen::INFINITY_SCORE,
+                                         delta + std::max(1, int32_t((int64_t(gen::ASPIRATION_WINDOW_GROW_NUM) * delta) / 128)));
+                    } else if (pv_sc >= beta) {
+                        alpha = std::max(beta - delta, alpha);
+                        beta = std::min(gen::INFINITY_SCORE, pv_sc + delta);
+                        ++failed_high_cnt;
+                        delta = std::min(2 * gen::INFINITY_SCORE,
+                                         delta + std::max(1, int32_t((int64_t(gen::ASPIRATION_WINDOW_GROW_NUM) * delta) / 128)));
+                    } else {
+                        break;
+                    }
+                }
+                if (aborted) break;
+                if (pv_mv == 0) {
+                    for (int k = 0; k < n_legal; ++k) {
+                        if (!ctx.is_root_excluded(root_legal[k])) {
+                            pv_mv = root_legal[k];
+                            pv_seq = {pv_mv};
+                            break;
+                        }
+                    }
+                }
+                if (pv_mv != 0) {
+                    MoveAspState& st = find_or_add_asp(asp_table, pv_mv);
+                    update_aspiration_average_score(pv_sc, st.avg_score, st.avg_effort, st.has_avg, step_nodes);
+                    cur_lines.push_back(PvLine{pv_mv, pv_sc, pv_sc, current_depth, pv_seq, false, false});
+                    ctx.root_excluded_moves[ctx.root_excluded_count++] = pv_mv;
+                }
+            }
+            ctx.root_excluded_count = 0;
+            if (aborted) break;
+            std::stable_sort(cur_lines.begin(), cur_lines.end(),
+                             [](const PvLine& a, const PvLine& b) { return a.score > b.score; });
+            prev_lines = std::move(cur_lines);
+            last_completed_depth = current_depth;
+            if (!prev_lines.empty()) {
+                cand_valid = true;
+                cand_move = prev_lines[0].move;
+                cand_score = cand_uci_score = prev_lines[0].score;
+                cand_depth = current_depth;
+                cand_il = cand_iu = false;
+                cand_pv = prev_lines[0].pv;
+            }
+        }
+        ctx.root_excluded_count = 0;
+        ctx.node_limit = 0;
+        ctx.use_time_limit = false;
+        ctx.published_nodes.store(total_search_nodes + total_q_nodes, std::memory_order_relaxed);
+        HelperOutcome out;
+        out.result.thread_id = thread_idx;
+        out.result.move = cand_valid ? cand_move : 0;
+        out.result.score = cand_valid ? cand_score : -gen::INFINITY_SCORE;
+        out.result.uci_score = cand_valid ? cand_uci_score : -gen::INFINITY_SCORE;
+        out.result.depth = cand_valid ? cand_depth : last_completed_depth;
+        out.result.pv = cand_valid ? cand_pv : std::vector<Move>{};
+        out.result.inexact_lower = false;
+        out.result.inexact_upper = false;
+        out.search_nodes = total_search_nodes;
+        out.q_nodes = total_q_nodes;
+        out.tt_hits = total_tt_hits;
+        return out;
+    }
 
     for (int current_depth = 1; current_depth <= max_depth; ++current_depth) {
         if (stopped(ctx)) break;
@@ -2426,6 +2599,7 @@ struct SearchPool::HelperWorker {
         bool use_time_limit = false;
         int64_t end_time_ns = 0;
         uint64_t node_limit = 0;
+        int multi_pv = 1;
     };
 
     std::unique_ptr<SearchContext> ctx;
@@ -2464,7 +2638,8 @@ struct SearchPool::HelperWorker {
             HelperOutcome res = run_helper_loop(local_job.pos, local_job.max_depth, *ctx,
                                                 local_job.thread_idx, local_job.history,
                                                 local_job.tt_gen, local_job.use_time_limit,
-                                                local_job.end_time_ns, local_job.node_limit);
+                                                local_job.end_time_ns, local_job.node_limit,
+                                                local_job.multi_pv);
             {
                 std::lock_guard<std::mutex> lk(mtx);
                 outcome = std::move(res);
@@ -2476,7 +2651,8 @@ struct SearchPool::HelperWorker {
 
     void submit(const Position& pos, int max_depth, int thread_idx,
                 const std::vector<uint64_t>& history, uint8_t tt_gen,
-                bool use_time_limit, int64_t end_time_ns, uint64_t node_limit) {
+                bool use_time_limit, int64_t end_time_ns, uint64_t node_limit,
+                int multi_pv = 1) {
         std::lock_guard<std::mutex> lk(mtx);
         job.pos = pos;
         job.max_depth = max_depth;
@@ -2486,6 +2662,7 @@ struct SearchPool::HelperWorker {
         job.use_time_limit = use_time_limit;
         job.end_time_ns = end_time_ns;
         job.node_limit = node_limit;
+        job.multi_pv = multi_pv;
         ctx->published_nodes.store(0, std::memory_order_relaxed);
         has_job = true;
         busy = true;
@@ -2648,13 +2825,359 @@ void SearchPool::reset() {
 namespace {
 
 template <bool SMP>
+SearchResult run_main_search_multipv(Position& pos, const SearchLimits& limits, SearchContext& ctx,
+                                     const std::vector<uint64_t>& game_history, uint8_t tt_gen,
+                                     bool verbose, const std::function<void(int, int64_t, uint64_t)>& start_helpers,
+                                     const std::function<std::vector<HelperOutcome>()>& wait_helpers,
+                                     int active_helper_count) {
+    const int64_t start_ns = now_ns();
+    ctx.age_histories();
+
+    const int gh_count = int(game_history.size());
+    const int limit_gh = std::min(gh_count, 1024);
+    const int gh_off = gh_count - limit_gh;
+    for (int i = 0; i < limit_gh; ++i) ctx.game_history[i] = game_history[gh_off + i];
+    ctx.game_history_count = limit_gh;
+    ctx.tt_generation = tt_gen;
+
+    ctx.use_time_limit = limits.maximum_time_ms > 0;
+    ctx.end_time_ns = ctx.use_time_limit ? (start_ns + int64_t(limits.maximum_time_ms) * 1000000LL) : 0;
+    ctx.stop_flag->store(false, std::memory_order_relaxed);
+    ctx.last_iteration_pv_len = 0;
+    ctx.root_excluded_count = 0;
+    ctx.nmp_min_ply = 0;
+    ctx.main_committed_nodes = 0;
+    ctx.published_nodes.store(0, std::memory_order_relaxed);
+    ctx.helper_published_count = 0;
+    for (auto& e : ctx.search_stack) {
+        e.move = 0;
+        e.piece = -1;
+    }
+    if (ctx.nnue_active()) ctx.nnue_state->init_root(pos);
+
+    Move root_legal[MAX_MOVES];
+    const int n_legal = generate_legal(pos, root_legal);
+    if (n_legal == 0) {
+        const int32_t term_sc = in_check(pos) ? -gen::MATE_SCORE : 0;
+        return {0, term_sc, 0, 0, 0, 0, {}, {}};
+    }
+
+    const int eff_multipv = std::max(1, std::min(limits.multi_pv, n_legal));
+    const int max_depth = std::min(limits.max_depth, MAX_PLY - 1);
+
+    uint64_t total_nodes = 0, total_search_nodes = 0, total_q_nodes = 0, total_tt_hits = 0;
+    int last_completed_depth = 0;
+    bool last_best_valid = false, helpers_started = false;
+    Move last_best_move = 0;
+    int32_t last_best_score = -gen::INFINITY_SCORE;
+    int last_best_depth = 0;
+    std::vector<Move> last_best_pv;
+    std::vector<PvLine> committed_lines;
+    std::vector<MoveAspState> asp_table;
+    asp_table.reserve(size_t(n_legal));
+
+    auto helper_nodes_now = [&]() -> uint64_t {
+        if (!helpers_started) return 0;
+        uint64_t s = 0;
+        for (int i = 0; i < ctx.helper_published_count; ++i)
+            s += ctx.helper_published[i]->load(std::memory_order_relaxed);
+        return s;
+    };
+
+    auto apply_forgotten_mate = [&](std::vector<PvLine>& lines, int depth_tag, bool stopped_now) {
+        if (!last_best_valid || std::abs(last_best_score) < gen::MATE_IN_MAX_PLY) return;
+        const bool lost_mate = lines.empty() || std::abs(lines[0].score) < std::abs(last_best_score) ||
+                               lines[0].inexact_lower || lines[0].inexact_upper;
+        if (!lost_mate) return;
+        PvLine restored;
+        restored.move = last_best_move;
+        restored.score = restored.uci_score = last_best_score;
+        restored.depth = stopped_now ? last_best_depth : depth_tag;
+        restored.pv = last_best_pv;
+        restored.inexact_lower = restored.inexact_upper = false;
+        auto it = std::find_if(lines.begin(), lines.end(),
+                               [&](const PvLine& ln) { return ln.move == last_best_move; });
+        if (it != lines.end()) lines.erase(it);
+        lines.insert(lines.begin(), std::move(restored));
+        if (int(lines.size()) > eff_multipv) lines.resize(size_t(eff_multipv));
+    };
+
+    auto emit_lines = [&](const std::vector<PvLine>& lines, uint64_t node_count) {
+        if (!verbose || lines.empty()) return;
+        const double elapsed_ms = double(now_ns() - start_ns) / 1e6;
+        for (size_t idx = 0; idx < lines.size(); ++idx) {
+            const PvLine& ln = lines[idx];
+            const char* bs = ln.inexact_lower ? " lowerbound" : (ln.inexact_upper ? " upperbound" : "");
+            std::vector<Move> pv_out = ln.pv;
+            if (pv_out.empty() && ln.move != 0) pv_out.push_back(ln.move);
+            print_uci_info(std::max(1, ln.depth), ln.uci_score, bs, node_count, elapsed_ms,
+                           *ctx.tt, ctx.tt_generation, pv_out, int(idx) + 1);
+        }
+    };
+
+    for (int current_depth = 1; current_depth <= max_depth; ++current_depth) {
+        if (stopped(ctx)) break;
+
+        std::vector<PvLine> cur_lines;
+        cur_lines.reserve(size_t(eff_multipv));
+        ctx.root_excluded_count = 0;
+        bool depth_aborted = false;
+
+        for (int pv_idx = 0; pv_idx < eff_multipv; ++pv_idx) {
+            if (stopped(ctx)) {
+                depth_aborted = true;
+                break;
+            }
+
+            ctx.nodes_searched = 0;
+            ctx.main_committed_nodes = total_nodes;
+            if (limits.nodes_limit > 0) {
+                const bool have_any = !committed_lines.empty() || !cur_lines.empty() || last_completed_depth > 0;
+                if (helpers_started) {
+                    if (total_nodes + helper_nodes_now() >= limits.nodes_limit && have_any) {
+                        ctx.stop_flag->store(true, std::memory_order_relaxed);
+                        depth_aborted = true;
+                        break;
+                    }
+                    ctx.node_limit = limits.nodes_limit;
+                } else {
+                    const int64_t rem = int64_t(limits.nodes_limit) - int64_t(total_nodes);
+                    if (rem <= 0 && have_any) {
+                        ctx.stop_flag->store(true, std::memory_order_relaxed);
+                        depth_aborted = true;
+                        break;
+                    }
+                    ctx.node_limit = uint64_t(std::max<int64_t>(1, rem));
+                }
+            } else {
+                ctx.node_limit = 0;
+            }
+
+            const PvLine* hint = nullptr;
+            for (const auto& pl : committed_lines) {
+                if (!ctx.is_root_excluded(pl.move)) {
+                    hint = &pl;
+                    break;
+                }
+            }
+            if (hint != nullptr) {
+                const int lpv_len = std::min(int(hint->pv.size()), MAX_PLY);
+                for (int k = 0; k < lpv_len; ++k) ctx.last_iteration_pv[k] = hint->pv[k];
+                ctx.last_iteration_pv_len = lpv_len;
+            } else {
+                ctx.last_iteration_pv_len = 0;
+            }
+
+            int32_t alpha = -gen::INFINITY_SCORE, beta = gen::INFINITY_SCORE;
+            int32_t delta = gen::ASPIRATION_WINDOW_MIN;
+            if (current_depth > 1 && hint != nullptr) {
+                const MoveAspState& st = find_or_add_asp(asp_table, hint->move);
+                const int32_t center_score = st.has_avg ? st.avg_score : hint->score;
+                delta = std::max(gen::ASPIRATION_WINDOW_MIN,
+                                 gen::ASPIRATION_WINDOW_BASE + std::abs(center_score) / gen::ASPIRATION_WINDOW_SCALE_DIV);
+                alpha = std::max(-gen::INFINITY_SCORE, center_score - delta);
+                beta = std::min(gen::INFINITY_SCORE, center_score + delta);
+            }
+
+            int failed_high_cnt = 0;
+            int32_t score = 0;
+            int64_t last_step_nodes = 0;
+            bool pv_cand_valid = false, pv_cand_il = false, pv_cand_iu = false;
+            Move pv_cand_move = 0;
+            int32_t pv_cand_score = -gen::INFINITY_SCORE, pv_cand_uci_score = -gen::INFINITY_SCORE;
+            std::vector<Move> pv_cand_pv;
+
+            while (true) {
+                if (stopped(ctx)) {
+                    depth_aborted = true;
+                    break;
+                }
+                ctx.search_stack[0].reduction = 0;
+                const NodeResult res = search_node<SMP>(pos, std::max(1, current_depth - failed_high_cnt),
+                                                        alpha, beta, ctx, 0, 0, true, false, ctx.moves_stack.get());
+                score = res.score;
+                last_step_nodes = int64_t(res.nodes) + int64_t(res.q_nodes);
+                total_search_nodes += res.nodes;
+                total_q_nodes += res.q_nodes;
+                total_tt_hits += res.tt_hits;
+                const bool iter_stopped = stopped(ctx);
+
+                if (res.best_move != 0 && !ctx.is_root_excluded(res.best_move)) {
+                    pv_cand_valid = true;
+                    pv_cand_move = res.best_move;
+                    pv_cand_score = score;
+                    if (score >= beta) { pv_cand_il = true; pv_cand_iu = false; pv_cand_uci_score = beta; }
+                    else if (score <= alpha) { pv_cand_il = false; pv_cand_iu = true; pv_cand_uci_score = alpha; }
+                    else { pv_cand_il = false; pv_cand_iu = false; pv_cand_uci_score = score; }
+                    pv_cand_pv.clear();
+                    for (int k = 0; k < MAX_PLY && ctx.pv_table[0][k] != 0; ++k)
+                        pv_cand_pv.push_back(ctx.pv_table[0][k]);
+                    if (pv_cand_pv.empty()) pv_cand_pv.push_back(pv_cand_move);
+                }
+
+                if (iter_stopped) {
+                    depth_aborted = true;
+                    break;
+                }
+                if (score <= alpha) {
+                    beta = alpha;
+                    alpha = std::max(-gen::INFINITY_SCORE, score - delta);
+                    failed_high_cnt = 0;
+                    delta = std::min(2 * gen::INFINITY_SCORE,
+                                     delta + std::max(1, int32_t((int64_t(gen::ASPIRATION_WINDOW_GROW_NUM) * delta) / 128)));
+                } else if (score >= beta) {
+                    alpha = std::max(beta - delta, alpha);
+                    beta = std::min(gen::INFINITY_SCORE, score + delta);
+                    ++failed_high_cnt;
+                    delta = std::min(2 * gen::INFINITY_SCORE,
+                                     delta + std::max(1, int32_t((int64_t(gen::ASPIRATION_WINDOW_GROW_NUM) * delta) / 128)));
+                } else {
+                    break;
+                }
+            }
+
+            total_nodes += ctx.nodes_searched;
+            ctx.nodes_searched = 0;
+            ctx.main_committed_nodes = total_nodes;
+            ctx.published_nodes.store(total_nodes, std::memory_order_relaxed);
+
+            if (depth_aborted) {
+                if (current_depth == 1 && cur_lines.empty() && pv_cand_valid) {
+                    const bool ab_loss = pv_cand_score <= -gen::VALUE_KNOWN_WIN && !pv_cand_il && !pv_cand_iu;
+                    cur_lines.push_back(PvLine{pv_cand_move, pv_cand_score, pv_cand_uci_score, current_depth,
+                                               pv_cand_pv, pv_cand_il || ab_loss, pv_cand_iu});
+                }
+                break;
+            }
+
+            if (!pv_cand_valid || pv_cand_move == 0) {
+                for (int k = 0; k < n_legal; ++k) {
+                    if (!ctx.is_root_excluded(root_legal[k])) {
+                        pv_cand_move = root_legal[k];
+                        pv_cand_score = pv_cand_uci_score = score;
+                        pv_cand_pv = {pv_cand_move};
+                        pv_cand_valid = true;
+                        break;
+                    }
+                }
+            }
+
+            if (pv_cand_valid && pv_cand_move != 0) {
+                MoveAspState& st = find_or_add_asp(asp_table, pv_cand_move);
+                update_aspiration_average_score(pv_cand_score, st.avg_score, st.avg_effort, st.has_avg, last_step_nodes);
+                cur_lines.push_back(PvLine{pv_cand_move, pv_cand_score, pv_cand_uci_score, current_depth,
+                                           pv_cand_pv, false, false});
+                ctx.root_excluded_moves[ctx.root_excluded_count++] = pv_cand_move;
+            }
+        }
+
+        ctx.root_excluded_count = 0;
+        const uint64_t hn_now = helper_nodes_now();
+
+        if (!depth_aborted) {
+            std::stable_sort(cur_lines.begin(), cur_lines.end(),
+                             [](const PvLine& a, const PvLine& b) { return a.score > b.score; });
+            apply_forgotten_mate(cur_lines, current_depth, false);
+            if (!cur_lines.empty()) {
+                const bool lost_mate = last_best_valid && std::abs(last_best_score) >= gen::MATE_IN_MAX_PLY &&
+                                       (std::abs(cur_lines[0].score) < std::abs(last_best_score) ||
+                                        cur_lines[0].inexact_lower || cur_lines[0].inexact_upper);
+                if (!lost_mate) {
+                    last_best_valid = true;
+                    last_best_move = cur_lines[0].move;
+                    last_best_score = cur_lines[0].score;
+                    last_best_depth = current_depth;
+                    last_best_pv = cur_lines[0].pv;
+                }
+            }
+            committed_lines = cur_lines;
+            last_completed_depth = current_depth;
+            emit_lines(committed_lines, total_nodes + hn_now);
+        } else {
+            if (!cur_lines.empty()) {
+                std::stable_sort(cur_lines.begin(), cur_lines.end(),
+                                 [](const PvLine& a, const PvLine& b) { return a.score > b.score; });
+                apply_forgotten_mate(cur_lines, current_depth, true);
+                std::vector<PvLine> merged = cur_lines;
+                for (const auto& prev_ln : committed_lines) {
+                    if (int(merged.size()) >= eff_multipv) break;
+                    bool dup = false;
+                    for (const auto& ml : merged)
+                        if (ml.move == prev_ln.move) { dup = true; break; }
+                    if (!dup) merged.push_back(prev_ln);
+                }
+                committed_lines = std::move(merged);
+                emit_lines(committed_lines, total_nodes + hn_now);
+            }
+            break;
+        }
+
+        if (limits.nodes_limit > 0 && (total_nodes + hn_now) >= limits.nodes_limit) {
+            ctx.stop_flag->store(true, std::memory_order_relaxed);
+            break;
+        }
+        if (limits.maximum_time_ms > 0) {
+            const double elapsed_ms = double(now_ns() - start_ns) / 1e6;
+            const bool is_fixed_mt = limits.optimum_time_ms <= 0 || limits.optimum_time_ms >= limits.maximum_time_ms;
+            if (limits.optimum_time_ms > 0 && elapsed_ms > limits.optimum_time_ms) break;
+            if (!is_fixed_mt && elapsed_ms * 2.0 > limits.maximum_time_ms) break;
+            if (elapsed_ms >= limits.maximum_time_ms) break;
+        }
+
+        if (!helpers_started && active_helper_count > 0 && current_depth < max_depth && !stopped(ctx)) {
+            helpers_started = true;
+            start_helpers(max_depth, ctx.end_time_ns, limits.nodes_limit);
+        }
+    }
+
+    ctx.stop_flag->store(true, std::memory_order_relaxed);
+    std::vector<HelperOutcome> helper_outcomes;
+    if (helpers_started) helper_outcomes = wait_helpers();
+
+    ctx.root_excluded_count = 0;
+    ctx.node_limit = 0;
+    ctx.use_time_limit = false;
+    ctx.helper_published_count = 0;
+
+    for (const auto& ho : helper_outcomes) {
+        total_search_nodes += ho.search_nodes;
+        total_q_nodes += ho.q_nodes;
+        total_tt_hits += ho.tt_hits;
+    }
+
+    if (committed_lines.empty()) {
+        Move fallback_mv = root_legal[0];
+        committed_lines.push_back(PvLine{fallback_mv, 0, 0, std::max(1, last_completed_depth), {fallback_mv}, false, false});
+        emit_lines(committed_lines, total_search_nodes + total_q_nodes);
+    }
+
+    const PvLine& best_ln = committed_lines[0];
+    Move final_bm = best_ln.move;
+    bool legal_ok = false;
+    for (int k = 0; k < n_legal; ++k)
+        if (root_legal[k] == final_bm) { legal_ok = true; break; }
+    if (!legal_ok) final_bm = root_legal[0];
+
+    std::vector<Move> final_pv = best_ln.pv;
+    if (final_pv.empty() && final_bm != 0) final_pv.push_back(final_bm);
+
+    return {final_bm, best_ln.score, total_search_nodes, total_q_nodes, total_tt_hits,
+            std::max(last_completed_depth, best_ln.depth), final_pv, std::move(committed_lines)};
+}
+
+template <bool SMP>
 SearchResult run_main_search(Position& pos, const SearchLimits& limits, SearchContext& ctx,
                              const std::vector<uint64_t>& game_history, uint8_t tt_gen,
                              bool verbose, const std::function<void(int, int64_t, uint64_t)>& start_helpers,
                              const std::function<std::vector<HelperOutcome>()>& wait_helpers,
                              int active_helper_count) {
+    if (limits.multi_pv > 1) {
+        return run_main_search_multipv<SMP>(pos, limits, ctx, game_history, tt_gen, verbose,
+                                            start_helpers, wait_helpers, active_helper_count);
+    }
     const int64_t start_ns = now_ns();
     ctx.age_histories();
+    ctx.root_excluded_count = 0;
 
     const int gh_count = int(game_history.size());
     const int limit_gh = std::min(gh_count, 1024);
@@ -2932,7 +3455,7 @@ SearchResult run_main_search(Position& pos, const SearchLimits& limits, SearchCo
             if (!found) final_bm = legal[0];
         }
     }
-    return {final_bm, final_sc, total_search_nodes, total_q_nodes, total_tt_hits, final_depth, final_pv};
+    return {final_bm, final_sc, total_search_nodes, total_q_nodes, total_tt_hits, final_depth, final_pv, {}};
 }
 
 }  // namespace
@@ -2958,7 +3481,8 @@ SearchResult SearchPool::search(Position& pos, const SearchLimits& limits,
         for (int i = 0; i < active_helpers; ++i) {
             main_ctx_->helper_published[i] = &workers_[i]->ctx->published_nodes;
             workers_[i]->submit(pos, max_depth, i + 1, game_history, tt_gen,
-                                limits.maximum_time_ms > 0, end_time_ns, node_limit);
+                                limits.maximum_time_ms > 0, end_time_ns, node_limit,
+                                std::max(1, limits.multi_pv));
         }
     };
     auto wait_helpers = [&]() {

@@ -230,6 +230,8 @@ struct alignas(64) SearchContext {
     int game_history_count = 0;
     Move last_iteration_pv[MAX_PLY] = {};
     int last_iteration_pv_len = 0;
+    Move root_excluded_moves[MAX_MOVES] = {};
+    int root_excluded_count = 0;
     int32_t tune[TUNE_SIZE];
     FastDiv64 lmr_dyn_div[MAX_PLY];
 
@@ -250,6 +252,12 @@ struct alignas(64) SearchContext {
     int helper_published_count = 0;
 
     inline bool nnue_active() const noexcept { return nnue_state != nullptr; }
+
+    inline bool is_root_excluded(Move m) const noexcept {
+        for (int i = 0; i < root_excluded_count; ++i)
+            if (root_excluded_moves[i] == m) return true;
+        return false;
+    }
 
     void set_nnue(std::shared_ptr<const NnueNetwork> net, bool enable) {
         if (enable && net) {
@@ -324,6 +332,7 @@ struct alignas(64) SearchContext {
         pawn_bg = shared ? shared->pawn_bg : int16_t(-1238);
         for (auto& e : search_stack) e = SearchStackEntry{};
         last_iteration_pv_len = 0;
+        root_excluded_count = 0;
         nodes_searched = 0;
         main_committed_nodes = 0;
         published_nodes.store(0, std::memory_order_relaxed);

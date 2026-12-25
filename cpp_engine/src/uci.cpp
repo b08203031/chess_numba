@@ -204,6 +204,7 @@ void uci_loop() {
     book.load_default();
     bool own_book = true;
     int move_overhead_ms = 10;
+    int multi_pv = 1;
 
     Position pos;
     pos.set_fen(STARTPOS_FEN);
@@ -225,6 +226,7 @@ void uci_loop() {
             std::printf("id author chess_numba\n");
             std::printf("option name Hash type spin default %d min 1 max 4096\n", gen::TT_SIZE_MB);
             std::printf("option name Threads type spin default 1 min 1 max 64\n");
+            std::printf("option name MultiPV type spin default 1 min 1 max 256\n");
             std::printf("option name Clear Hash type button\n");
             std::printf("option name OwnBook type check default true\n");
             std::printf("option name BookFile type string default polyglot.bin\n");
@@ -270,6 +272,15 @@ void uci_loop() {
                 const int num_threads = std::max(1, std::min(64, std::stoi(opt_val)));
                 pool.set_threads(num_threads);
                 std::printf("info string Threads set to %d\n", num_threads);
+                std::fflush(stdout);
+            } else if (opt_low == "multipv" && !opt_val.empty()) {
+                stop_and_join(search_thread, pool);
+                try {
+                    multi_pv = std::max(1, std::min(256, std::stoi(opt_val)));
+                } catch (...) {
+                    multi_pv = 1;
+                }
+                std::printf("info string MultiPV set to %d\n", multi_pv);
                 std::fflush(stdout);
             } else if (opt_low == "clear hash") {
                 stop_and_join(search_thread, pool);
@@ -360,7 +371,7 @@ void uci_loop() {
             apply_position(tokens, pos, game_history);
         } else if (cmd == "go") {
             stop_and_join(search_thread, pool);
-            if (own_book && book.loaded() && pos.halfmove < 20) {
+            if (own_book && multi_pv == 1 && book.loaded() && pos.halfmove < 20) {
                 const Move bm = book.probe(pos);
                 if (bm != 0) {
                     std::printf("info string Playing from book\n");
@@ -369,7 +380,8 @@ void uci_loop() {
                     continue;
                 }
             }
-            const SearchLimits limits = parse_go_limits(tokens, pos.side, move_overhead_ms);
+            SearchLimits limits = parse_go_limits(tokens, pos.side, move_overhead_ms);
+            limits.multi_pv = multi_pv;
             tt_generation = uint8_t((int(tt_generation) + 1) & 0xFF);
             Position search_pos = pos;
             std::vector<uint64_t> hist = game_history;

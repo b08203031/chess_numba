@@ -1354,3 +1354,16 @@ NMP gate/R、ProbCut style、NMP beta requirement 的預設值也由常量明確
 * **Wave C-4（`e94283d`，`threatByLesser` 排序 + Bug #23/`priorCapture` + `low_ply_history` `(5, 4096)` 縮容與 TT 更新）**：Colab `2T vs 2T, 500 ms` 實戰 **`4,304` 局（`2,152` 對）**打出 **`876W 2627D 801L`（`50.87%`, `+6.05 ± 6.37 Elo`, `nElo +9.87`）**，通過 **`SPRT[-3, +3] = +3.44 H1 ✅`** 與 **`SPRT[-5, 0] = +4.06 H1 ✅`**。**已正式接納並將 `classical_old/` 同步至 Wave C-4（`e94283d`）**。
 * **Wave C-5 方案 2A（❌ 已回退至 Wave C-4）**：Colab `2T vs 2T, 700 ms, TT 64 MB`（`6ed3a08` vs `Wave C-4 classical_old`，[`tournament_colab_runner_se_multicut copy.ipynb`](../../tournament_colab_runner_se_multicut%20copy.ipynb)）對戰 **`2,634` 局（`1,317` 對）**打出 **`458W - 1691D - 485L`（`49.5%`, 淨負 `-27` 局, Penta `[41, 290, 669, 289, 28]`, `Elo = -3.56 ± 7.56`, `95% CI [-11.12, +4.00]`, `nElo = -6.25 ± 13.27`）**，`SPRT[0, 10]` 於 `532` 對觸及 **`H0 ❌`**（終值 `-5.76`；`[0, 5] = -2.04`、`[-3, 3] = -1.44`）。依使用者決議將 `classical/`、`tuner/constants_snapshot.py` 與測試完整回退至 **Wave C-4（`e94283d`）**，維持與 `classical_old/` 一致之生產基準。
 
+---
+
+## 19. 原生 UCI MultiPV 架構（2026-12-25，Classical / NNUE / C++17 / GUI 全貫通）
+
+* **單主線零變動護欄（`MultiPV == 1`）**：當 `multi_pv <= 1` 時，C++（`cpp_engine/src/search.cpp`）與 Python/Numba（`chess_engine/classical/search.py`、`chess_engine/nnue/search.py`）皆走完全未改動的單主線快路徑且維持原 UCI `info depth ... score ...` 格式，確保既有 `search-parity` 與 NPS 零回歸。
+* **根節點多著排除與零 StructRef 欄位變動**：
+  * **Numba（Classical & NNUE）**：利用 `SearchContext.eval_scratch` 擴展區（`uint64[208]`：`ROOT_EXCL_COUNT_IDX = 140` 存計數、`141..204` 存最多 256 步 `uint16` 排除列表），完全不改動 `SearchContext` StructRef 欄位或 `_SEARCH_ARG_TYS` 遞迴簽名，維持 `cache=True` 與 `0` `.numba.unresolved$`。
+  * **C++17（`cpp_engine`）**：在 `SearchContext` 加入 `root_excluded_moves[MAX_MOVES]` 與 `root_excluded_count`，單一套 `search.cpp` 同時服務 HCE 與 NNUE。
+  * 根節點局部排除搜尋（`ply == 0` 且 `root_excluded_count > 0`）期間：排除已選出之前序 PV 著法、以對應 `pv_idx` 上一層 PV 作為排序提示、停用根節點 IIR，並略過根節點 TT 寫入與歷史／修正表更新以防次佳主線汙染根 TT 與靜態校正。
+* **迭代加深、每步獨立抱負窗口與部分深度合併**：每層依序搜尋 `eff_multipv = min(multi_pv, len(root_legal))` 條主線，維護每著獨立的 EMA 抱負窗口與 `forgottenMate` 保護，依分數降冪穩定排序後一次輸出 `info depth D multipv 1..K score ... pv ...`，且 `bestmove` 恆等於 `multipv 1`；`MultiPV > 1` 時 UCI 入口（`uci.cpp`、`main.py`、`main_nn.py`）自動跳過開局書以輸出完整多主線。
+* **介面與驗證**：`assistant.py` 於 Auto / Manual 兩分頁同步提供 `多主變例 (MultiPV)` 設定、Top-K 固定寬度變例面板（`lbl_score`/`lbl_pv` 鎖定 `multipv 1` 不被次線覆蓋）與次佳著法箭頭；跨引擎與 GUI 測試見 `tests/test_multipv.py`。
+
+

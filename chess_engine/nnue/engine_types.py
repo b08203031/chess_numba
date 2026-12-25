@@ -462,6 +462,8 @@ RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP = 49, 50, 51, 
 RP_NNUE_ACC, RP_NNUE_VALID, RP_NNUE_DIRTY = 54, 55, 56
 RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS = 57, 58, 59, 60
 RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE = 61, 62, 63
+ROOT_EXCL_COUNT_IDX = 140
+ROOT_EXCL_MOVES_BYTE_OFF = 141 * 8
 PAWN_HIST_UNINIT = np.int16(-32768)
 FN_EVAL, FN_EVAL_AMT_KS, FN_EVAL_PASSED, FN_QS, FN_NEXT_MOVE, FN_POST_HEUR = 0, 1, 2, 3, 4, 5
 FN_PRUNE_QUIET, FN_PRUNE_CAP, FN_TT_FH, FN_TT_VERIFY, FN_PROBCUT_PREP, FN_SEARCH, FN_SCORE_QUIETS = 6, 7, 8, 9, 10, 11, 12
@@ -920,7 +922,7 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
     ctt_c = np.zeros((MAX_PLY, 64), dtype=np.int8)
     lipv_c = np.zeros(MAX_PLY, dtype=np.uint16)
     zero_cont = np.zeros(12 * 64, dtype=np.int16)
-    eval_scratch = np.zeros(140, dtype=np.uint64)
+    eval_scratch = np.zeros(208, dtype=np.uint64)
     node_state = np.zeros((MAX_PLY + 4, 32), dtype=np.uint64)
     eval_cache = np.zeros((EVAL_CACHE_SIZE, 4), dtype=np.uint64)
     nnue_acc = np.zeros(NNUE_ACC_LEN, dtype=np.int16)
