@@ -155,8 +155,8 @@ PASSED_PAWN_BONUS = np.array([
     [0, 20],
     [0, 36],
     [30, 52],
-    [66, 102],
-    [126, 95],
+    [63, 91],
+    [126, 91],
     [0, 0],
 ], dtype=np.int32)
 PASSED_FILE_BONUS = np.array([11, 6], dtype=np.int32)
