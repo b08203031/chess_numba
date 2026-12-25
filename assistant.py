@@ -2,19 +2,22 @@ import sys
 import os
 import ctypes
 
-# Enable Windows Per-Monitor DPI awareness before initializing GUI/screen capture
-# Ensures SetCursorPos coordinates align 1:1 with physical pixels captured by mss
+# Enable Windows Per-Monitor V2 DPI awareness before initializing GUI/screen capture
+# Ensures crisp native-resolution font rendering and 1:1 physical pixel coordinates for mss / SetCursorPos
 try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 except Exception:
     try:
-        ctypes.windll.user32.SetProcessDPIAware()
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
-        pass
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 import collections
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, font as tkfont
 import threading
 import queue
 import subprocess
@@ -26,11 +29,19 @@ import chess.pgn
 import traceback
 import re
 
+import math
+
 try:
     from PIL import Image, ImageTk
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
+
+try:
+    import sv_ttk
+    HAS_SV_TTK = True
+except ImportError:
+    HAS_SV_TTK = False
 
 # --- Configuration & Constants ---
 UNICODE_PIECES = {
@@ -42,6 +53,81 @@ UNICODE_PIECES = {
 BOARD_COLORS = ["#B58863", "#F0D9B5"]  # Dark, Light squares (Wood theme)
 HIGHLIGHT_COLOR = "#FFFF00"            # Yellow for best move
 LAST_MOVE_COLOR = "#BBCB2B"            # Greenish for last move
+
+# Dark Fluent Theme Palette (aligned with sv-ttk sun-valley-dark)
+UI_BG = "#1C1C1C"
+UI_SURFACE = "#242426"
+UI_SURFACE_ALT = "#2C2C30"
+UI_BORDER = "#3A3A3F"
+UI_FG = "#F3F4F6"
+UI_FG_MUTED = "#9CA3AF"
+UI_ACCENT = "#57C8FF"
+UI_BEST_MOVE = "#38BDF8"
+UI_STATUS_READY = "#4ADE80"
+UI_STATUS_BUSY = "#FBBF24"
+UI_STATUS_WAIT = "#60A5FA"
+UI_STATUS_ERR = "#F87171"
+UI_STATUS_DONE = "#C084FC"
+
+UI_FONT_FAMILY = "Microsoft JhengHei UI" if os.name == "nt" else "Segoe UI"
+UI_MONO_FAMILY = "Consolas" if os.name == "nt" else "monospace"
+
+# Crisp readable typography sizes (scaled cleanly with Per-Monitor V2 DPI)
+UI_FONT_SIZE = 11
+UI_FONT_SMALL = 10
+UI_FONT_HEAD = 12
+UI_MONO_SIZE = 10
+UI_MONO_SMALL = 9
+
+
+def _get_window_dpi(window) -> int:
+    """Returns exact Windows monitor DPI for `window` (fallback 96)."""
+    if os.name == "nt":
+        try:
+            window.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(window.winfo_id()) or window.winfo_id()
+            dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+            if dpi and dpi >= 72:
+                return int(dpi)
+        except Exception:
+            pass
+        try:
+            dpi = ctypes.windll.user32.GetDpiForSystem()
+            if dpi and dpi >= 72:
+                return int(dpi)
+        except Exception:
+            pass
+    try:
+        dpi = int(round(window.winfo_fpixels("1i")))
+        if dpi >= 72:
+            return dpi
+    except Exception:
+        pass
+    return 96
+
+
+def _apply_windows_dark_titlebar(window):
+    """Enables native Windows 10/11 dark titlebar via DwmSetWindowAttribute."""
+    if os.name != "nt":
+        return
+    try:
+        window.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
+        if not hwnd:
+            hwnd = window.winfo_id()
+        value = ctypes.c_int(1)
+        for attr in (20, 19):
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
+            )
+    except Exception:
+        pass
+
+
+def _short_engine_label(backend: str) -> str:
+    if "C++" in backend:
+        return "C++ NNUE" if "NNUE" in backend else "C++ HCE"
+    return "Py NNUE" if "NNUE" in backend else "Py HCE"
 
 
 def sanitize_fen_input(text, field_type):
@@ -69,28 +155,47 @@ def sanitize_fen_input(text, field_type):
 
 class ToolTip(object):
     """
-    Creates a tooltip for a given widget.
+    Creates a dark-themed tooltip for a given widget.
     """
     def __init__(self, widget, text='widget info'):
         self.widget = widget
         self.text = text
         self.widget.bind("<Enter>", self.enter)
         self.widget.bind("<Leave>", self.close)
+        self.widget.bind("<ButtonPress>", self.close)
         self.tw = None
 
     def enter(self, event=None):
-        x = self.widget.winfo_rootx() + 25
-        y = self.widget.winfo_rooty() + 20
+        if self.tw:
+            return
+        x = self.widget.winfo_rootx() + 18
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
 
         self.tw = tk.Toplevel(self.widget)
         self.tw.wm_overrideredirect(True)
-        self.tw.wm_geometry("+%d+%d" % (x, y))
+        try:
+            self.tw.attributes("-topmost", True)
+        except Exception:
+            pass
+        self.tw.configure(bg=UI_BORDER)
         label = tk.Label(
             self.tw, text=self.text, justify='left',
-            background='#ffffe0', relief='solid', borderwidth=1,
-            font=("Segoe UI", "9", "normal")
+            background=UI_SURFACE_ALT, foreground=UI_FG,
+            relief='flat', borderwidth=0,
+            font=(UI_FONT_FAMILY, UI_FONT_SMALL, "normal"),
+            wraplength=360,
         )
-        label.pack(ipadx=5, ipady=2)
+        label.pack(padx=1, pady=1, ipadx=7, ipady=4)
+        self.tw.update_idletasks()
+        tw_w = self.tw.winfo_reqwidth()
+        tw_h = self.tw.winfo_reqheight()
+        scr_w = self.widget.winfo_screenwidth()
+        scr_h = self.widget.winfo_screenheight()
+        if x + tw_w > scr_w - 8:
+            x = max(8, scr_w - tw_w - 8)
+        if y + tw_h > scr_h - 8:
+            y = max(8, self.widget.winfo_rooty() - tw_h - 4)
+        self.tw.wm_geometry(f"+{x}+{y}")
 
     def close(self, event=None):
         if self.tw:
@@ -353,8 +458,37 @@ class EngineProcess:
 class ChessVisionApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("西洋棋視覺助理 (Chess Vision App)")
-        self.geometry("500x840")
+        self.title("西洋棋視覺助理")
+
+        # Sync exact native monitor DPI scaling for sharp fonts & high-res layout
+        self._dpi = _get_window_dpi(self)
+        self._dpi_scale = max(1.0, self._dpi / 96.0)
+        try:
+            self.tk.call("tk", "scaling", self._dpi / 72.0)
+        except Exception:
+            pass
+
+        # High-resolution DPI-scaled sidebar size, clamped to usable desktop work area (excluding taskbar)
+        scr_w = self.winfo_screenwidth()
+        scr_h = self.winfo_screenheight()
+        work_h = scr_h - 64
+        if os.name == "nt":
+            try:
+                from ctypes import wintypes
+                wa = wintypes.RECT()
+                if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(wa), 0):
+                    work_h = max(600, (wa.bottom - wa.top) - 36)
+            except Exception:
+                pass
+        init_w = min(max(520, int(round(415 * self._dpi_scale))), max(520, scr_w - 80))
+        init_h = min(max(820, int(round(640 * self._dpi_scale))), work_h)
+        self.geometry(f"{init_w}x{init_h}")
+        self.minsize(min(480, init_w), min(700, init_h))
+        self.configure(bg=UI_BG)
+
+        # Apply Windows 11 Fluent Dark theme (with dark clam fallback) + dark titlebar
+        self._apply_theme()
+        self.after(20, lambda: _apply_windows_dark_titlebar(self))
 
         # Defer topmost to avoid locking the window on startup
         self.after(500, lambda: self.attributes('-topmost', True))
@@ -384,6 +518,9 @@ class ChessVisionApp(tk.Tk):
         self.default_hash_mb = 512  # 4x engine default TT_SIZE_MB (128 MB)
         self._multipv_lines = {}
         self.multipv_arrows = []
+        self._eval_white_cp = 0.0
+        self._eval_white_mate = None
+        self._eval_has_score = False
 
         # Manual Mode & Arrow States
         self.redo_stack = []
@@ -669,333 +806,576 @@ class ChessVisionApp(tk.Tk):
             return False
         return isinstance(focused, (tk.Entry, ttk.Entry, ttk.Combobox, tk.Text))
 
-    def _create_ui(self):
-        style = ttk.Style()
-        style.configure("TNotebook.Tab", font=("Arial", 11, "bold"), padding=[12, 6])
+    def _apply_theme(self):
+        """Configures sv-ttk Fluent Dark theme (or clean dark clam fallback) and compact typography."""
+        style = ttk.Style(self)
+        if HAS_SV_TTK:
+            try:
+                sv_ttk.set_theme("dark")
+            except Exception:
+                style.theme_use("clam")
+        else:
+            try:
+                style.theme_use("clam")
+            except Exception:
+                pass
+            style.configure(".", background=UI_BG, foreground=UI_FG, fieldbackground=UI_SURFACE_ALT)
+            style.configure("TFrame", background=UI_BG)
+            style.configure("TLabel", background=UI_BG, foreground=UI_FG)
+            style.configure("TCheckbutton", background=UI_BG, foreground=UI_FG)
+            style.configure("TRadiobutton", background=UI_BG, foreground=UI_FG)
+            style.configure("TButton", background=UI_SURFACE_ALT, foreground=UI_FG)
+            style.configure("Accent.TButton", background=UI_ACCENT, foreground="#111111")
+            style.configure("TNotebook", background=UI_BG, borderwidth=0)
+            style.configure("TNotebook.Tab", background=UI_SURFACE, foreground=UI_FG_MUTED)
+            style.map("TNotebook.Tab", background=[("selected", UI_SURFACE_ALT)], foreground=[("selected", UI_FG)])
 
-        # 1. ttk.Notebook (Tabs Container)
+        # Override Tk & sv-ttk named fonts (sv-ttk defaults to -14px which renders tiny/soft at 150% DPI)
+        font_overrides = {
+            "TkDefaultFont": (UI_FONT_FAMILY, UI_FONT_SIZE, "normal"),
+            "TkTextFont": (UI_FONT_FAMILY, UI_FONT_SIZE, "normal"),
+            "TkMenuFont": (UI_FONT_FAMILY, UI_FONT_SIZE, "normal"),
+            "TkHeadingFont": (UI_FONT_FAMILY, UI_FONT_SIZE, "bold"),
+            "TkCaptionFont": (UI_FONT_FAMILY, UI_FONT_SMALL, "normal"),
+            "TkFixedFont": (UI_MONO_FAMILY, UI_MONO_SIZE, "normal"),
+            "SunValleyBodyFont": (UI_FONT_FAMILY, UI_FONT_SIZE, "normal"),
+            "SunValleyBodyStrongFont": (UI_FONT_FAMILY, UI_FONT_SIZE, "bold"),
+            "SunValleyBodyLargeFont": (UI_FONT_FAMILY, UI_FONT_HEAD, "bold"),
+            "SunValleyCaptionFont": (UI_FONT_FAMILY, UI_FONT_SMALL, "normal"),
+        }
+        for fname, (fam, sz, wt) in font_overrides.items():
+            try:
+                tkfont.nametofont(fname).configure(family=fam, size=sz, weight=wt)
+            except Exception:
+                pass
+
+        # Crisp, high-legibility typography & balanced spacing across all controls
+        style.configure(".", font=(UI_FONT_FAMILY, UI_FONT_SIZE))
+        style.configure("TLabel", font=(UI_FONT_FAMILY, UI_FONT_SIZE))
+        style.configure("Muted.TLabel", font=(UI_FONT_FAMILY, UI_FONT_SMALL), foreground=UI_FG_MUTED)
+        style.configure("Card.TFrame", background=UI_SURFACE)
+        style.configure("Card.TLabel", background=UI_SURFACE, foreground=UI_FG, font=(UI_FONT_FAMILY, UI_FONT_SIZE))
+        style.configure("CardMuted.TLabel", background=UI_SURFACE, foreground=UI_FG_MUTED, font=(UI_FONT_FAMILY, UI_FONT_SMALL))
+        style.configure("CardBest.TLabel", background=UI_SURFACE, foreground=UI_BEST_MOVE, font=(UI_FONT_FAMILY, UI_FONT_HEAD, "bold"))
+        style.configure("CardScore.TLabel", background=UI_SURFACE, foreground=UI_FG, font=(UI_FONT_FAMILY, UI_FONT_HEAD, "bold"))
+        style.configure("CardMeta.TLabel", background=UI_SURFACE, foreground=UI_FG_MUTED, font=(UI_MONO_FAMILY, UI_MONO_SMALL))
+        style.configure("CardPV.TLabel", background=UI_SURFACE, foreground="#D1D5DB", font=(UI_MONO_FAMILY, UI_MONO_SIZE))
+        style.configure("HeaderBadge.TLabel", background=UI_SURFACE_ALT, foreground=UI_ACCENT, font=(UI_FONT_FAMILY, UI_FONT_SMALL, "bold"), padding=(8, 2))
+        style.configure("TNotebook.Tab", font=(UI_FONT_FAMILY, UI_FONT_SIZE, "bold"), padding=(12, 5))
+        style.configure("TButton", font=(UI_FONT_FAMILY, UI_FONT_SIZE), padding=(8, 4))
+        style.configure("Accent.TButton", font=(UI_FONT_FAMILY, UI_FONT_SIZE, "bold"), padding=(10, 5))
+        style.configure("Tool.TButton", font=(UI_FONT_FAMILY, UI_FONT_SMALL), padding=(6, 3))
+        style.configure("TRadiobutton", font=(UI_FONT_FAMILY, UI_FONT_SIZE), padding=(3, 1))
+        style.configure("TCheckbutton", font=(UI_FONT_FAMILY, UI_FONT_SIZE), padding=(3, 1))
+        style.configure("TEntry", font=(UI_FONT_FAMILY, UI_FONT_SIZE))
+        style.configure("TCombobox", font=(UI_FONT_FAMILY, UI_FONT_SIZE))
+        if HAS_SV_TTK:
+            style.configure("Switch.TCheckbutton", font=(UI_FONT_FAMILY, UI_FONT_SIZE))
+
+        # Style Combobox dropdown listbox in dark colors & matching crisp font on Windows
+        self.option_add("*TCombobox*Listbox.font", (UI_FONT_FAMILY, UI_FONT_SIZE))
+        self.option_add("*TCombobox*Listbox.background", UI_SURFACE_ALT)
+        self.option_add("*TCombobox*Listbox.foreground", UI_FG)
+        self.option_add("*TCombobox*Listbox.selectBackground", "#2F60D8")
+        self.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
+
+    def _create_ui(self):
+        switch_style = "Switch.TCheckbutton" if HAS_SV_TTK else "TCheckbutton"
+        accent_style = "Accent.TButton"
+
+        # 0. Compact Header Bar (Status + Engine Badge + Always-on-Top Pin)
+        header_bar = ttk.Frame(self, padding=(10, 6, 10, 2))
+        header_bar.pack(fill="x")
+
+        self.lbl_status = ttk.Label(
+            header_bar,
+            text="狀態: 引擎熱機中...",
+            font=(UI_FONT_FAMILY, UI_FONT_SIZE, "bold"),
+            foreground=UI_STATUS_BUSY,
+        )
+        self.lbl_status.pack(side="left", fill="x", expand=True)
+
+        self.lbl_engine_badge = ttk.Label(
+            header_bar,
+            text=_short_engine_label(self.engine_backend_var.get()),
+            style="HeaderBadge.TLabel",
+            foreground=UI_ACCENT,
+        )
+        self.lbl_engine_badge.pack(side="right", padx=(6, 0))
+        ToolTip(self.lbl_engine_badge, "目前使用之引擎後端（可至「引擎」分頁切換）")
+
+        self.always_on_top_var = tk.BooleanVar(value=True)
+        chk_top = ttk.Checkbutton(
+            header_bar,
+            text="📌 置頂",
+            variable=self.always_on_top_var,
+            command=self.toggle_topmost,
+        )
+        chk_top.pack(side="right", padx=(6, 0))
+        ToolTip(chk_top, "維持視窗永遠顯示在最上層 (Always on Top)")
+
+        # 1. Compact 4-Tab Notebook (Auto | Manual | Engine | Console)
         self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill="x", padx=10, pady=5)
+        self.notebook.pack(fill="x", padx=10, pady=(2, 4))
         self.notebook.bind("<<NotebookTabChanged>>", self.on_tab_changed)
 
-        # 2. Main Control Buttons Frame
-        btn_frame = ttk.Frame(self)
-        btn_frame.pack(fill="x", padx=10, pady=5)
+        # --- Tab 0: Auto Capture (High-frequency game controls only) ---
+        self.tab_auto = ttk.Frame(self.notebook, padding=(10, 6, 10, 6))
+        self.notebook.add(self.tab_auto, text="自動")
+        self.tab_auto.columnconfigure(0, weight=1)
 
-        self.btn_analyze = ttk.Button(btn_frame, text="▶ 開始分析 (Start)", command=self.start_analysis_thread)
-        self.btn_analyze.pack(side="left", fill="x", expand=True, padx=(0, 5))
-        ToolTip(self.btn_analyze, "快速鍵 (Shortcut): Enter")
+        # Row 0: Side to Move + My Color side-by-side
+        row_sides = ttk.Frame(self.tab_auto)
+        row_sides.grid(row=0, column=0, sticky="ew", pady=(0, 3))
 
-        self.btn_stop = ttk.Button(btn_frame, text="⏹ 停止 (Stop)", command=self.stop_analysis, state="disabled")
-        self.btn_stop.pack(side="left", fill="x", expand=True, padx=(5, 5))
-        ToolTip(self.btn_stop, "快速鍵 (Shortcut): Esc")
-
-        self.btn_new_game = ttk.Button(btn_frame, text="🔄 新遊戲 (New Game)", command=self.new_game)
-        self.btn_new_game.pack(side="left", fill="x", expand=True, padx=(5, 0))
-        ToolTip(self.btn_new_game, "快速鍵 (Shortcut): Ctrl+N")
-
-        # Tab 1: Auto Capture Settings
-        self.tab_auto = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(self.tab_auto, text="自動偵測 (Auto)")
-
-        row_idx = 0
-
-        # Side to Move
-        ttk.Label(self.tab_auto, text="輪到誰走 (Side to Move):").grid(row=row_idx, column=0, sticky="w")
+        ttk.Label(row_sides, text="輪到:").pack(side="left")
         self.side_var = tk.StringVar(value="w")
-        ttk.Radiobutton(self.tab_auto, text="白方 (White)", variable=self.side_var, value="w",
-                        command=self._on_side_radio_changed).grid(row=row_idx, column=1, sticky="w")
-        ttk.Radiobutton(self.tab_auto, text="黑方 (Black)", variable=self.side_var, value="b",
-                        command=self._on_side_radio_changed).grid(row=row_idx, column=2, sticky="w")
-        row_idx += 1
+        ttk.Radiobutton(
+            row_sides, text="白", variable=self.side_var, value="w",
+            command=self._on_side_radio_changed,
+        ).pack(side="left", padx=(3, 2))
+        ttk.Radiobutton(
+            row_sides, text="黑", variable=self.side_var, value="b",
+            command=self._on_side_radio_changed,
+        ).pack(side="left", padx=(0, 12))
 
-        # My Color (for board orientation)
-        ttk.Label(self.tab_auto, text="我的顏色 (My Color):").grid(row=row_idx, column=0, sticky="w")
+        ttk.Separator(row_sides, orient="vertical").pack(side="left", fill="y", padx=(0, 12), pady=2)
+
+        ttk.Label(row_sides, text="我方:").pack(side="left")
         self.my_color_var = tk.StringVar(value="w")
-        ttk.Radiobutton(self.tab_auto, text="白方 (White)", variable=self.my_color_var, value="w",
-                        command=self.draw_board).grid(row=row_idx, column=1, sticky="w")
-        ttk.Radiobutton(self.tab_auto, text="黑方 (Black)", variable=self.my_color_var, value="b",
-                        command=self.draw_board).grid(row=row_idx, column=2, sticky="w")
-        row_idx += 1
+        ttk.Radiobutton(
+            row_sides, text="白", variable=self.my_color_var, value="w",
+            command=self._on_my_color_changed,
+        ).pack(side="left", padx=(3, 2))
+        ttk.Radiobutton(
+            row_sides, text="黑", variable=self.my_color_var, value="b",
+            command=self._on_my_color_changed,
+        ).pack(side="left")
 
-        # Auto Detect Rights Checkbox
+        # Row 1: Auto-detect rights & orientation (+ collapsible manual Castling/EP row)
         self.auto_detect_var = tk.BooleanVar(value=True)
-        chk_auto = ttk.Checkbutton(self.tab_auto, text="自動偵測權利與視角 (Auto-detect Rights & Side)", variable=self.auto_detect_var)
-        chk_auto.grid(row=row_idx, column=0, columnspan=3, sticky="w", pady=2)
-        ToolTip(chk_auto, "自動推斷王車易位權、吃過路兵與開局黑白視角")
-        row_idx += 1
+        chk_auto = ttk.Checkbutton(
+            self.tab_auto,
+            text="自動偵測易位權與視角",
+            variable=self.auto_detect_var,
+            command=self._sync_manual_rights_visibility,
+        )
+        chk_auto.grid(row=1, column=0, sticky="w", pady=2)
+        ToolTip(chk_auto, "自動推斷王車易位權、吃過路兵與開局黑白視角；\n取消勾選可手動覆寫易位權與過路兵格。")
 
-        # Castling Rights
-        ttk.Label(self.tab_auto, text="王車易位 (Castling Rights):").grid(row=row_idx, column=0, sticky="w")
+        self.manual_rights_frame = ttk.Frame(self.tab_auto)
+        ttk.Label(self.manual_rights_frame, text="易位:").pack(side="left")
         self.castling_var = tk.StringVar(value="KQkq")
         castling_choices = ["KQkq", "KQ", "kq", "K", "Q", "k", "q", "Kk", "Kq", "Qk", "Qq", "KQk", "KQq", "Kkq", "Qkq", "-"]
-        cb_castling = ttk.Combobox(self.tab_auto, textvariable=self.castling_var, values=castling_choices, width=8)
-        cb_castling.grid(row=row_idx, column=1, columnspan=2, sticky="w")
-        ToolTip(cb_castling, "王車易位權 (例如: KQkq, -)\nCastling rights (e.g. KQkq, -)")
-        row_idx += 1
+        cb_castling = ttk.Combobox(self.manual_rights_frame, textvariable=self.castling_var, values=castling_choices, width=7)
+        cb_castling.pack(side="left", padx=(4, 12))
+        ToolTip(cb_castling, "手動覆寫王車易位權 (例如: KQkq, -)")
 
-        # En Passant
-        ttk.Label(self.tab_auto, text="吃過路兵 (En Passant):").grid(row=row_idx, column=0, sticky="w")
+        ttk.Label(self.manual_rights_frame, text="過路兵:").pack(side="left")
         self.ep_var = tk.StringVar(value="-")
         ep_choices = ["-", "a3", "b3", "c3", "d3", "e3", "f3", "g3", "h3", "a6", "b6", "c6", "d6", "e6", "f6", "g6", "h6"]
-        cb_ep = ttk.Combobox(self.tab_auto, textvariable=self.ep_var, values=ep_choices, width=6, state="readonly")
-        cb_ep.grid(row=row_idx, column=1, columnspan=2, sticky="w")
-        ToolTip(cb_ep, "過路兵目標格 (例如: e3, -)\nTarget square (e.g. e3, -)")
-        row_idx += 1
+        cb_ep = ttk.Combobox(self.manual_rights_frame, textvariable=self.ep_var, values=ep_choices, width=5, state="readonly")
+        cb_ep.pack(side="left", padx=(4, 0))
+        ToolTip(cb_ep, "手動覆寫吃過路兵目標格 (例如: e3, -)")
+        # Hidden by default when auto_detect_var is True
 
-        # Time Limit
-        ttk.Label(self.tab_auto, text="思考時間 (Time Limit s):").grid(row=row_idx, column=0, sticky="w")
-        self.time_var = tk.StringVar(value="10")
-        time_choices = ["0.5", "1", "2", "5", "10", "30", "60"]
-        cb_time = ttk.Combobox(self.tab_auto, textvariable=self.time_var, values=time_choices, width=6)
-        cb_time.grid(row=row_idx, column=1, columnspan=2, sticky="w")
-        cb_time.bind("<<ComboboxSelected>>", self._refresh_ui_snapshot)
-        cb_time.bind("<FocusOut>", self._refresh_ui_snapshot)
-        ToolTip(cb_time, "秒 (1 = 1秒)\nSeconds (1 = 1s)")
-        row_idx += 1
-
-        # Engine Backend Selector
-        ttk.Label(self.tab_auto, text="引擎後端 (Engine):").grid(row=row_idx, column=0, sticky="w")
-        cb_engine = ttk.Combobox(
-            self.tab_auto,
-            textvariable=self.engine_backend_var,
-            values=ENGINE_BACKEND_CHOICES,
-            width=28,
-            state="readonly",
-        )
-        cb_engine.grid(row=row_idx, column=1, columnspan=2, sticky="w")
-        cb_engine.bind("<<ComboboxSelected>>", self.on_engine_backend_changed)
-        ToolTip(cb_engine, "切換 C++ 原生引擎（HCE / AVX2 NNUE，秒開無 JIT）或 Python/Numba 引擎（main.py / main_nn.py）")
-        row_idx += 1
-
-        # CPU Threads (Lazy SMP)
-        ttk.Label(self.tab_auto, text="執行緒數 (CPU Threads):").grid(row=row_idx, column=0, sticky="w")
-        self.threads_var = tk.StringVar(value="1")
-        cb_threads = ttk.Combobox(
-            self.tab_auto,
-            textvariable=self.threads_var,
-            values=["1", "2", "4", "6", "8", "12", "16"],
-            width=6,
-            state="readonly",
-        )
-        cb_threads.grid(row=row_idx, column=1, columnspan=2, sticky="w")
-        cb_threads.bind("<<ComboboxSelected>>", self.on_threads_changed)
-        ToolTip(cb_threads, "Lazy SMP 多核心平行搜尋執行緒數\nNumber of CPU threads for Lazy SMP parallel search")
-        row_idx += 1
-
-        # MultiPV (Top-K Principal Variations)
-        ttk.Label(self.tab_auto, text="多主變例 (MultiPV):").grid(row=row_idx, column=0, sticky="w")
-        cb_multipv = ttk.Combobox(
-            self.tab_auto,
-            textvariable=self.multipv_var,
-            values=["1", "2", "3", "4", "5", "6", "8", "10"],
-            width=6,
-        )
-        cb_multipv.grid(row=row_idx, column=1, columnspan=2, sticky="w")
-        cb_multipv.bind("<<ComboboxSelected>>", self.on_multipv_changed)
-        cb_multipv.bind("<FocusOut>", self.on_multipv_changed)
-        ToolTip(cb_multipv, "同時分析前 K 條最佳變例 (1..256；>1 時跳過開局書並於分析區顯示多條主線)\nNumber of principal variations to analyze")
-        row_idx += 1
-
-        # Limit by Nodes Option
-        self.limit_by_nodes_var = tk.BooleanVar(value=False)
-        chk_limit_nodes = ttk.Checkbutton(
-            self.tab_auto,
-            text="限定節點數 (Limit Nodes)",
-            variable=self.limit_by_nodes_var,
-            command=self.on_toggle_limit_nodes,
-        )
-        chk_limit_nodes.grid(row=row_idx, column=0, sticky="w", pady=2)
-        ToolTip(chk_limit_nodes, "開啟時以設定的節點數為搜尋上限\nWhen enabled, limit search by node count")
-
-        self.nodes_limit_var = tk.StringVar(value="100000")
-        self.entry_nodes_limit = ttk.Entry(self.tab_auto, textvariable=self.nodes_limit_var, width=8)
-        self.entry_nodes_limit.grid(row=row_idx, column=1, columnspan=2, sticky="w")
-        self.entry_nodes_limit.bind("<FocusOut>", self._refresh_ui_snapshot)
-        ToolTip(self.entry_nodes_limit, "節點數上限 (預設 100000)\nMaximum node count (default 100000)")
-        row_idx += 1
-
-        # Fixed Search Depth Option
-        self.limit_by_depth_var = tk.BooleanVar(value=False)
-        chk_limit_depth = ttk.Checkbutton(
-            self.tab_auto,
-            text="固定搜尋深度 (Fixed Depth)",
-            variable=self.limit_by_depth_var,
-            command=self.on_toggle_limit_depth,
-        )
-        chk_limit_depth.grid(row=row_idx, column=0, sticky="w", pady=2)
-        ToolTip(chk_limit_depth, "開啟時固定搜尋至指定深度 (與限定節點數互斥)\nWhen enabled, search to fixed depth (mutually exclusive with Limit Nodes)")
-
-        self.depth_limit_var = tk.StringVar(value="12")
-        self.cb_depth_limit = ttk.Combobox(
-            self.tab_auto,
-            textvariable=self.depth_limit_var,
-            values=["4", "6", "8", "10", "12", "14", "16", "18", "20", "24"],
-            width=6,
-        )
-        self.cb_depth_limit.grid(row=row_idx, column=1, columnspan=2, sticky="w")
-        self.cb_depth_limit.bind("<<ComboboxSelected>>", self._refresh_ui_snapshot)
-        self.cb_depth_limit.bind("<FocusOut>", self._refresh_ui_snapshot)
-        ToolTip(self.cb_depth_limit, "固定搜尋深度 (1..128，預設 12；可直接輸入數字)\nFixed search depth (1..128, default 12; editable)")
-        row_idx += 1
-
-        # Opening Book Option
-        chk_book = ttk.Checkbutton(self.tab_auto, text="使用開局書 (Use Opening Book)", variable=self.use_book_var, command=self.on_toggle_book)
-        chk_book.grid(row=row_idx, column=0, columnspan=3, sticky="w", pady=2)
-        ToolTip(chk_book, "開啟時在開局階段直接查閱 Polyglot 開局書快速出子")
-        row_idx += 1
-
-        # Always on top Checkbox
-        self.always_on_top_var = tk.BooleanVar(value=True)
-        chk_top = ttk.Checkbutton(self.tab_auto, text="視窗置頂 (Always on Top)", variable=self.always_on_top_var, command=self.toggle_topmost)
-        chk_top.grid(row=row_idx, column=0, columnspan=3, sticky="w", pady=2)
-        row_idx += 1
-
-        # Auto-Play Checkbox and Mode
+        # Row 3: Auto-Play Switch + Fixed / Self-Play
         auto_play_frame = ttk.Frame(self.tab_auto)
-        auto_play_frame.grid(row=row_idx, column=0, columnspan=3, sticky="w", pady=2)
+        auto_play_frame.grid(row=3, column=0, sticky="ew", pady=2)
 
         self.auto_play_var = tk.BooleanVar(value=False)
         chk_autoplay = ttk.Checkbutton(
-            auto_play_frame, text="自動下棋 (Auto-Play)",
-            variable=self.auto_play_var, command=self.on_toggle_auto_play
+            auto_play_frame,
+            text="自動下棋",
+            variable=self.auto_play_var,
+            command=self.on_toggle_auto_play,
+            style=switch_style,
         )
         chk_autoplay.pack(side="left")
         ToolTip(chk_autoplay, "自動在螢幕上點擊滑鼠下棋 (Auto-click best move)")
 
         ttk.Radiobutton(
-            auto_play_frame, text="固定方 (Fixed)", variable=self.autoplay_mode_var,
-            value="fixed", command=self.on_autoplay_mode_changed
-        ).pack(side="left", padx=(10, 0))
+            auto_play_frame, text="固定方", variable=self.autoplay_mode_var,
+            value="fixed", command=self.on_autoplay_mode_changed,
+        ).pack(side="left", padx=(12, 2))
         ttk.Radiobutton(
-            auto_play_frame, text="自己對戰 (Self-Play)", variable=self.autoplay_mode_var,
-            value="self", command=self.on_autoplay_mode_changed
-        ).pack(side="left")
-        row_idx += 1
+            auto_play_frame, text="自己對戰", variable=self.autoplay_mode_var,
+            value="self", command=self.on_autoplay_mode_changed,
+        ).pack(side="left", padx=(2, 0))
 
-        # Auto-Detect Opponent Checkbox
+        # Row 4: Auto-Detect Opponent Switch
         self.auto_detect_opponent_var = tk.BooleanVar(value=False)
         chk_autodetect_opp = ttk.Checkbutton(
-            self.tab_auto, text="自動偵測對手 (Auto-Detect Opponent)",
-            variable=self.auto_detect_opponent_var, command=self.on_toggle_auto_detect_opponent
+            self.tab_auto,
+            text="自動偵測對手落子",
+            variable=self.auto_detect_opponent_var,
+            command=self.on_toggle_auto_detect_opponent,
+            style=switch_style,
         )
-        chk_autodetect_opp.grid(row=row_idx, column=0, columnspan=3, sticky="w", pady=2)
+        chk_autodetect_opp.grid(row=4, column=0, sticky="w", pady=2)
         ToolTip(chk_autodetect_opp, "推薦步顯示後自動偵測我方與對手落子，輪到我方時自動啟動分析")
-        row_idx += 1
 
-        # Piece Style Selector & Learn Button
-        ttk.Label(self.tab_auto, text="辨識模式 (Piece Mode):").grid(row=row_idx, column=0, sticky="w", pady=2)
+        # Row 5: Board Location & Calibration
+        calib_frame = ttk.Frame(self.tab_auto)
+        calib_frame.grid(row=5, column=0, sticky="ew", pady=(4, 0))
+        self.btn_redetect = ttk.Button(calib_frame, text="🎯 重新定位棋盤", command=self.redetect_board_now)
+        self.btn_redetect.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ToolTip(self.btn_redetect, "移動或捲動網頁視窗後，一鍵重新自動搜尋 8x8 棋盤格網")
+
+        self.btn_calibrate = ttk.Button(calib_frame, text="🔍 手動校正", command=self.open_calibration_window)
+        self.btn_calibrate.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        ToolTip(self.btn_calibrate, "開啟螢幕截圖預覽並手動微調四個棋盤角點")
+
+        # --- Tab 1: Manual Analysis Mode ---
+        self.tab_manual = ttk.Frame(self.notebook, padding=(10, 6, 10, 6))
+        self.notebook.add(self.tab_manual, text="手動")
+        self.tab_manual.columnconfigure(0, weight=1)
+
+        fen_row = ttk.Frame(self.tab_manual)
+        fen_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(fen_row, text="FEN:").pack(side="left", padx=(0, 6))
+        self.manual_fen_var = tk.StringVar(value=chess.STARTING_FEN)
+        self.entry_manual_fen = ttk.Entry(fen_row, textvariable=self.manual_fen_var)
+        self.entry_manual_fen.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.entry_manual_fen.bind("<Return>", lambda e: self.load_manual_fen())
+        ttk.Button(fen_row, text="載入", width=6, command=self.load_manual_fen).pack(side="right")
+
+        manual_btn_row = ttk.Frame(self.tab_manual)
+        manual_btn_row.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        ttk.Button(manual_btn_row, text="↺ 起始盤面", command=self.reset_manual_board).pack(side="left", fill="x", expand=True, padx=(0, 3))
+        ttk.Button(manual_btn_row, text="✕ 清空棋盤", command=self.clear_manual_board).pack(side="left", fill="x", expand=True, padx=3)
+        ttk.Button(manual_btn_row, text="⇅ 翻轉視角", command=self.flip_board).pack(side="left", fill="x", expand=True, padx=(3, 0))
+
+        self.live_eval_var = tk.BooleanVar(value=True)
+        chk_live = ttk.Checkbutton(
+            self.tab_manual,
+            text="落子自動即時分析",
+            variable=self.live_eval_var,
+            style=switch_style,
+        )
+        chk_live.grid(row=2, column=0, sticky="w", pady=2)
+        ToolTip(chk_live, "在手動分析模式下，每次移動棋子後立即自動開始分析")
+
+        ttk.Label(
+            self.tab_manual,
+            text="快捷鍵：← 悔棋 · → 重做 · Space 開始/停止（引擎參數請至「引擎」分頁調整）",
+            style="Muted.TLabel",
+            wraplength=560,
+        ).grid(row=3, column=0, sticky="w", pady=(6, 0))
+
+        # --- Tab 2: Shared Engine & Recognition Settings ---
+        self.tab_engine = ttk.Frame(self.notebook, padding=(10, 6, 10, 6))
+        self.notebook.add(self.tab_engine, text="引擎")
+        self.tab_engine.columnconfigure(1, weight=1)
+
+        # Row 0: Engine Backend
+        ttk.Label(self.tab_engine, text="引擎後端:").grid(row=0, column=0, sticky="w", pady=(0, 4), padx=(0, 8))
+        cb_engine = ttk.Combobox(
+            self.tab_engine,
+            textvariable=self.engine_backend_var,
+            values=ENGINE_BACKEND_CHOICES,
+            state="readonly",
+        )
+        cb_engine.grid(row=0, column=1, sticky="ew", pady=(0, 4))
+        cb_engine.bind("<<ComboboxSelected>>", self.on_engine_backend_changed)
+        ToolTip(cb_engine, "切換 C++ 原生引擎（HCE / AVX2 NNUE，秒開無 JIT）或 Python/Numba 引擎")
+
+        # Row 1: Consolidated single-row Search Limit Mode (Time / Fixed Depth / Nodes)
+        ttk.Label(self.tab_engine, text="搜尋限制:").grid(row=1, column=0, sticky="w", pady=3, padx=(0, 8))
+        limit_row = ttk.Frame(self.tab_engine)
+        limit_row.grid(row=1, column=1, sticky="ew", pady=3)
+
+        self.time_var = tk.StringVar(value="10")
+        self.limit_by_nodes_var = tk.BooleanVar(value=False)
+        self.nodes_limit_var = tk.StringVar(value="100000")
+        self.limit_by_depth_var = tk.BooleanVar(value=False)
+        self.depth_limit_var = tk.StringVar(value="12")
+        self.search_limit_mode_var = tk.StringVar(value="time")
+
+        def _select_limit_mode(mode: str):
+            self.search_limit_mode_var.set(mode)
+            if mode == "depth":
+                self.limit_by_depth_var.set(True)
+                self.on_toggle_limit_depth()
+            elif mode == "nodes":
+                self.limit_by_nodes_var.set(True)
+                self.on_toggle_limit_nodes()
+            else:
+                self.limit_by_depth_var.set(False)
+                self.limit_by_nodes_var.set(False)
+                self._sync_search_limit_widgets()
+                self._refresh_ui_snapshot()
+
+        ttk.Radiobutton(
+            limit_row, text="時間", variable=self.search_limit_mode_var, value="time",
+            command=lambda: _select_limit_mode("time"),
+        ).pack(side="left", padx=(0, 1))
+        ttk.Radiobutton(
+            limit_row, text="深度", variable=self.search_limit_mode_var, value="depth",
+            command=lambda: _select_limit_mode("depth"),
+        ).pack(side="left", padx=1)
+        ttk.Radiobutton(
+            limit_row, text="節點", variable=self.search_limit_mode_var, value="nodes",
+            command=lambda: _select_limit_mode("nodes"),
+        ).pack(side="left", padx=(1, 6))
+
+        self.limit_value_holder = ttk.Frame(limit_row)
+        self.limit_value_holder.pack(side="left", fill="x", expand=True)
+
+        self.cb_time_limit = ttk.Combobox(
+            self.limit_value_holder,
+            textvariable=self.time_var,
+            values=["0.5", "1", "2", "5", "10", "30", "60"],
+            width=5,
+        )
+        self.cb_time_limit.bind("<<ComboboxSelected>>", self._refresh_ui_snapshot)
+        self.cb_time_limit.bind("<FocusOut>", self._refresh_ui_snapshot)
+        ToolTip(self.cb_time_limit, "單步思考時間上限（秒）")
+
+        self.cb_depth_limit = ttk.Combobox(
+            self.limit_value_holder,
+            textvariable=self.depth_limit_var,
+            values=["4", "6", "8", "10", "12", "14", "16", "18", "20", "24"],
+            width=5,
+        )
+        self.cb_depth_limit.bind("<<ComboboxSelected>>", self._refresh_ui_snapshot)
+        self.cb_depth_limit.bind("<FocusOut>", self._refresh_ui_snapshot)
+        ToolTip(self.cb_depth_limit, "固定搜尋深度 (1..128，可直接輸入數字)")
+
+        self.entry_nodes_limit = ttk.Entry(
+            self.limit_value_holder,
+            textvariable=self.nodes_limit_var,
+            width=8,
+        )
+        self.entry_nodes_limit.bind("<FocusOut>", self._refresh_ui_snapshot)
+        ToolTip(self.entry_nodes_limit, "搜尋節點數上限 (預設 100000)")
+
+        self.lbl_limit_unit = ttk.Label(self.limit_value_holder, text="秒", style="Muted.TLabel")
+        self._sync_search_limit_widgets()
+
+        # Row 2: Threads + MultiPV side-by-side
+        ttk.Label(self.tab_engine, text="搜尋核心:").grid(row=2, column=0, sticky="w", pady=3, padx=(0, 8))
+        perf_row = ttk.Frame(self.tab_engine)
+        perf_row.grid(row=2, column=1, sticky="ew", pady=3)
+
+        ttk.Label(perf_row, text="執行緒").pack(side="left", padx=(0, 4))
+        cb_threads = ttk.Combobox(
+            perf_row,
+            textvariable=self.threads_var,
+            values=["1", "2", "4", "6", "8", "12", "16"],
+            width=4,
+            state="readonly",
+        )
+        cb_threads.pack(side="left", padx=(0, 12))
+        cb_threads.bind("<<ComboboxSelected>>", self.on_threads_changed)
+        ToolTip(cb_threads, "Lazy SMP 多核心平行搜尋執行緒數 (CPU Threads)")
+
+        ttk.Label(perf_row, text="MultiPV").pack(side="left", padx=(0, 4))
+        cb_multipv = ttk.Combobox(
+            perf_row,
+            textvariable=self.multipv_var,
+            values=["1", "2", "3", "4", "5", "6", "8", "10"],
+            width=4,
+        )
+        cb_multipv.pack(side="left")
+        cb_multipv.bind("<<ComboboxSelected>>", self.on_multipv_changed)
+        cb_multipv.bind("<FocusOut>", self.on_multipv_changed)
+        ToolTip(cb_multipv, "同時分析前 K 條最佳變例 (1..256；>1 時跳過開局書並顯示多條主線)")
+
+        # Row 3: Opening Book Switch
+        chk_book = ttk.Checkbutton(
+            self.tab_engine,
+            text="使用 Polyglot 開局書",
+            variable=self.use_book_var,
+            command=self.on_toggle_book,
+            style=switch_style,
+        )
+        chk_book.grid(row=3, column=0, columnspan=2, sticky="w", pady=3)
+        ToolTip(chk_book, "開啟時在開局階段直接查閱 Polyglot 開局書快速出子")
+
+        # Row 4: Piece Recognition Mode + Learn
+        ttk.Label(self.tab_engine, text="辨識模式:").grid(row=4, column=0, sticky="w", pady=(3, 0), padx=(0, 8))
+        recog_row = ttk.Frame(self.tab_engine)
+        recog_row.grid(row=4, column=1, sticky="ew", pady=(3, 0))
+
         self.piece_style_var = tk.StringVar(value="Universal (AI)")
         cb_style = ttk.Combobox(
-            self.tab_auto, textvariable=self.piece_style_var,
-            values=["Universal (AI)", "Default", "Custom"], width=13, state="readonly"
+            recog_row,
+            textvariable=self.piece_style_var,
+            values=["Universal (AI)", "Default", "Custom"],
+            width=14,
+            state="readonly",
         )
-        cb_style.grid(row=row_idx, column=1, sticky="w", pady=2)
+        cb_style.pack(side="left", fill="x", expand=True, padx=(0, 6))
         cb_style.bind("<<ComboboxSelected>>", self.on_piece_style_selected)
         ToolTip(cb_style, "Universal (AI): 跨網站通用 CNN 免學習辨識\nDefault/Custom: 傳統圖示模板匹配")
 
-        self.btn_learn = ttk.Button(self.tab_auto, text="學習 (Learn)", command=self.learn_piece_style, width=10)
-        self.btn_learn.grid(row=row_idx, column=2, sticky="w", padx=2, pady=2)
+        self.btn_learn = ttk.Button(recog_row, text="學習樣式", command=self.learn_piece_style, width=9)
+        self.btn_learn.pack(side="right")
         ToolTip(self.btn_learn, "遇到特殊造型棋子時，設為起始盤面點此一鍵擷取自訂模板")
-        row_idx += 1
 
-        # Calibration & Quick Re-detect Frame
-        calib_frame = ttk.Frame(self.tab_auto)
-        calib_frame.grid(row=row_idx, column=0, columnspan=3, sticky="ew", pady=4)
-        self.btn_redetect = ttk.Button(calib_frame, text="🎯 重新定位棋盤", command=self.redetect_board_now)
-        self.btn_redetect.pack(side="left", fill="x", expand=True, padx=(0, 3))
-        ToolTip(self.btn_redetect, "移動或捲動網頁視窗後，一鍵重新自動搜尋 8x8 棋盤格網")
-
-        self.btn_calibrate = ttk.Button(calib_frame, text="🔍 預覽與手動校正", command=self.open_calibration_window)
-        self.btn_calibrate.pack(side="left", fill="x", expand=True, padx=(3, 0))
-        ToolTip(self.btn_calibrate, "開啟螢幕截圖預覽並手動微調四個棋盤角點")
-        row_idx += 1
-
-        # Tab 2: Manual Play / Analysis Mode
-        self.tab_manual = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(self.tab_manual, text="手動分析 (Manual)")
-
-        ttk.Label(self.tab_manual, text="輸入 FEN (FEN Input):").grid(row=0, column=0, sticky="w", pady=5)
-        self.manual_fen_var = tk.StringVar(value=chess.STARTING_FEN)
-        self.entry_manual_fen = ttk.Entry(self.tab_manual, textvariable=self.manual_fen_var, width=32)
-        self.entry_manual_fen.grid(row=0, column=1, columnspan=2, sticky="ew", pady=5)
-        self.entry_manual_fen.bind("<Return>", lambda e: self.load_manual_fen())
-
-        ttk.Button(self.tab_manual, text="載入 FEN (Load)", command=self.load_manual_fen).grid(row=1, column=0, pady=5, sticky="ew", padx=2)
-        ttk.Button(self.tab_manual, text="清空棋盤 (Clear)", command=self.clear_manual_board).grid(row=1, column=1, pady=5, sticky="ew", padx=2)
-        ttk.Button(self.tab_manual, text="重置起始位置 (Reset)", command=self.reset_manual_board).grid(row=1, column=2, pady=5, sticky="ew", padx=2)
-
-        self.live_eval_var = tk.BooleanVar(value=True)
-        chk_live = ttk.Checkbutton(self.tab_manual, text="落子自動即時分析 (Live Eval)", variable=self.live_eval_var)
-        chk_live.grid(row=2, column=0, columnspan=3, sticky="w", pady=5)
-        ToolTip(chk_live, "在手動分析模式下，每次移動棋子後是否立即自動開始分析")
-
-        chk_book_manual = ttk.Checkbutton(self.tab_manual, text="使用開局書 (Use Opening Book)", variable=self.use_book_var, command=self.on_toggle_book)
-        chk_book_manual.grid(row=3, column=0, columnspan=3, sticky="w", pady=2)
-
-        ttk.Label(self.tab_manual, text="多主變例 (MultiPV):").grid(row=4, column=0, sticky="w", pady=2)
-        cb_multipv_manual = ttk.Combobox(
-            self.tab_manual,
-            textvariable=self.multipv_var,
-            values=["1", "2", "3", "4", "5", "6", "8", "10"],
-            width=6,
-        )
-        cb_multipv_manual.grid(row=4, column=1, columnspan=2, sticky="w", pady=2)
-        cb_multipv_manual.bind("<<ComboboxSelected>>", self.on_multipv_changed)
-        cb_multipv_manual.bind("<FocusOut>", self.on_multipv_changed)
-        ToolTip(cb_multipv_manual, "同時分析前 K 條最佳變例 (1..256)\nNumber of principal variations to analyze")
-
-        ttk.Button(self.tab_manual, text="翻轉棋盤 (Flip Board)", command=self.flip_board).grid(row=5, column=0, columnspan=3, pady=5, sticky="ew")
-
-        # Tab 3: Diagnostic Log Console
-        self.tab_console = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(self.tab_console, text="日誌主控台 (Console)")
+        # --- Tab 3: Diagnostic Log Console ---
+        self.tab_console = ttk.Frame(self.notebook, padding=(10, 6, 10, 6))
+        self.notebook.add(self.tab_console, text="日誌")
 
         console_frame = ttk.Frame(self.tab_console)
         console_frame.pack(fill="both", expand=True)
-        self.console_text = tk.Text(console_frame, height=9, width=50, state="disabled", wrap="word", font=("Consolas", 9))
+        self.console_text = tk.Text(
+            console_frame,
+            height=6,
+            width=46,
+            state="disabled",
+            wrap="word",
+            font=(UI_MONO_FAMILY, UI_MONO_SIZE),
+            bg="#141416",
+            fg="#D4D4D8",
+            insertbackground=UI_FG,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=UI_BORDER,
+        )
         self.console_text.pack(side="left", fill="both", expand=True)
         sb = ttk.Scrollbar(console_frame, orient="vertical", command=self.console_text.yview)
         sb.pack(side="right", fill="y")
         self.console_text.configure(yscrollcommand=sb.set)
 
-        self.btn_open_logs = ttk.Button(self.tab_console, text="📂 開啟日誌資料夾 (Open Log Folder)", command=self.open_log_folder)
-        self.btn_open_logs.pack(pady=5, fill="x")
+        console_btns = ttk.Frame(self.tab_console)
+        console_btns.pack(fill="x", pady=(6, 0))
+        self.btn_open_logs = ttk.Button(console_btns, text="📂 開啟日誌夾", command=self.open_log_folder)
+        self.btn_open_logs.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.btn_copy_pgn = ttk.Button(console_btns, text="📋 複製 PGN", command=self.copy_pgn_to_clipboard)
+        self.btn_copy_pgn.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
-        self.btn_copy_pgn = ttk.Button(self.tab_console, text="📋 複製當前對局 PGN (Copy PGN)", command=self.copy_pgn_to_clipboard)
-        self.btn_copy_pgn.pack(pady=2, fill="x")
+        # 2. Primary Action Bar
+        btn_frame = ttk.Frame(self, padding=(10, 2, 10, 4))
+        btn_frame.pack(fill="x")
 
-        # 3. Info Frame
-        info_frame = ttk.LabelFrame(self, text="分析結果 (Analysis)", padding=10)
-        info_frame.pack(fill="x", padx=10, pady=5)
+        self.btn_analyze = ttk.Button(
+            btn_frame, text="▶ 開始分析", command=self.start_analysis_thread, style=accent_style
+        )
+        self.btn_analyze.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ToolTip(self.btn_analyze, "開始分析目前盤面 (快速鍵: Enter)")
 
-        self.lbl_status = ttk.Label(info_frame, text="狀態 (Status): 引擎熱機中... (Warming Up JIT...)", font=("Arial", 10, "italic"), foreground="red")
-        self.lbl_status.pack(anchor="w", pady=(0, 5))
+        self.btn_stop = ttk.Button(btn_frame, text="⏹ 停止", command=self.stop_analysis, state="disabled")
+        self.btn_stop.pack(side="left", fill="x", expand=True, padx=4)
+        ToolTip(self.btn_stop, "停止搜尋與自動偵測 (快速鍵: Esc)")
 
-        self.lbl_score = ttk.Label(info_frame, text="評分 (Score): --", font=("Arial", 12, "bold"))
-        self.lbl_score.pack(anchor="w")
+        self.btn_new_game = ttk.Button(btn_frame, text="🔄 新遊戲", command=self.new_game)
+        self.btn_new_game.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        ToolTip(self.btn_new_game, "重置引擎快取並開始新對局 (快速鍵: Ctrl+N)")
 
-        self.lbl_bestmove = ttk.Label(info_frame, text="最佳著法 (Best Move): --", font=("Arial", 12, "bold"), foreground="blue")
-        self.lbl_bestmove.pack(anchor="w")
+        # 3. Compact Elevated Analysis Card
+        card_outer = tk.Frame(self, bg=UI_BORDER, bd=0, highlightthickness=0)
+        card_outer.pack(fill="x", padx=10, pady=(0, 6))
+        info_frame = ttk.Frame(card_outer, style="Card.TFrame", padding=(10, 7))
+        info_frame.pack(fill="x", padx=1, pady=1)
 
-        self.lbl_pv = ttk.Label(info_frame, text="變例 (PV): --", wraplength=460)
-        self.lbl_pv.pack(anchor="w", fill="x")
+        top_info = ttk.Frame(info_frame, style="Card.TFrame")
+        top_info.pack(fill="x")
+
+        self.lbl_bestmove = ttk.Label(
+            top_info, text="最佳著法: --", style="CardBest.TLabel", foreground=UI_BEST_MOVE
+        )
+        self.lbl_bestmove.pack(side="left", padx=(0, 10))
+
+        self.lbl_score = ttk.Label(
+            top_info, text="評分: --", style="CardScore.TLabel", foreground=UI_FG
+        )
+        self.lbl_score.pack(side="left", padx=(0, 8))
+
+        self.lbl_depth_meta = ttk.Label(
+            top_info, text="", style="CardMeta.TLabel", foreground=UI_FG_MUTED
+        )
+        self.lbl_depth_meta.pack(side="right")
+
+        self.lbl_pv = ttk.Label(
+            info_frame, text="PV: --", style="CardPV.TLabel", foreground="#D1D5DB", wraplength=560
+        )
+        self.lbl_pv.pack(anchor="w", fill="x", pady=(4, 0))
+        info_frame.bind(
+            "<Configure>",
+            lambda e: self.lbl_pv.config(wraplength=max(260, e.width - 24)),
+        )
 
         self.txt_multipv = tk.Text(
-            info_frame, height=3, state="disabled", wrap="none",
-            font=("Consolas", 9), relief="solid", borderwidth=1,
+            info_frame,
+            height=3,
+            state="disabled",
+            wrap="none",
+            font=(UI_MONO_FAMILY, UI_MONO_SIZE),
+            bg="#18181B",
+            fg="#E5E7EB",
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=UI_BORDER,
         )
         self._multipv_visible = False
 
-        # 4. Board Canvas
-        self.canvas_size = 400
-        self.square_size = self.canvas_size // 8
+        # 4. Golden Visual Zone: Centered Eval Bar + Chessboard Pair + Compact Board Toolbar
+        board_container = ttk.Frame(self, padding=(10, 0, 10, 4))
+        board_container.pack(fill="both", expand=True)
 
+        # Pack bottom toolbar FIRST so it is never pushed off-screen when resizing
+        board_toolbar = ttk.Frame(board_container, padding=(0, 6, 0, 2))
+        board_toolbar.pack(side="bottom", fill="x")
+
+        self.btn_tool_undo = ttk.Button(
+            board_toolbar, text="◀ 悔棋", style="Tool.TButton", command=self.manual_undo, state="disabled"
+        )
+        self.btn_tool_undo.pack(side="left", fill="x", expand=True, padx=(0, 3))
+        ToolTip(self.btn_tool_undo, "手動模式：回到上一步 (←)")
+
+        self.btn_tool_redo = ttk.Button(
+            board_toolbar, text="▶ 重做", style="Tool.TButton", command=self.manual_redo, state="disabled"
+        )
+        self.btn_tool_redo.pack(side="left", fill="x", expand=True, padx=3)
+        ToolTip(self.btn_tool_redo, "手動模式：前進下一步 (→)")
+
+        self.btn_tool_flip = ttk.Button(
+            board_toolbar, text="⇅ 翻轉", style="Tool.TButton", command=self.flip_board
+        )
+        self.btn_tool_flip.pack(side="left", fill="x", expand=True, padx=3)
+        ToolTip(self.btn_tool_flip, "切換白方／黑方棋盤視角")
+
+        self.btn_tool_pgn = ttk.Button(
+            board_toolbar, text="📋 複製 PGN", style="Tool.TButton", command=self.copy_pgn_to_clipboard
+        )
+        self.btn_tool_pgn.pack(side="left", fill="x", expand=True, padx=(3, 0))
+        ToolTip(self.btn_tool_pgn, "複製目前對局 PGN 到剪貼簿")
+
+        self.board_stage = ttk.Frame(board_container)
+        self.board_stage.pack(side="top", fill="both", expand=True)
+
+        self.board_pair = ttk.Frame(self.board_stage)
+        self.board_pair.place(relx=0.5, rely=0.5, anchor="center")
+
+        self.eval_bar_width = int(round(26 * self._dpi_scale))
+        self.canvas_size = 360
+        self.square_size = self.canvas_size // 8
         self.load_piece_images()
 
-        self.canvas = tk.Canvas(self, width=self.canvas_size, height=self.canvas_size)
-        self.canvas.pack(padx=10, pady=5, expand=True, fill=tk.BOTH)
-        self.canvas.bind("<Configure>", self.on_canvas_resize)
+        self.eval_canvas = tk.Canvas(
+            self.board_pair,
+            width=self.eval_bar_width,
+            height=self.canvas_size,
+            bg=UI_BG,
+            bd=0,
+            highlightthickness=0,
+        )
+        self.eval_canvas.pack(side="left", padx=(0, 8))
+
+        self.canvas = tk.Canvas(
+            self.board_pair,
+            width=self.canvas_size,
+            height=self.canvas_size,
+            bg=UI_BG,
+            bd=0,
+            highlightthickness=0,
+        )
+        self.canvas.pack(side="left")
+        self.board_stage.bind("<Configure>", self.on_board_stage_resize)
 
         # Global Shortcuts (guarded against hijacking text Entry / Combobox widgets)
         self.bind('<Return>', self._on_return_shortcut)
@@ -1003,6 +1383,159 @@ class ChessVisionApp(tk.Tk):
         self.bind('<Control-n>', lambda e: self.new_game())
 
         self.draw_board()
+        self.draw_eval_bar()
+
+    def _sync_manual_rights_visibility(self):
+        frame = self.__dict__.get("manual_rights_frame")
+        if frame is None:
+            return
+        if self.auto_detect_var.get():
+            frame.grid_forget()
+        else:
+            frame.grid(row=2, column=0, sticky="ew", pady=(1, 3))
+
+    def _sync_search_limit_widgets(self):
+        d = self.__dict__
+        if d.get("limit_value_holder") is None:
+            return
+        mode = self.search_limit_mode_var.get()
+        for w in (d.get("cb_time_limit"), d.get("cb_depth_limit"), d.get("entry_nodes_limit"), d.get("lbl_limit_unit")):
+            if w is not None:
+                w.pack_forget()
+        if mode == "depth":
+            d["cb_depth_limit"].pack(side="left")
+            d["lbl_limit_unit"].config(text="層")
+            d["lbl_limit_unit"].pack(side="left", padx=(4, 0))
+        elif mode == "nodes":
+            d["entry_nodes_limit"].pack(side="left")
+            d["lbl_limit_unit"].config(text="節點")
+            d["lbl_limit_unit"].pack(side="left", padx=(4, 0))
+        else:
+            d["cb_time_limit"].pack(side="left")
+            d["lbl_limit_unit"].config(text="秒")
+            d["lbl_limit_unit"].pack(side="left", padx=(4, 0))
+
+    def _on_my_color_changed(self):
+        self.draw_board()
+        self.draw_eval_bar()
+
+    def _set_depth_meta(self, text: str):
+        lbl = self.__dict__.get("lbl_depth_meta")
+        if lbl is not None:
+            try:
+                lbl.config(text=text)
+            except Exception:
+                pass
+
+    def _reset_eval_bar(self):
+        self._eval_white_cp = 0.0
+        self._eval_white_mate = None
+        self._eval_has_score = False
+        self.draw_eval_bar()
+
+    def _update_eval_bar_from_uci(self, score_type: str, score_val: str):
+        try:
+            raw_v = int(score_val)
+        except Exception:
+            return
+        sign = 1 if self.board.turn == chess.WHITE else -1
+        if score_type == "cp":
+            self._eval_white_cp = float(raw_v * sign)
+            self._eval_white_mate = None
+        else:
+            self._eval_white_mate = raw_v * sign
+        self._eval_has_score = True
+        self.draw_eval_bar()
+
+    def draw_eval_bar(self):
+        ec = self.__dict__.get("eval_canvas")
+        if ec is None:
+            return
+        try:
+            ec.delete("all")
+            w = max(ec.winfo_width(), self.__dict__.get("eval_bar_width", 24))
+            board_px = self.square_size * 8
+            if board_px < 40:
+                board_px = max(40, self.canvas_size)
+            if self.__dict__.get("board_pair") is not None:
+                offset_y = 0
+            else:
+                canvas = self.__dict__.get("canvas")
+                ch = canvas.winfo_height() if (canvas is not None and canvas.winfo_height() >= 10) else self.canvas_size
+                offset_y = max(0, (ch - board_px) // 2)
+            y_top = offset_y
+            y_bot = offset_y + board_px
+
+            # Compute White share in [0.04, 0.96] (or near-full on mate)
+            mate = self.__dict__.get("_eval_white_mate")
+            has_score = bool(self.__dict__.get("_eval_has_score", False))
+            if not has_score:
+                white_frac = 0.5
+                label_txt = "0.0"
+                white_winning = True
+            elif mate is not None:
+                white_winning = mate > 0
+                white_frac = 0.985 if white_winning else 0.015
+                label_txt = f"M{abs(mate)}"
+            else:
+                cp = float(self.__dict__.get("_eval_white_cp", 0.0))
+                white_winning = cp >= 0.0
+                # Smooth logistic mapping: ±350 cp ≈ 73%
+                prob = 1.0 / (1.0 + math.exp(-max(-3000.0, min(3000.0, cp)) / 350.0))
+                white_frac = max(0.04, min(0.96, prob))
+                pawns = abs(cp) / 100.0
+                label_txt = f"{pawns:.1f}" if pawns < 10.0 else f"{int(round(pawns))}"
+
+            is_flipped = (self.my_color_var.get() == 'b')
+            # When White is at bottom (normal): White grows up from bottom; Black occupies top
+            # When Black is at bottom (flipped): White grows down from top; Black occupies bottom
+            white_col = "#EAEAE6"
+            black_col = "#323238"
+
+            if not is_flipped:
+                split_y = int(round(y_bot - board_px * white_frac))
+                ec.create_rectangle(1, y_top, w - 1, split_y, fill=black_col, outline="")
+                ec.create_rectangle(1, split_y, w - 1, y_bot, fill=white_col, outline="")
+                txt_at_bottom = white_winning
+            else:
+                split_y = int(round(y_top + board_px * white_frac))
+                ec.create_rectangle(1, y_top, w - 1, split_y, fill=white_col, outline="")
+                ec.create_rectangle(1, split_y, w - 1, y_bot, fill=black_col, outline="")
+                txt_at_bottom = not white_winning
+
+            # Subtle border & 50% center tick
+            ec.create_rectangle(1, y_top, w - 1, y_bot, fill="", outline=UI_BORDER, width=1)
+            mid_y = (y_top + y_bot) // 2
+            ec.create_line(1, mid_y, w - 1, mid_y, fill="#6B7280", width=1)
+
+            # Score micro-label at the winning side's end
+            if has_score:
+                txt_fg = "#18181B" if white_winning else "#F3F4F6"
+                txt_y = (y_bot - 12) if txt_at_bottom else (y_top + 12)
+                ec.create_text(
+                    w // 2, txt_y, text=label_txt, fill=txt_fg,
+                    font=(UI_MONO_FAMILY, UI_MONO_SMALL, "bold"),
+                )
+        except Exception:
+            pass
+
+    def _sync_board_toolbar_state(self):
+        d = self.__dict__
+        is_manual = (self._get_effective_board_tab() == 1)
+        undo_btn = d.get("btn_tool_undo")
+        redo_btn = d.get("btn_tool_redo")
+        if undo_btn is not None:
+            try:
+                can_undo = is_manual and bool(self.board.move_stack)
+                undo_btn.config(state="normal" if can_undo else "disabled")
+            except Exception:
+                pass
+        if redo_btn is not None:
+            try:
+                can_redo = is_manual and bool(self.redo_stack)
+                redo_btn.config(state="normal" if can_redo else "disabled")
+            except Exception:
+                pass
 
     def _on_return_shortcut(self, event=None):
         if self._is_text_input_focused():
@@ -1028,6 +1561,11 @@ class ChessVisionApp(tk.Tk):
         if depth_var is not None and depth_var.get():
             if nodes_var is not None and nodes_var.get():
                 nodes_var.set(False)
+            if d.get("search_limit_mode_var") is not None:
+                d["search_limit_mode_var"].set("depth")
+        elif d.get("search_limit_mode_var") is not None and not (nodes_var is not None and nodes_var.get()):
+            d["search_limit_mode_var"].set("time")
+        self._sync_search_limit_widgets()
         self._refresh_ui_snapshot()
 
     def on_toggle_limit_nodes(self):
@@ -1037,6 +1575,11 @@ class ChessVisionApp(tk.Tk):
         if nodes_var is not None and nodes_var.get():
             if depth_var is not None and depth_var.get():
                 depth_var.set(False)
+            if d.get("search_limit_mode_var") is not None:
+                d["search_limit_mode_var"].set("nodes")
+        elif d.get("search_limit_mode_var") is not None and not (depth_var is not None and depth_var.get()):
+            d["search_limit_mode_var"].set("time")
+        self._sync_search_limit_widgets()
         self._refresh_ui_snapshot()
 
     def on_toggle_auto_play(self):
@@ -1056,7 +1599,7 @@ class ChessVisionApp(tk.Tk):
         if not self.auto_detect_opponent_var.get():
             self._cancel_auto_detect()
             if not self.analyzing and not self.warming_up:
-                self.lbl_status.config(text="狀態 (Status): 準備就緒 (Ready)", foreground="green")
+                self.lbl_status.config(text="狀態: 準備就緒", foreground=UI_STATUS_READY)
             return
 
         if self.warming_up or self.analyzing:
@@ -1103,7 +1646,9 @@ class ChessVisionApp(tk.Tk):
         if hasattr(self, "engine") and self.engine is not None:
             self.engine.quit_engine()
         self.warming_up = True
-        self.lbl_status.config(text="狀態 (Status): 正在切換引擎 (Switching...)", foreground="orange")
+        self.lbl_status.config(text="狀態: 正在切換引擎...", foreground=UI_STATUS_BUSY)
+        if self.__dict__.get("lbl_engine_badge") is not None:
+            self.lbl_engine_badge.config(text=_short_engine_label(self.engine_backend_var.get()))
         eng_path, init_commands = self._resolve_engine_launch()
         self.engine = EngineProcess(self.message_queue, eng_path, init_commands=init_commands)
         self.engine.start()
@@ -1209,6 +1754,20 @@ class ChessVisionApp(tk.Tk):
             self.engine.send_command(f"setoption name MultiPV value {mpv}")
         print(f"[INFO] 多主變例數設定為 (MultiPV set to): {mpv}")
 
+    def on_board_stage_resize(self, event):
+        eval_w = self.__dict__.get("eval_bar_width", 36)
+        avail_w = max(80, event.width - eval_w - 10)
+        avail_h = max(80, event.height - 4)
+        side = max(128, (min(avail_w, avail_h) // 8) * 8)
+        if abs(self.canvas_size - side) >= 4:
+            self.canvas_size = side
+            self.square_size = side // 8
+            self.canvas.configure(width=side, height=side)
+            self.eval_canvas.configure(width=eval_w, height=side)
+            self.load_piece_images()
+            self.draw_board()
+            self.draw_eval_bar()
+
     def on_canvas_resize(self, event):
         new_size = min(event.width, event.height)
         if new_size > 50 and abs(self.canvas_size - new_size) > 2:
@@ -1216,6 +1775,9 @@ class ChessVisionApp(tk.Tk):
             self.square_size = self.canvas_size // 8
             self.load_piece_images()
             self.draw_board()
+            self.draw_eval_bar()
+        else:
+            self.draw_eval_bar()
 
     def load_piece_images(self):
         """Loads piece images for the assistant's preview canvas."""
@@ -1259,8 +1821,8 @@ class ChessVisionApp(tk.Tk):
             screenshot = rec.capture_screen()
             board_img = rec.find_board(screenshot, exclude_rect=self.get_exclude_rect(), verbose=True)
             if board_img is None:
-                self.lbl_status.config(text="狀態 (Status): 找不到棋盤，請確認棋盤完整顯示或使用手動校正", foreground="red")
-                messagebox.showwarning("Warning", "未能在螢幕上自動找到 8x8 棋盤！\n請確認棋盤完整顯示且未被遮擋，或點擊「預覽與手動校正」。")
+                self.lbl_status.config(text="狀態: 找不到棋盤，請使用手動校正", foreground=UI_STATUS_ERR)
+                messagebox.showwarning("Warning", "未能在螢幕上自動找到 8x8 棋盤！\n請確認棋盤完整顯示且未被遮擋，或點擊「手動校正」。")
                 return
 
             # Also auto-check starting orientation if applicable
@@ -1269,8 +1831,9 @@ class ChessVisionApp(tk.Tk):
             if orient in ('w', 'b') and self.auto_detect_var.get():
                 self.my_color_var.set(orient)
                 self.draw_board()
+                self.draw_eval_bar()
 
-            self.lbl_status.config(text="狀態 (Status): 已成功重新定位螢幕 8x8 棋盤！(Board Locked)", foreground="green")
+            self.lbl_status.config(text="狀態: 已成功重新定位 8x8 棋盤", foreground=UI_STATUS_READY)
         except Exception as e:
             messagebox.showerror("Error", f"重新定位棋盤失敗: {e}")
 
@@ -1343,11 +1906,14 @@ class ChessVisionApp(tk.Tk):
         self.is_first_analysis = True
         self.redo_stack = []
         self.draw_board()
-        self.lbl_pv.config(text="變例 (PV): --")
-        self.lbl_score.config(text="評分 (Score): --")
-        self.lbl_bestmove.config(text="最佳著法 (Best Move): --")
+        self._reset_eval_bar()
+        self._set_depth_meta("")
+        self._sync_board_toolbar_state()
+        self.lbl_pv.config(text="PV: --")
+        self.lbl_score.config(text="評分: --")
+        self.lbl_bestmove.config(text="最佳著法: --")
         self._reset_multipv_display()
-        self.lbl_status.config(text="狀態 (Status): 新局面已開啟，等待下一步... (New Game Ready)", foreground="green")
+        self.lbl_status.config(text="狀態: 新局面已就緒", foreground=UI_STATUS_READY)
         messagebox.showinfo("Info", "新局面已開啟 (New Game Started) - PGN已清空並以當前盤面作為起點")
 
     def start_analysis_thread(self, current_fen=None):
@@ -1374,10 +1940,11 @@ class ChessVisionApp(tk.Tk):
 
         self.btn_analyze.config(state="disabled")
         self.btn_stop.config(state="normal")
-        self.lbl_status.config(text="狀態 (Status): 思考計算中... (Analyzing...)", foreground="orange")
-        self.lbl_score.config(text="評分 (Score): 計算中...")
-        self.lbl_bestmove.config(text="最佳著法 (Best Move): ...")
-        self.lbl_pv.config(text="變例 (PV): ...")
+        self.lbl_status.config(text="狀態: 思考計算中...", foreground=UI_STATUS_BUSY)
+        self.lbl_score.config(text="評分: 計算中...")
+        self.lbl_bestmove.config(text="最佳著法: ...")
+        self.lbl_pv.config(text="PV: ...")
+        self._set_depth_meta("")
         self._reset_multipv_display()
         self.best_move_arrow = None
 
@@ -1390,7 +1957,7 @@ class ChessVisionApp(tk.Tk):
             self.engine.stop_calculation()
             self.analyzing = False
 
-        self.lbl_status.config(text="狀態 (Status): 準備就緒 (Ready) [停止]", foreground="green")
+        self.lbl_status.config(text="狀態: 準備就緒 [已停止]", foreground=UI_STATUS_READY)
         self.btn_analyze.config(state="normal")
         self.btn_stop.config(state="disabled")
 
@@ -1524,7 +2091,7 @@ class ChessVisionApp(tk.Tk):
         if outcome is not None:
             res_str = outcome.result()
             reason = self._format_game_over_reason(outcome)
-            self.lbl_status.config(text=f"狀態 (Status): 遊戲結束 ({reason}) - {res_str}", foreground="purple")
+            self.lbl_status.config(text=f"狀態: 遊戲結束 ({reason}) - {res_str}", foreground=UI_STATUS_DONE)
             self.auto_play_var.set(False)
             self.auto_detect_opponent_var.set(False)
             self._cancel_auto_detect()
@@ -1550,7 +2117,7 @@ class ChessVisionApp(tk.Tk):
             print("[INFO] 已完成我方著法，啟動對手極速偵測...")
             threading.Thread(target=self._auto_detect_loop, daemon=True).start()
         else:
-            self.lbl_status.config(text="狀態 (Status): 準備就緒 (Ready)", foreground="green")
+            self.lbl_status.config(text="狀態: 準備就緒", foreground=UI_STATUS_READY)
 
     def _capture_warped_board_safe(self, rec):
         screenshot = rec.capture_screen()
@@ -1583,7 +2150,7 @@ class ChessVisionApp(tk.Tk):
                 self.lbl_status.config(text=text, foreground=color)
 
         self._post_ui(lambda: self.btn_stop.config(state="normal") if self.__dict__.get("_auto_detect_token", 0) == my_token else None)
-        self._post_ui(set_status, "狀態 (Status): 推薦步已標示，等待我方下棋... (Waiting for your move)", "blue")
+        self._post_ui(set_status, "狀態: 推薦步已標示，等待我方下棋...", UI_STATUS_WAIT)
 
         try:
             import cv2
@@ -1593,7 +2160,7 @@ class ChessVisionApp(tk.Tk):
             baseline_board = self._capture_warped_board_safe(rec)
             if baseline_board is None:
                 print("[WARN] Manual-detect failed to locate chessboard.")
-                self._post_ui(set_status, "狀態 (Status): 自動偵測失敗 - 找不到棋盤 (Board not found)", "red")
+                self._post_ui(set_status, "狀態: 自動偵測失敗（找不到棋盤）", UI_STATUS_ERR)
                 return
 
             # Check if the user ALREADY moved on screen while the engine was finishing its calculation!
@@ -1630,7 +2197,7 @@ class ChessVisionApp(tk.Tk):
                     self.apply_move(mv)
                     self.best_move_arrow = None
                     self.draw_board()
-                    self.lbl_status.config(text="狀態 (Status): 等待對手下棋... (Waiting for opponent)", foreground="blue")
+                    self.lbl_status.config(text="狀態: 等待對手下棋...", foreground=UI_STATUS_WAIT)
                     self._refresh_ui_snapshot()
                     done_evt.set()
                 self._post_ui(apply_user_early, init_seq[0])
@@ -1701,8 +2268,8 @@ class ChessVisionApp(tk.Tk):
                                         is_over_box[0] = True
                                     else:
                                         self.lbl_status.config(
-                                            text="狀態 (Status): 等待對手下棋... (Waiting for opponent)",
-                                            foreground="blue",
+                                            text="狀態: 等待對手下棋...",
+                                            foreground=UI_STATUS_WAIT,
                                         )
                                     self._refresh_ui_snapshot()
                                     sync_evt.set()
@@ -1732,8 +2299,8 @@ class ChessVisionApp(tk.Tk):
                                     self.init_game_from_board(chess.Board(" ".join(parts)))
                                     self.draw_board()
                                     self.lbl_status.config(
-                                        text="狀態 (Status): 等待對手下棋... (Waiting for opponent)",
-                                        foreground="blue",
+                                        text="狀態: 等待對手下棋...",
+                                        foreground=UI_STATUS_WAIT,
                                     )
                                     self._refresh_ui_snapshot()
                                     sync_evt.set()
@@ -1814,7 +2381,7 @@ class ChessVisionApp(tk.Tk):
                 self.lbl_status.config(text=text, foreground=color)
 
         self._post_ui(lambda: self.btn_stop.config(state="normal") if self.__dict__.get("_auto_detect_token", 0) == my_token else None)
-        self._post_ui(update_status, "狀態 (Status): 等待對手下棋... (Waiting for opponent)", "blue")
+        self._post_ui(update_status, "狀態: 等待對手下棋...", UI_STATUS_WAIT)
 
         try:
             import cv2
@@ -1828,7 +2395,7 @@ class ChessVisionApp(tk.Tk):
             baseline_board = self._capture_warped_board_safe(rec)
             if baseline_board is None:
                 print("[WARN] Auto-detect failed to get baseline board.")
-                self._post_ui(update_status, "狀態 (Status): 自動偵測失敗 - 找不到棋盤 (Board not found)", "red")
+                self._post_ui(update_status, "狀態: 自動偵測失敗（找不到棋盤）", UI_STATUS_ERR)
                 return
 
             player_color = self._ui_get("my_color", "my_color_var", "w")
@@ -2151,7 +2718,7 @@ class ChessVisionApp(tk.Tk):
                 elif mtype == "readyok":
                     if self.warming_up:
                         self.warming_up = False
-                        self.lbl_status.config(text="狀態 (Status): 準備就緒 (Ready)", foreground="green")
+                        self.lbl_status.config(text="狀態: 準備就緒", foreground=UI_STATUS_READY)
                         self.engine.send_command("ucinewgame")
                         self.engine.send_command(
                             f"setoption name Hash value {self.default_hash_mb}"
@@ -2177,17 +2744,51 @@ class ChessVisionApp(tk.Tk):
                     target_mpv = self._get_multipv_count()
 
                     if "string" in msg and "Playing from book" in msg["string"]:
-                        self.lbl_score.config(text="評分 (Score): 開局庫 (Book)")
-                        self.lbl_pv.config(text="變例 (PV): [Book Move]")
+                        self.lbl_score.config(text="評分: 開局書")
+                        self.lbl_pv.config(text="PV: [Book Move]")
+                        self._set_depth_meta("Book")
 
                     if "score_type" in msg and pv_rank == 1:
                         s_type = msg["score_type"]
                         s_val = msg["score_val"]
-                        display_score = f"{s_val} cp" if s_type == "cp" else f"Mate in {s_val}"
-                        self.lbl_score.config(text=f"評分 (Score): {display_score}")
+                        if s_type == "cp":
+                            try:
+                                display_score = f"{int(s_val) / 100.0:+.2f}"
+                            except Exception:
+                                display_score = f"{s_val} cp"
+                        else:
+                            display_score = f"Mate {s_val}"
+                        self.lbl_score.config(text=f"評分: {display_score}")
+                        self._update_eval_bar_from_uci(s_type, s_val)
 
                     if "pv" in msg and pv_rank == 1:
-                        self.lbl_pv.config(text=f"變例 (PV): {msg['pv']}")
+                        pv_text = msg["pv"]
+                        pv_tokens = pv_text.split()
+                        if len(pv_tokens) > 14:
+                            pv_display = " ".join(pv_tokens[:14]) + " …"
+                        else:
+                            pv_display = pv_text
+                        self.lbl_pv.config(text=f"PV: {pv_display}")
+                        first_pv_mv = pv_tokens[0] if pv_tokens else ""
+                        if first_pv_mv:
+                            self.lbl_bestmove.config(text=f"最佳著法: {first_pv_mv}")
+
+                    if "depth" in msg and pv_rank == 1:
+                        d_txt = f"d{msg['depth']}"
+                        if "seldepth" in msg:
+                            d_txt += f"/{msg['seldepth']}"
+                        if "nps" in msg:
+                            try:
+                                nps_v = int(msg["nps"])
+                                if nps_v >= 1_000_000:
+                                    d_txt += f" · {nps_v / 1_000_000:.2f}M/s"
+                                elif nps_v >= 1_000:
+                                    d_txt += f" · {nps_v / 1_000:.0f}k/s"
+                                else:
+                                    d_txt += f" · {nps_v}/s"
+                            except Exception:
+                                pass
+                        self._set_depth_meta(d_txt)
 
                     if (target_mpv > 1 or pv_rank > 1) and ("pv" in msg or "score_type" in msg):
                         lines_map = self.__dict__.setdefault("_multipv_lines", {})
@@ -2251,7 +2852,7 @@ class ChessVisionApp(tk.Tk):
                     else:
                         display_move = move_uci
 
-                    self.lbl_bestmove.config(text=f"最佳著法 (Best Move): {display_move}")
+                    self.lbl_bestmove.config(text=f"最佳著法: {display_move}")
                     self.log_search_info(f"[Best Move Chosen]: {display_move}")
                     self.log_search_info("=" * 110)
 
@@ -2284,7 +2885,7 @@ class ChessVisionApp(tk.Tk):
                         pass
 
                     if origin_tab == 1:
-                        self.lbl_status.config(text="狀態 (Status): 手動分析完成 (Ready)", foreground="green")
+                        self.lbl_status.config(text="狀態: 手動分析完成", foreground=UI_STATUS_READY)
                         continue
 
                     # --- Tab 0 Automation State Machine ---
@@ -2292,7 +2893,7 @@ class ChessVisionApp(tk.Tk):
                     self._refresh_ui_snapshot()
                     if is_self_play:
                         # Self-Play plays BOTH White and Black turns continuously!
-                        self.lbl_status.config(text=f"狀態 (Status): 自我對弈落子 {display_move}...", foreground="blue")
+                        self.lbl_status.config(text=f"狀態: 自我對弈落子 {display_move}...", foreground=UI_STATUS_WAIT)
                         threading.Thread(
                             target=self.execute_auto_play,
                             args=(display_move, p_color, True),
@@ -2300,7 +2901,7 @@ class ChessVisionApp(tk.Tk):
                         ).start()
                     elif was_our_turn:
                         if is_auto_play:
-                            self.lbl_status.config(text=f"狀態 (Status): 自動落子 {display_move}...", foreground="blue")
+                            self.lbl_status.config(text=f"狀態: 自動落子 {display_move}...", foreground=UI_STATUS_WAIT)
                             threading.Thread(
                                 target=self.execute_auto_play,
                                 args=(display_move, p_color, False),
@@ -2309,13 +2910,13 @@ class ChessVisionApp(tk.Tk):
                         elif self.auto_detect_opponent_var.get():
                             threading.Thread(target=self._auto_detect_manual_play_loop, daemon=True).start()
                         else:
-                            self.lbl_status.config(text="狀態 (Status): 準備就緒 (Ready)", foreground="green")
+                            self.lbl_status.config(text="狀態: 準備就緒", foreground=UI_STATUS_READY)
                     else:
                         # Analyzed opponent's turn (e.g. Auto-Detect was off)
                         if self.auto_detect_opponent_var.get():
                             threading.Thread(target=self._auto_detect_loop, daemon=True).start()
                         else:
-                            self.lbl_status.config(text="狀態 (Status): 準備就緒 (Ready)", foreground="green")
+                            self.lbl_status.config(text="狀態: 準備就緒", foreground=UI_STATUS_READY)
 
                 elif mtype == "fen_update":
                     if msg.get("search_id") != self.current_search_id:
@@ -2335,7 +2936,7 @@ class ChessVisionApp(tk.Tk):
 
                 elif mtype == "error":
                     messagebox.showerror("Error", msg["message"])
-                    self.lbl_status.config(text="狀態 (Status): 發生錯誤 (Error)", foreground="red")
+                    self.lbl_status.config(text="狀態: 發生錯誤", foreground=UI_STATUS_ERR)
 
                 elif mtype == "log":
                     print(f"[LOG] {msg['message']}")
@@ -2350,14 +2951,17 @@ class ChessVisionApp(tk.Tk):
 
         is_flipped = (self.my_color_var.get() == 'b')
 
-        canvas_w = self.canvas.winfo_width()
-        canvas_h = self.canvas.winfo_height()
-        if canvas_w < 10 or canvas_h < 10:
-            canvas_w = self.canvas_size
-            canvas_h = self.canvas_size
-
-        offset_x = max(0, (canvas_w - (self.square_size * 8)) // 2)
-        offset_y = max(0, (canvas_h - (self.square_size * 8)) // 2)
+        if self.__dict__.get("board_pair") is not None:
+            offset_x = 0
+            offset_y = 0
+        else:
+            canvas_w = self.canvas.winfo_width()
+            canvas_h = self.canvas.winfo_height()
+            if canvas_w < 10 or canvas_h < 10:
+                canvas_w = self.canvas_size
+                canvas_h = self.canvas_size
+            offset_x = max(0, (canvas_w - (self.square_size * 8)) // 2)
+            offset_y = max(0, (canvas_h - (self.square_size * 8)) // 2)
 
         last_move = self.board.peek() if self.board.move_stack else None
 
@@ -2383,10 +2987,11 @@ class ChessVisionApp(tk.Tk):
                 self.canvas.create_rectangle(x1, y1, x2, y2, fill=color, outline="")
 
                 label_color = "#B58863" if (rank + file) % 2 == 1 else "#F0D9B5"
+                coord_font = (UI_FONT_FAMILY, max(8, min(11, self.square_size // 6)), "bold")
                 if display_file == 0:
-                    self.canvas.create_text(x1 + 2, y1 + 2, text=str(rank + 1), anchor="nw", font=("Arial", 8), fill=label_color)
+                    self.canvas.create_text(x1 + 3, y1 + 2, text=str(rank + 1), anchor="nw", font=coord_font, fill=label_color)
                 if display_rank == 7:
-                    self.canvas.create_text(x2 - 2, y2 - 2, text=chr(ord('a') + file), anchor="se", font=("Arial", 8), fill=label_color)
+                    self.canvas.create_text(x2 - 3, y2 - 2, text=chr(ord('a') + file), anchor="se", font=coord_font, fill=label_color)
 
                 piece = self.board.piece_at(square_idx)
                 if piece:
@@ -2470,6 +3075,14 @@ class ChessVisionApp(tk.Tk):
             except Exception as e:
                 print(f"Error drawing arrow: {e}")
 
+        # Crisp subtle frame border around the 8x8 board
+        board_px = self.square_size * 8
+        self.canvas.create_rectangle(
+            offset_x, offset_y, offset_x + board_px, offset_y + board_px,
+            fill="", outline=UI_BORDER, width=1,
+        )
+        self.draw_eval_bar()
+
     def _bind_manual_events(self):
         canvas = self.__dict__.get("canvas")
         if canvas is not None:
@@ -2494,20 +3107,19 @@ class ChessVisionApp(tk.Tk):
 
     def on_tab_changed(self, event=None):
         current_tab = self.notebook.index("current")
-        if current_tab == 2:  # Console Tab: never stop search / auto-detect or clear arrow
-            self._unbind_manual_events()
-            return
-
         if current_tab not in (0, 1):
+            # Non-board tabs (Engine Settings / Log Console): never stop search or clear arrow
+            self._unbind_manual_events()
             return
 
         prev_board_tab = self.__dict__.get("_active_board_tab", 0)
         if current_tab == prev_board_tab:
-            # Returning from Console Tab back to the same board tab
+            # Returning from Engine/Console Tab back to the same board tab
             if current_tab == 1:
                 self._bind_manual_events()
             else:
                 self._unbind_manual_events()
+            self._sync_board_toolbar_state()
             self.draw_board()
             return
 
@@ -2526,6 +3138,7 @@ class ChessVisionApp(tk.Tk):
             self.redo_stack = []
             self.selected_square = None
             self.best_move_arrow = None
+            self._sync_board_toolbar_state()
             self.draw_board()
         else:
             self._unbind_manual_events()
@@ -2537,6 +3150,7 @@ class ChessVisionApp(tk.Tk):
 
             self.selected_square = None
             self.best_move_arrow = None
+            self._sync_board_toolbar_state()
             self.draw_board()
 
     def _on_manual_left_key(self, event=None):
@@ -2553,10 +3167,14 @@ class ChessVisionApp(tk.Tk):
 
     def get_square_from_coords(self, x, y):
         is_flipped = (self.my_color_var.get() == 'b')
-        canvas_w = self.canvas.winfo_width()
-        canvas_h = self.canvas.winfo_height()
-        offset_x = max(0, (canvas_w - (self.square_size * 8)) // 2)
-        offset_y = max(0, (canvas_h - (self.square_size * 8)) // 2)
+        if self.__dict__.get("board_pair") is not None:
+            offset_x = 0
+            offset_y = 0
+        else:
+            canvas_w = self.canvas.winfo_width()
+            canvas_h = self.canvas.winfo_height()
+            offset_x = max(0, (canvas_w - (self.square_size * 8)) // 2)
+            offset_y = max(0, (canvas_h - (self.square_size * 8)) // 2)
 
         file_x = (x - offset_x) // self.square_size
         rank_y = (y - offset_y) // self.square_size
@@ -2591,6 +3209,7 @@ class ChessVisionApp(tk.Tk):
                         self.selected_square = None
                         self.dragging = False
                         self.best_move_arrow = None
+                        self._sync_board_toolbar_state()
                         self.draw_board()
                         if self.live_eval_var.get():
                             self.start_manual_analysis()
@@ -2647,6 +3266,7 @@ class ChessVisionApp(tk.Tk):
                     self.manual_fen_var.set(self.board.fen())
                     self.selected_square = None
                     self.best_move_arrow = None
+                    self._sync_board_toolbar_state()
                     self.draw_board()
                     if self.live_eval_var.get():
                         self.start_manual_analysis()
@@ -2661,6 +3281,8 @@ class ChessVisionApp(tk.Tk):
             self.redo_stack = []
             self.selected_square = None
             self.best_move_arrow = None
+            self._reset_eval_bar()
+            self._sync_board_toolbar_state()
             self.canvas.focus_set()
             self.draw_board()
             if self.live_eval_var.get():
@@ -2678,6 +3300,8 @@ class ChessVisionApp(tk.Tk):
         self.redo_stack = []
         self.selected_square = None
         self.best_move_arrow = None
+        self._reset_eval_bar()
+        self._sync_board_toolbar_state()
         self.draw_board()
 
     def reset_manual_board(self):
@@ -2686,6 +3310,8 @@ class ChessVisionApp(tk.Tk):
         self.redo_stack = []
         self.selected_square = None
         self.best_move_arrow = None
+        self._reset_eval_bar()
+        self._sync_board_toolbar_state()
         self.draw_board()
         if self.live_eval_var.get():
             self.start_manual_analysis()
@@ -2694,6 +3320,7 @@ class ChessVisionApp(tk.Tk):
         current = self.my_color_var.get()
         self.my_color_var.set('b' if current == 'w' else 'w')
         self.draw_board()
+        self.draw_eval_bar()
 
     def start_manual_analysis(self):
         if self.warming_up:
@@ -2712,10 +3339,11 @@ class ChessVisionApp(tk.Tk):
 
         self.btn_analyze.config(state="disabled")
         self.btn_stop.config(state="normal")
-        self.lbl_status.config(text="狀態 (Status): 手動分析計算中... (Analyzing...)", foreground="orange")
-        self.lbl_score.config(text="評分 (Score): 計算中...")
-        self.lbl_bestmove.config(text="最佳著法 (Best Move): ...")
-        self.lbl_pv.config(text="變例 (PV): ...")
+        self.lbl_status.config(text="狀態: 手動分析計算中...", foreground=UI_STATUS_BUSY)
+        self.lbl_score.config(text="評分: 計算中...")
+        self.lbl_bestmove.config(text="最佳著法: ...")
+        self.lbl_pv.config(text="PV: ...")
+        self._set_depth_meta("")
         self._reset_multipv_display()
         self.best_move_arrow = None
 
@@ -2734,7 +3362,7 @@ class ChessVisionApp(tk.Tk):
         )
 
     def manual_undo(self):
-        if self.notebook.index("current") != 1:
+        if self._get_effective_board_tab() != 1:
             return
         if self.board.move_stack:
             move = self.board.pop()
@@ -2745,12 +3373,13 @@ class ChessVisionApp(tk.Tk):
             self._sync_ui_vars_from_board()
             self.selected_square = None
             self.best_move_arrow = None
+            self._sync_board_toolbar_state()
             self.draw_board()
             if self.live_eval_var.get():
                 self.start_manual_analysis()
 
     def manual_redo(self):
-        if self.notebook.index("current") != 1:
+        if self._get_effective_board_tab() != 1:
             return
         if self.redo_stack:
             move = self.redo_stack.pop()
@@ -2758,6 +3387,7 @@ class ChessVisionApp(tk.Tk):
             self.manual_fen_var.set(self.board.fen())
             self.selected_square = None
             self.best_move_arrow = None
+            self._sync_board_toolbar_state()
             self.draw_board()
             if self.live_eval_var.get():
                 self.start_manual_analysis()
@@ -2869,21 +3499,24 @@ class ChessVisionApp(tk.Tk):
             return
 
         calib_win = tk.Toplevel(self)
-        calib_win.title("螢幕辨識預覽與手動校正 (Screen Preview & Board Calibration)")
+        calib_win.title("螢幕預覽與手動校正")
         calib_win.geometry("980x640")
+        calib_win.configure(bg=UI_BG)
         calib_win.attributes('-topmost', True)
+        calib_win.after(20, lambda: _apply_windows_dark_titlebar(calib_win))
 
         lbl_desc = ttk.Label(
             calib_win,
-            text="說明：紅色外框為目前偵測到的棋盤範圍。可拖曳四個紅點微調對齊網頁棋盤四角，完成後點選「套用校正」。",
-            foreground="#1E90FF", font=("Segoe UI", 10, "bold")
+            text="說明：青色外框為目前偵測到的棋盤範圍。可拖曳四個圓點微調對齊網頁棋盤四角，完成後點選「套用校正」。",
+            foreground=UI_ACCENT,
+            font=(UI_FONT_FAMILY, UI_FONT_SIZE, "bold"),
         )
-        lbl_desc.pack(fill="x", padx=10, pady=5)
+        lbl_desc.pack(fill="x", padx=12, pady=(10, 6))
 
         import cv2
         import numpy as np
         screen_h, screen_w, _ = screenshot.shape
-        scale = min(960 / screen_w, 500 / screen_h)
+        scale = min(950 / screen_w, 500 / screen_h)
         preview_w = int(screen_w * scale)
         preview_h = int(screen_h * scale)
 
@@ -2891,8 +3524,11 @@ class ChessVisionApp(tk.Tk):
         preview_pil = Image.fromarray(cv2.cvtColor(preview_img, cv2.COLOR_BGR2RGB))
         preview_tk = ImageTk.PhotoImage(preview_pil)
 
-        canvas = tk.Canvas(calib_win, width=preview_w, height=preview_h, bg="#1E1E1E")
-        canvas.pack(padx=10, pady=5)
+        canvas = tk.Canvas(
+            calib_win, width=preview_w, height=preview_h,
+            bg="#141416", bd=0, highlightthickness=1, highlightbackground=UI_BORDER,
+        )
+        canvas.pack(padx=12, pady=4)
         canvas.image = preview_tk
         canvas.create_image(0, 0, image=preview_tk, anchor="nw")
 
@@ -2916,26 +3552,26 @@ class ChessVisionApp(tk.Tk):
             ]
 
         active_handle = None
-        handle_radius = 8
+        handle_radius = 9
 
         def draw_calibration():
             canvas.delete("overlay")
             coords = []
             for p in points:
                 coords.extend(p)
-            canvas.create_polygon(coords, fill="", outline="red", width=2, tags="overlay")
+            canvas.create_polygon(coords, fill="", outline=UI_ACCENT, width=2, tags="overlay")
             for idx, p in enumerate(points):
                 canvas.create_oval(
                     p[0] - handle_radius, p[1] - handle_radius,
                     p[0] + handle_radius, p[1] + handle_radius,
-                    fill="red", outline="white", width=1, tags="overlay"
+                    fill="#EF4444", outline="#FFFFFF", width=2, tags="overlay"
                 )
-                canvas.create_text(p[0], p[1], text=str(idx + 1), fill="white", font=("Segoe UI", 9, "bold"), tags="overlay")
+                canvas.create_text(p[0], p[1], text=str(idx + 1), fill="white", font=(UI_FONT_FAMILY, 8, "bold"), tags="overlay")
 
         def get_nearest_handle(event):
             nonlocal active_handle
             for idx, p in enumerate(points):
-                if np.hypot(p[0] - event.x, p[1] - event.y) < 15:
+                if np.hypot(p[0] - event.x, p[1] - event.y) < 16:
                     active_handle = idx
                     return
             active_handle = None
@@ -2958,7 +3594,7 @@ class ChessVisionApp(tk.Tk):
         draw_calibration()
 
         btn_frame = ttk.Frame(calib_win)
-        btn_frame.pack(fill="x", padx=10, pady=10)
+        btn_frame.pack(fill="x", padx=12, pady=10)
 
         def apply_calibration():
             orig_points = np.array([[p[0] / scale, p[1] / scale] for p in points], dtype="float32")
@@ -2970,13 +3606,13 @@ class ChessVisionApp(tk.Tk):
             rec.inv_M = cv2.getPerspectiveTransform(dst, sorted_rect)
             rec.manual_calibrated = True
 
-            self.lbl_status.config(text="狀態 (Status): 手動校正棋盤完成 (Calibration complete)", foreground="green")
+            self.lbl_status.config(text="狀態: 手動校正棋盤完成", foreground=UI_STATUS_READY)
             self.draw_board()
             calib_win.destroy()
             messagebox.showinfo("Success", "棋盤校正成功！\n棋盤邊界已鎖定完成。")
 
-        ttk.Button(btn_frame, text="套用校正 (Apply)", command=apply_calibration).pack(side="right", padx=5)
-        ttk.Button(btn_frame, text="取消 (Cancel)", command=calib_win.destroy).pack(side="right", padx=5)
+        ttk.Button(btn_frame, text="套用校正", style="Accent.TButton", command=apply_calibration).pack(side="right", padx=(6, 0))
+        ttk.Button(btn_frame, text="取消", command=calib_win.destroy).pack(side="right")
 
     def on_closing(self):
         self._cancel_auto_detect()
