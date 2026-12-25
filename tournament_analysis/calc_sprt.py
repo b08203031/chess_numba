@@ -556,10 +556,14 @@ def wald_projection(
         pass_prob = (llr_curr - lower) / (upper - lower)
     else:
         # Numerically stable evaluation of (exp(-h*x) - exp(-h*B)) / (exp(-h*A) - exp(-h*B))
-        shift = min(-h * upper, -h * lower, -h * llr_curr)
-        num = math.exp(-h * llr_curr - shift) - math.exp(-h * lower - shift)
-        den = math.exp(-h * upper - shift) - math.exp(-h * lower - shift)
-        pass_prob = min(1.0, max(0.0, num / den)) if den != 0 else 0.5
+        # Shift by max exponent so all exp() arguments are <= 0 and never overflow.
+        a_arg = -h * upper
+        b_arg = -h * lower
+        x_arg = -h * llr_curr
+        shift = max(a_arg, b_arg, x_arg)
+        num = math.exp(x_arg - shift) - math.exp(b_arg - shift)
+        den = math.exp(a_arg - shift) - math.exp(b_arg - shift)
+        pass_prob = min(1.0, max(0.0, num / den)) if den != 0 else (1.0 if h > 0 else 0.0)
 
     if abs(drift_obs) < 1e-7:
         exp_rem = (upper - llr_curr) * (llr_curr - lower) / step_var if step_var > 0 else None

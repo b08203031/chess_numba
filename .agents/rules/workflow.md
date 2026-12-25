@@ -72,6 +72,8 @@ Apply on every development, refactor, debug, or documentation task.
 
 * **Do NOT silently overwrite an active/running `.ipynb`**: Before editing a `.ipynb` on disk, check whether it is the user's open `Active Document` or executing a long run (tuning/tournament). Finish `.py`/`.md`/test edits first and defer `.ipynb` writes until the user saves/closes or confirms, avoiding IDE `[Overwrite] / [Revert]` save-conflict races.
 * **Lossless JSON & syntax check**: Match existing `.ipynb` JSON formatting (`indent=1, ensure_ascii=False`, trailing `\n`, `LF` without `\r\r\n`), verify round-trip preservation of untouched cell `outputs`/`execution_count`, and `ast.parse` all code cells after patching.
+* **Live streaming output in Colab/Jupyter cells (`!python -u` / `!make`) (MUST)**: For long-running Python scripts, tournaments, SPSA runs, or builds inside `.ipynb` cells, invoke them via Jupyter shell magic (`!python -u ...`, `!make ...`) instead of `subprocess.run` / `subprocess.Popen` so real-time unbuffered output streams reliably in Colab and VS Code.
+* **Notebook edit & push default**: When editing `.ipynb` files directly per user request, keep notebooks unpushed unless explicitly instructed to push them.
 
 ---
 
