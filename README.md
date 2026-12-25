@@ -12,10 +12,10 @@ pip install numpy numba      # NNUE 訓練另需 PyTorch
 ```
 
 ### 啟動引擎與輔助工具
-| 用途 | Classical HCE | Classical Old（對戰基準） | NNUE |
+| 用途 | 統一入口（HCE + NNUE） | 原生 C++17（HCE + NNUE） | Classical Old（凍結 HCE 基準） |
 | :--- | :--- | :--- | :--- |
-| **UCI 引擎** | `python main.py` | `python main_old.py` | `python main_nn.py` |
-| **螢幕輔助 GUI** | `python assistant.py` | — | `python assistant_nn.py` |
+| **UCI 引擎** | `python main.py`（`UseNNUE` / `EvalFile` 切換） | `cpp_engine/chess_cpp.exe`（`UseNNUE` / `EvalFile` 切換） | `python main_old.py` |
+| **螢幕輔助 GUI** | `python assistant.py`（內建 4 種後端下拉切換） | — | — |
 
 ### 常用測試與檢查
 ```bash
@@ -33,7 +33,7 @@ python tools/run_sts.py --suite v6 --limit n50000 -c 4   # Strategic Test Suite 
 
 | 目錄 | 職責說明 |
 | :--- | :--- |
-| `chess_engine/` | 核心引擎套件：`classical/`（現行 HCE + 搜尋）、`classical_old/`（凍結對戰快照，僅用 `tools/sync_classical_old.py` 同步 `.py`）、`nnue/`（獨立現代搜尋快照 + 單層 SCReLU NNUE + `llvmlite.ir` SIMD + `net.nnue` 載入器）、`polyglot.bin`。模組詳情見 [chess_engine/README.md](chess_engine/README.md) |
+| `chess_engine/` | 核心引擎套件：`classical/`（現行統一搜尋 + HCE + 棋盤核心，透過 `RP_NNUE_ACTIVE` 支援熱切換 NNUE）、`nnue/`（精簡單層 SCReLU NNUE 評估 + `llvmlite.ir` SIMD + 懶累加器 + `net.nnue` 載入器 + `ml_eval/`）、`classical_old/`（凍結 HCE 對戰快照，僅用 `tools/sync_classical_old.py` 同步 `.py`）、`polyglot.bin`。模組詳情見 [chess_engine/README.md](chess_engine/README.md) |
 | `cpp_engine/` | **自包含原生 C++17 移植包**（HCE + 選配原生 AVX2 SCReLU NNUE 共用 `net.nnue`、Lazy SMP、PGO、Polyglot 開局庫、`match-worker` SPSA/SPRT 加速端）；整包集中並維持可隨時獨立拆出成獨立倉庫之邊界，見 [cpp_engine/README.md](cpp_engine/README.md) 與 [.agents/rules/cpp-engine.md](.agents/rules/cpp-engine.md) |
 | `nnue_trainer/` | 現代 SCReLU NNUE 訓練與封裝工具（Colab Pro Rust Bullet 工作台 `bullet_colab_runner.ipynb`、`chess_numba_trainer.rs`、`pack_bullet_to_nnue.py`） |
 | `tuner/` | Classical HCE 靜態 Texel / SPSA 調參工作台（`texel_tuner_runner.ipynb`、`data_pipeline/`、`nnue_pipeline/`） |

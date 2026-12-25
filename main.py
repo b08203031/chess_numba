@@ -22,10 +22,19 @@ from chess_engine.classical.transposition_table import (
 from chess_engine.classical.opening_book import OpeningBook
 from chess_engine.classical.engine_types import (
     PAWN_HIST_UNINIT,
+    RP_NNUE_ACTIVE,
     RP_PAWN_BG,
     SearchContext,
+    bind_network_to_context,
     create_smp_helper_context,
+    get_context_network,
     reset_search_context,
+    set_context_use_nnue,
+)
+from chess_engine.nnue.nnue_net import (
+    create_fallback_network,
+    load_active_network,
+    load_nnue_network,
 )
 
 # Maximum search depth (Ply) for arrays like killer moves
@@ -109,7 +118,20 @@ def uci_loop():
     own_book = True
     num_threads = 1
     multi_pv = 1
+    use_nnue = False
+    eval_file = ""
     helper_search_contexts = []
+
+    def _sync_helpers_eval():
+        nonlocal helper_search_contexts
+        net_now = get_context_network(global_search_context)
+        active_now = bool(int(global_search_context.raw_ptrs[RP_NNUE_ACTIVE]))
+        for hc in helper_search_contexts:
+            if net_now is not None:
+                bind_network_to_context(hc, net_now, enable=active_now)
+            else:
+                set_context_use_nnue(hc, False)
+            reset_search_context(hc, reset_shared=False)
 
     while True:
         try:
@@ -134,6 +156,8 @@ def uci_loop():
                 print("option name OwnBook type check default true")
                 print("option name Threads type spin default 1 min 1 max 64")
                 print("option name MultiPV type spin default 1 min 1 max 256")
+                print("option name UseNNUE type check default false")
+                print("option name EvalFile type string default <empty>")
                 print("uciok", flush=True)
             elif command == "setoption":
                 try:
@@ -147,8 +171,55 @@ def uci_loop():
                     elif opt_name.lower() == "multipv":
                         multi_pv = max(1, min(256, int(opt_val)))
                         print(f"info string MultiPV set to {multi_pv}", flush=True)
+                    elif opt_name.lower() == "usennue":
+                        want_nnue = opt_val.strip().lower() == "true"
+                        if want_nnue:
+                            net_now = get_context_network(global_search_context)
+                            if net_now is None:
+                                net_now = load_nnue_network(eval_file) if (eval_file and os.path.isfile(eval_file)) else load_active_network()
+                            bind_network_to_context(global_search_context, net_now, enable=True)
+                            use_nnue = True
+                            clear_transposition_table(transposition_table)
+                            _sync_helpers_eval()
+                            print(f"info string UseNNUE set to true ({net_now.summary()})", flush=True)
+                        else:
+                            use_nnue = False
+                            set_context_use_nnue(global_search_context, False)
+                            clear_transposition_table(transposition_table)
+                            _sync_helpers_eval()
+                            print("info string UseNNUE set to false (using classical HCE)", flush=True)
+                    elif opt_name.lower() == "evalfile":
+                        val_clean = opt_val.strip()
+                        if val_clean.lower() in ("", "<empty>", "none", "off"):
+                            eval_file = ""
+                            use_nnue = False
+                            set_context_use_nnue(global_search_context, False)
+                            clear_transposition_table(transposition_table)
+                            _sync_helpers_eval()
+                            print("info string NNUE disabled (using classical HCE)", flush=True)
+                        elif val_clean.lower() == "fallback":
+                            eval_file = "fallback"
+                            net_new = create_fallback_network()
+                            bind_network_to_context(global_search_context, net_new, enable=True)
+                            use_nnue = True
+                            clear_transposition_table(transposition_table)
+                            _sync_helpers_eval()
+                            print(f"info string NNUE loaded: {net_new.summary()}", flush=True)
+                        else:
+                            try:
+                                net_new = load_nnue_network(val_clean)
+                                eval_file = val_clean
+                                bind_network_to_context(global_search_context, net_new, enable=True)
+                                use_nnue = True
+                                clear_transposition_table(transposition_table)
+                                _sync_helpers_eval()
+                                print(f"info string NNUE loaded: {net_new.summary()}", flush=True)
+                            except Exception as exc:
+                                print(f"info string Failed to load NNUE '{val_clean}': {exc}", flush=True)
                     elif opt_name.lower() == "hash":
                         hash_mb = max(1, min(4096, int(opt_val)))
+                        prev_net = get_context_network(global_search_context)
+                        prev_active = bool(int(global_search_context.raw_ptrs[RP_NNUE_ACTIVE]))
                         transposition_table = create_transposition_table(hash_mb)
                         global_search_context = SearchContext(
                             transposition_table, killer_moves, pv_table, history_table,
@@ -159,6 +230,8 @@ def uci_loop():
                             pawn_dirty=global_search_context.pawn_dirty,
                             pawn_bg=int(global_search_context.raw_ptrs[RP_PAWN_BG]),
                         )
+                        if prev_net is not None:
+                            bind_network_to_context(global_search_context, prev_net, enable=prev_active)
                         helper_search_contexts = [
                             create_smp_helper_context(global_search_context)
                             for _ in range(max(0, num_threads - 1))
@@ -221,6 +294,8 @@ def uci_loop():
                 global_search_context.pawn_table_w_king_sq.fill(-1)
                 global_search_context.pawn_table_b_king_sq.fill(-1)
                 global_search_context.material_table['key'].fill(np.uint64(0xFFFFFFFFFFFFFFFF))
+                global_search_context.nnue_acc_valid.fill(0)
+                global_search_context.nnue_dirty.fill(0)
                 global_search_context.stop_flag[0] = False
                 for hc in helper_search_contexts:
                     reset_search_context(hc)

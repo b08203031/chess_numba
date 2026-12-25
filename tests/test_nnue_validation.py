@@ -6,23 +6,26 @@ import unittest
 
 import numpy as np
 
-from chess_engine.nnue.board_operations import (
+from chess_engine.classical.board_operations import (
     make_move_undo,
     make_null_move_raw,
     unmake_move_undo,
 )
-from chess_engine.nnue.constants import MAX_PLY, VALUE_KNOWN_WIN
-from chess_engine.nnue.core import generate_legal_moves
-from chess_engine.nnue.engine_types import (
+from chess_engine.classical.constants import MAX_PLY, VALUE_KNOWN_WIN
+from chess_engine.classical.core import generate_legal_moves
+from chess_engine.classical.engine_types import (
+    RP_NNUE_ACTIVE,
     RP_NNUE_FLAGS,
     bind_network_to_context,
     create_default_search_context,
     reset_search_context,
+    set_context_use_nnue,
     undo_entry_dtype,
 )
+from chess_engine.classical.fen_parser import parse_fen
+from chess_engine.classical.move import move_to_uci
+from chess_engine.classical.search import iterative_deepening_search
 from chess_engine.nnue.evaluation import _evaluate_position_jit, evaluate_position
-from chess_engine.nnue.fen_parser import parse_fen
-from chess_engine.nnue.move import move_to_uci
 from chess_engine.nnue.nnue_net import (
     NNUE_FLAG_HORIZONTAL_MIRROR,
     STAGE2_LAYOUT32,
@@ -38,7 +41,6 @@ from chess_engine.nnue.nnue_net import (
     pack_bullet_quantised_bin,
     save_nnue_network,
 )
-from chess_engine.nnue.search import iterative_deepening_search
 
 TEST_FENS = [
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -304,26 +306,35 @@ class TestNNUEValidation(unittest.TestCase):
         self.assertGreater(int(n2 + q2), 0)
         self.assertTrue(int(ctx.raw_ptrs[RP_NNUE_FLAGS]) & 1)
 
-    def test_same_process_coexistence_with_classical(self):
-        import chess_engine.classical.engine_types as c_et
-        import chess_engine.classical.fen_parser as c_fp
-        import chess_engine.classical.search as c_search
-
-        c_ctx = c_et.create_default_search_context(tt_mb=1)
+    def test_unified_context_hot_switch_hce_and_nnue(self):
+        c_ctx = create_default_search_context(tt_mb=1)
         n_ctx = create_default_search_context(tt_mb=1, net=create_fallback_network(), use_simd=True)
-        cp, co, cg = c_fp.parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-        np_p, np_o, np_g = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        self.assertEqual(int(c_ctx.raw_ptrs[RP_NNUE_ACTIVE]), 0)
+        self.assertEqual(int(n_ctx.raw_ptrs[RP_NNUE_ACTIVE]), 1)
+        cp, co, cg = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
 
-        c_bm, _, cn, cqn, _, _ = c_search.iterative_deepening_search(
+        c_bm, _, cn, cqn, _, _ = iterative_deepening_search(
             cp, co, cg, 3, {"optimum_time": 0, "maximum_time": 0}, c_ctx, verbose=False
         )
         n_bm, _, nn, nqn, _, _ = iterative_deepening_search(
-            np_p, np_o, np_g, 3, {"optimum_time": 0, "maximum_time": 0}, n_ctx, verbose=False
+            cp, co, cg, 3, {"optimum_time": 0, "maximum_time": 0}, n_ctx, verbose=False
         )
         self.assertNotEqual(int(c_bm), 0)
         self.assertNotEqual(int(n_bm), 0)
         self.assertGreater(int(cn + cqn), 0)
         self.assertGreater(int(nn + nqn), 0)
+
+        # Hot-toggle NNUE -> HCE -> NNUE on the same SearchContext
+        set_context_use_nnue(n_ctx, False)
+        self.assertEqual(int(n_ctx.raw_ptrs[RP_NNUE_ACTIVE]), 0)
+        reset_search_context(n_ctx)
+        h_bm, _, hn, hqn, _, _ = iterative_deepening_search(
+            cp, co, cg, 3, {"optimum_time": 0, "maximum_time": 0}, n_ctx, verbose=False
+        )
+        self.assertNotEqual(int(h_bm), 0)
+        self.assertGreater(int(hn + hqn), 0)
+        set_context_use_nnue(n_ctx, True)
+        self.assertEqual(int(n_ctx.raw_ptrs[RP_NNUE_ACTIVE]), 1)
 
 
 if __name__ == "__main__":

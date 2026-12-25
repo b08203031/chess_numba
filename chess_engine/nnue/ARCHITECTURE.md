@@ -1,12 +1,12 @@
-# NNUE 架構說明文件 (Modern Standalone SCReLU NNUE)
+# NNUE 架構說明文件 (Unified SCReLU NNUE)
 
-本文件說明 `chess_engine/nnue/` 的現代單隱藏層 **SCReLU NNUE** 架構、自描述 `net.nnue` 權重格式、懶更新累加器、可攜式 `llvmlite.ir` SIMD 核，以及與 `classical/` 的零衝突隔離設計。
+本文件說明 `chess_engine/nnue/` 的現代單隱藏層 **SCReLU NNUE** 架構、自描述 `net.nnue` 權重格式、懶更新累加器、可攜式 `llvmlite.ir` SIMD 核，以及與統一 `chess_engine/classical/` 搜尋核心（`main.py`）的無縫整合設計。
 
 ---
 
 ## 1. 架構總覽與兩階段參數化設計
 
-`chess_engine/nnue/` 透過獨立快照完整複用 `classical/` 的現代搜尋核心（Wave 1–6 PVS、QS、Lazy SMP、zero-NRT raw pointer），並將所有 LLVM 外部符號加上 **`nnue_*`** 前綴（`nnue_ro_blob`、`nnue_fn_*`），可與 `chess_engine.classical` 在**同一 Python 進程**內零衝突高速對戰。
+`chess_engine/nnue/` 精簡為純評估／SIMD 模組（`nnue_net.py`、`nnue_simd.py`、`evaluation.py`），直接掛載於統一的 `chess_engine/classical/search.py`（Wave 1–6 PVS、QS、Lazy SMP、MultiPV、zero-NRT raw pointer）與 `main.py`（透過 UCI `UseNNUE` / `EvalFile` 與 `SearchContext.raw_ptrs[RP_NNUE_ACTIVE]` 零重編譯熱切換 HCE ↔ NNUE），與原生 C++17 引擎（`cpp_engine/`）維持對稱的單搜尋雙評估架構。所有 NNUE 專屬 LLVM 函式符號保留 `nnue_fn_*` 前綴。
 
 **統一拓撲（無 FC2/FC3 矩陣乘法）：**
 

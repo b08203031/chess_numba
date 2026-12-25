@@ -6,7 +6,7 @@ import numpy as np
 from numba import types
 from numba.extending import intrinsic
 
-from chess_engine.nnue.transposition_table import int_to_ptr
+from chess_engine.classical.transposition_table import int_to_ptr
 
 
 def _as_i64(builder, val, numba_ty):

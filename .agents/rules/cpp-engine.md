@@ -42,8 +42,8 @@ Manual: [`cpp_engine/README.md`](../../cpp_engine/README.md).
   * `parity` (`10/10` bit-identical)
   * `eval-parity` (`718/718` exact, `max_diff=0`)
   * `see-parity` (`352/352` exact)
-  * `search-parity` (`12/12` EXACT)
   * `suite 5` (`25/25` OK)
+  * *(Optional / advisory)* `search-parity`: C++17 search and Python/Numba search are allowed to evolve independently, while board/movegen, HCE eval, SEE, and NNUE eval MUST stay 0-cp bit-identical across both runtimes.
 * Whenever `cpp_engine/src/nnue.{h,cpp}` or NNUE search/eval/UCI hooks change, ALSO run and pass `nnue-parity` (`max_diff=0` across Stage 1, Stage 2, and `fallback` for both static and multi-ply lazy incremental sequences):
   ```bash
   python cpp_engine/tools/gen_nnue_reference.py --run-parity

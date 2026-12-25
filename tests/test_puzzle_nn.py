@@ -10,7 +10,7 @@ import shutil
 from pathlib import Path
 
 # --- Transposition Table Setup ---
-from chess_engine.nnue.transposition_table import TT_SIZE_MB, create_transposition_table, clear_transposition_table
+from chess_engine.classical.transposition_table import TT_SIZE_MB, create_transposition_table, clear_transposition_table
 transposition_table = create_transposition_table(TT_SIZE_MB)
 
 
@@ -28,18 +28,18 @@ def clear_numba_cache():
             shutil.rmtree(cache_dir)
     # log_info("--- Cache Cleared ---")
 
-from chess_engine.nnue.debug_utils import log_info
+from chess_engine.classical.debug_utils import log_info
 
 # Clear cache before importing the engine to avoid stale cache issues
 # clear_numba_cache()
 
-from chess_engine.nnue.fen_parser import parse_fen
-from chess_engine.nnue.search import iterative_deepening_search
-from chess_engine.nnue.move import move_to_uci
-from chess_engine.nnue.core import SQUARE_TO_ALGEBRAIC
+from chess_engine.classical.fen_parser import parse_fen
+from chess_engine.classical.search import iterative_deepening_search
+from chess_engine.classical.move import move_to_uci
+from chess_engine.classical.core import SQUARE_TO_ALGEBRAIC
 
 # Maximum search depth (Ply) for arrays like killer moves
-from chess_engine.nnue.constants import MAX_PLY
+from chess_engine.classical.constants import MAX_PLY
 
 puzzles = [
         {
@@ -777,7 +777,9 @@ def run_puzzle_test():
     """
     Runs a search test for each puzzle and prints statistics.
     """
-    from chess_engine.nnue.engine_types import SearchContext
+    from chess_engine.classical.engine_types import SearchContext
+    from chess_engine.nnue.nnue_net import get_active_network
+    active_net = get_active_network()
 
     # --- Argument Parsing ---
     target_fens = []
@@ -829,7 +831,7 @@ def run_puzzle_test():
     non_pawn_correction_history_white = np.zeros(16384, dtype=np.int16)
     non_pawn_correction_history_black = np.zeros(16384, dtype=np.int16)
     pv_table = np.zeros((128, 128), dtype=np.uint16)
-    ctx = SearchContext(tt, killer_moves, pv_table, history_table, butterfly_history, continuation_history, capture_history, pawn_history, pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black)
+    ctx = SearchContext(tt, killer_moves, pv_table, history_table, butterfly_history, continuation_history, capture_history, pawn_history, pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black, net=active_net)
     
     # Run a quick search
     iterative_deepening_search(p_bbs, o_bbs, g_state, 2, {'optimum_time': 0, 'maximum_time': 0}, ctx)
@@ -879,7 +881,8 @@ def run_puzzle_test():
         search_context = SearchContext(
             transposition_table, killer_moves, pv_table, history_table,
             butterfly_history, continuation_history, capture_history, pawn_history,
-            pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black
+            pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black,
+            net=active_net,
         )
 
         start_time = time.time()

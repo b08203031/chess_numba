@@ -26,7 +26,7 @@ Input (KB × 768 sparse)
 * Stage 2 preset: `KB=10` (horizontal mirror HM), `H=512`, `OB=8`
 * `hidden_size` must be a multiple of `16` and `<= MAX_NNUE_HL (1024)`
 * Output bucket: `divisor = (32 + OB - 1) // OB`, `bucket = clamp((piece_count - 2) // divisor, 0, OB - 1)`
-* Keep `chess_engine/classical/` and `chess_engine/classical_old/` untouched; ALL LLVM symbols in `chess_engine/nnue/` MUST keep the `nnue_` prefix (`nnue_ro_blob`, `nnue_fn_*`) for zero-collision in-process tournaments.
+* `chess_engine/nnue/` is a **slim evaluation/SIMD package** (`nnue_net.py`, `nnue_simd.py`, `evaluation.py`, `ml_eval/`) plugged directly into the unified `chess_engine/classical/` search & board core (`main.py` UCI options `UseNNUE` / `EvalFile`, controlled by `SearchContext.raw_ptrs[RP_NNUE_ACTIVE]`). All NNUE LLVM symbols keep the `nnue_fn_*` prefix. Do NOT duplicate search/board/movegen modules into `chess_engine/nnue/`.
 
 ---
 
@@ -70,6 +70,6 @@ Input (KB × 768 sparse)
 ## 5. After changes
 
 ```bash
-python -m chess_engine.nnue.parallel_warmup --workers 4 --clear-cache
-python -m unittest tests.test_nnue_validation tests.test_search_core_contracts -v
+python -m chess_engine.classical.parallel_warmup --workers 4 --clear-cache
+python -m unittest tests.test_nnue_validation tests.test_cpp_nnue_parity tests.test_multipv tests.test_search_core_contracts -v
 ```

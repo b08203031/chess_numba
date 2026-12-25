@@ -319,11 +319,11 @@ class TestNumbaMultiPVAndParity(unittest.TestCase):
         self.assertEqual(int(ctx.eval_scratch[ROOT_EXCL_COUNT_IDX]), 0)
 
     def test_nnue_multipv_and_cpp_parity(self):
-        from chess_engine.nnue.engine_types import ROOT_EXCL_COUNT_IDX, create_default_search_context
-        from chess_engine.nnue.fen_parser import parse_fen
-        from chess_engine.nnue.move import move_to_uci
+        from chess_engine.classical.engine_types import ROOT_EXCL_COUNT_IDX, create_default_search_context
+        from chess_engine.classical.fen_parser import parse_fen
+        from chess_engine.classical.move import move_to_uci
+        from chess_engine.classical.search import iterative_deepening_search
         from chess_engine.nnue.nnue_net import create_fallback_network
-        from chess_engine.nnue.search import iterative_deepening_search
 
         net = create_fallback_network()
         ctx = create_default_search_context(tt_mb=16, net=net)
@@ -375,25 +375,30 @@ class TestNumbaMultiPVAndParity(unittest.TestCase):
         # Verify 0 `.numba.unresolved$` symbols inside disk-cached `.nbc` artifacts
         for pkg_dir in (ROOT / "chess_engine" / "classical" / "__pycache__", ROOT / "chess_engine" / "nnue" / "__pycache__"):
             if pkg_dir.is_dir():
-                for nbc in pkg_dir.glob("search.*.nbc"):
+                for nbc in pkg_dir.glob("*.nbc"):
                     self.assertNotIn(b".numba.unresolved$", nbc.read_bytes(), f"Unresolved symbol in {nbc.name}")
 
-        # Verify main.py & main_nn.py UCI MultiPV subprocesses end-to-end
-        for script in ("main.py", "main_nn.py"):
+        # Verify unified main.py UCI MultiPV in both HCE and NNUE (EvalFile=fallback) modes
+        for mode_label, extra_opts in (
+            ("main.py (HCE)", []),
+            ("main.py (NNUE fallback)", ["setoption name EvalFile value fallback"]),
+        ):
             out = _run_uci_session(
-                [sys.executable, "-u", str(ROOT / script)],
+                [sys.executable, "-u", str(ROOT / "main.py")],
                 [
-                    (["uci", "setoption name Hash value 16", "setoption name OwnBook value true", "setoption name MultiPV value 3", "isready"], "readyok"),
+                    (["uci", "setoption name Hash value 16", "setoption name OwnBook value true", "setoption name MultiPV value 3", *extra_opts, "isready"], "readyok"),
                     (["position startpos", "go depth 4"], "bestmove "),
                 ],
                 timeout=120.0,
             )
             self.assertIn("option name MultiPV type spin default 1 min 1 max 256", out)
+            self.assertIn("option name UseNNUE type check default false", out)
+            self.assertIn("option name EvalFile type string default <empty>", out)
             self.assertIn("info string MultiPV set to 3", out)
             self.assertNotIn("Playing from book", out)
             infos, bm = _parse_uci_info_lines(out)
             d4 = [x for x in infos if x["depth"] == 4]
-            self.assertEqual([x["multipv"] for x in d4], [1, 2, 3], f"{script} missing multipv 1..3 at d4")
+            self.assertEqual([x["multipv"] for x in d4], [1, 2, 3], f"{mode_label} missing multipv 1..3 at d4")
             self.assertEqual(len({x["pv"][0] for x in d4}), 3)
             self.assertEqual(bm, d4[0]["pv"][0])
 

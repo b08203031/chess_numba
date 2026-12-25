@@ -307,11 +307,11 @@ class TestSearchCoreContracts(unittest.TestCase):
         from chess_engine.classical.search_heuristics import _is_repetition_jit
         from chess_engine.classical.transposition_table import numba_tt_entry_type
 
-        for path_str in ('chess_engine/classical/search_heuristics.py', 'chess_engine/nnue/search_heuristics.py'):
+        for path_str in ('chess_engine/classical/search_heuristics.py',):
             src = (ROOT / path_str).read_text(encoding='utf-8')
             self.assertIn('def _is_repetition_jit(', src)
 
-        for path_str in ('chess_engine/classical/search.py', 'chess_engine/nnue/search.py'):
+        for path_str in ('chess_engine/classical/search.py',):
             src = (ROOT / path_str).read_text(encoding='utf-8')
             self.assertIn('_is_repetition_raw(', src)
             self.assertIn('if ply > 0:', src)
@@ -410,15 +410,9 @@ class TestSearchCoreContracts(unittest.TestCase):
             probe_tt_best_move,
             store_tt,
         )
-        from chess_engine.nnue.transposition_table import (
-            create_transposition_table as create_nnue_tt,
-            probe_tt_best_move as nnue_probe_tt_best_move,
-            store_tt as nnue_store_tt,
-        )
 
         for create_fn, probe_fn, store_fn in (
             (create_transposition_table, probe_tt_best_move, store_tt),
-            (create_nnue_tt, nnue_probe_tt_best_move, nnue_store_tt),
         ):
             tt = create_fn(1)
             for key in (0, 123456789, 0x123456789ABCDEF0):
@@ -450,7 +444,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         self.assertEqual(int(flag), int(TT_FLAG_NONE))
         self.assertEqual(int(bm), 777)
 
-        for filename in ('chess_engine/classical/search.py', 'chess_engine/nnue/search.py'):
+        for filename in ('chess_engine/classical/search.py',):
             source = (ROOT / filename).read_text(encoding='utf-8')
             self.assertIn('probe_tt_best_move(transposition_table, _id_tt_key)', source)
             self.assertNotIn('probe_tt(transposition_table, _id_tt_key)', source)

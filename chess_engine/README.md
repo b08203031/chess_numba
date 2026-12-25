@@ -6,13 +6,13 @@
 
 ---
 
-## 1. 套件三分法
+## 1. 套件分工
 
 | 目錄 | 進入點 | 角色 |
 | :--- | :--- | :--- |
-| `classical/` | `main.py`、`assistant.py` | **現行** 手工評估 (HCE) + 搜尋 |
-| `classical_old/` | `main_old.py` | **對戰基準快照**；僅 `.py` 由 `tools/sync_classical_old.py` 同步，**不維護 markdown** |
-| `nnue/` | `main_nn.py`、`assistant_nn.py` | NNUE 評估 + 共用搜尋架構變體；`ml_eval/` 負責訓練與量化 |
+| `classical/` | `main.py`、`assistant.py` | **現行統一引擎**：共用棋盤／著法生成／PVS+QS+Lazy SMP+MultiPV 搜尋，預設 HCE，透過 UCI `UseNNUE` / `EvalFile` 熱切換至完整 SCReLU NNUE |
+| `nnue/` | 由 `classical/search.py` 與 `main.py` 載入 | **精簡 NNUE 評估套件**：`nnue_net.py`、`nnue_simd.py`、`evaluation.py`、`ml_eval/`（不再重複維護獨立搜尋副本；舊獨立快照已封存於 `archive/nnue_standalone_snapshot_20261225/`） |
+| `classical_old/` | `main_old.py` | **凍結 HCE 對戰基準快照**；僅 `.py` 由 `tools/sync_classical_old.py` 同步，**不維護 markdown** |
 
 共享資源：`chess_engine/polyglot.bin`（開局書）。
 
@@ -72,8 +72,8 @@
 
 ## 4. NNUE 模組（摘要）
 
-* **[nnue/ARCHITECTURE.md](nnue/ARCHITECTURE.md)**：獨立 `classical/` 現代搜尋核心快照（`nnue_*` LLVM 符號隔離）、單層 **SCReLU** NNUE、懶更新累加器、`llvmlite.ir` SIMD 與 `net.nnue` 128-byte 自描述格式。
-* **[nnue/nnue_net.py](nnue/nnue_net.py)** / **[nnue/nnue_simd.py](nnue/nnue_simd.py)**：參數化推論與權重載入（Stage 1 `1x768->256`、Stage 2 `10x768 hm->512`）。
+* **[nnue/ARCHITECTURE.md](nnue/ARCHITECTURE.md)**：統一接入 `classical/search.py` 與 `main.py`（`UseNNUE` / `EvalFile`）的單層 **SCReLU** NNUE、懶更新累加器、`llvmlite.ir` SIMD 與 `net.nnue` 128-byte 自描述格式。
+* **[nnue/nnue_net.py](nnue/nnue_net.py)** / **[nnue/nnue_simd.py](nnue/nnue_simd.py)** / **[nnue/evaluation.py](nnue/evaluation.py)**：參數化推論與權重載入（Stage 1 `1x768->256`、Stage 2 `10x768 hm->512`）。
 * **`nnue_trainer/`**：Colab Pro Rust Bullet 訓練工作台（`bullet_colab_runner.ipynb`、`chess_numba_trainer.rs`、`pack_bullet_to_nnue.py`）；備援 PyTorch 串流腳本見 **[nnue/ml_eval/train_screlu_torch.py](nnue/ml_eval/train_screlu_torch.py)** 與 [ml_eval 操作說明](nnue/ml_eval/ml_eval_documentation_and_architecture.md)。
 
 ---

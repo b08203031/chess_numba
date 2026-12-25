@@ -11,9 +11,9 @@ import struct
 import numba
 import numpy as np
 
-from chess_engine.nnue.bitboard_utils import count_bits, get_lsb_index
-from chess_engine.nnue.debug_utils import log_info
-from chess_engine.nnue.engine_types import (
+from chess_engine.classical.bitboard_utils import count_bits, get_lsb_index
+from chess_engine.classical.debug_utils import log_info
+from chess_engine.classical.engine_types import (
     MAX_NNUE_HL,
     NNUE_DIRTY_NULL_FLAG,
     RP_NNUE_ACC,
@@ -39,7 +39,7 @@ from chess_engine.nnue.engine_types import (
     make_direct_sym_caller,
     njit_sig,
 )
-from chess_engine.nnue.move import (
+from chess_engine.classical.move import (
     SPECIAL_MOVE_FLAG_CASTLING,
     SPECIAL_MOVE_FLAG_EN_PASSANT,
     SPECIAL_MOVE_FLAG_PROMOTION,

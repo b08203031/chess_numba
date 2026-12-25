@@ -5,8 +5,9 @@ import time
 import numba
 import numpy as np
 
-from chess_engine.nnue.engine_types import create_default_search_context, reset_search_context
-from chess_engine.nnue.fen_parser import parse_fen
+from chess_engine.classical.engine_types import create_default_search_context, reset_search_context
+from chess_engine.classical.fen_parser import parse_fen
+from chess_engine.classical.search import iterative_deepening_search
 from chess_engine.nnue.nnue_net import (
     NNUE_FLAG_HORIZONTAL_MIRROR,
     STAGE2_LAYOUT32,
@@ -15,7 +16,6 @@ from chess_engine.nnue.nnue_net import (
     make_nnue_network,
     nnue_init_root_raw,
 )
-from chess_engine.nnue.search import iterative_deepening_search
 
 STARTPOS = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 KIWIPETE = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"

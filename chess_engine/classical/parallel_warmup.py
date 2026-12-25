@@ -16,10 +16,12 @@ KIWIPETE_FEN = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -
 
 
 def _iter_cache_files():
-    cache_dir = Path(__file__).resolve().parent / "__pycache__"
-    if cache_dir.is_dir():
-        for pattern in ("*.nbi", "*.nbc"):
-            yield from cache_dir.glob(pattern)
+    pkg_root = Path(__file__).resolve().parent.parent
+    for sub in ("classical", "nnue"):
+        cache_dir = pkg_root / sub / "__pycache__"
+        if cache_dir.is_dir():
+            for pattern in ("*.nbi", "*.nbc"):
+                yield from cache_dir.glob(pattern)
 
 
 def clear_classical_numba_cache() -> int:
@@ -74,6 +76,7 @@ _ALL_CHESS_FN_SYMS = (
     "chess_fn_see_ge_core", "chess_fn_special_legal", "chess_fn_specialized_sf", "chess_fn_store_tt",
     "chess_fn_try_nmp", "chess_fn_try_probcut", "chess_fn_try_singular", "chess_fn_tt_fh",
     "chess_fn_tt_verify", "chess_fn_unmake_move_undo", "chess_fn_unmake_special",
+    "nnue_fn_refresh_persp", "nnue_fn_init_root", "nnue_fn_ensure_acc", "nnue_fn_forward", "nnue_fn_eval_pos",
 )
 
 
@@ -87,7 +90,11 @@ def _register_placeholder_fn_syms() -> None:
 def _w_compile_explicit(label: str, batches):
     from chess_engine.classical.engine_types import compile_explicit
     for batch in batches:
-        fns = [getattr(import_module(f"chess_engine.classical.{m}"), s) for m, syms in batch for s in ((syms,) if isinstance(syms, str) else syms)]
+        fns = [
+            getattr(import_module(m if "." in m else f"chess_engine.classical.{m}"), s)
+            for m, syms in batch
+            for s in ((syms,) if isinstance(syms, str) else syms)
+        ]
         compile_explicit(*fns)
     return label
 
@@ -199,7 +206,7 @@ _COMPILE_DEPS = ("etypes", "bb", "mv", "zobrist", "mgen_init")
 
 _TASK_PRIORITY = (
     "tt", "bb", "mv", "etypes", "zobrist", "mgen_init", "mat",
-    "main_search", "preloop_prune", "qs", "qs_incheck", "eval_amt", "eval_kp_pass", "eval", "endgame", "heur", "pawns",
+    "main_search", "preloop_prune", "qs", "qs_incheck", "eval_amt", "eval_kp_pass", "eval", "nnue_net", "nnue_eval", "endgame", "heur", "pawns",
     "mgen_evasions", "mgen_pseudo", "mgen_atk", "search_helpers", "search_tail", "prune_lmr",
     "post_heur", "search_cold", "next_move", "see", "search_leaf", "smp", "mgen_legal", "board_ops",
 )
@@ -225,6 +232,8 @@ DAG_TASKS = {
     "eval_amt": ((_w_compile_explicit_parallel, "eval_amt", ((("evaluation", "_evaluate_amt_ks_ptr"),),)), _COMPILE_DEPS),
     "eval_kp_pass": ((_w_compile_explicit_parallel, "eval_kp_pass", ((("evaluation", ("evaluate_passed_pawns_ptr", "_evaluate_king_pawn_endgame_ptr")),),)), _COMPILE_DEPS),
     "eval": ((_w_compile_explicit_parallel, "evaluation", ((("evaluation", "_evaluate_position_raw"),),)), _COMPILE_DEPS),
+    "nnue_net": ((_w_compile_explicit_parallel, "nnue_net", ((("chess_engine.nnue.nnue_net", ("_nnue_refresh_perspective_raw", "nnue_init_root_raw", "_nnue_ensure_accumulators_raw", "nnue_forward_raw")),),)), _COMPILE_DEPS),
+    "nnue_eval": ((_w_compile_explicit_parallel, "nnue_eval", ((("chess_engine.nnue.evaluation", "_evaluate_position_raw"),),)), _COMPILE_DEPS),
     "search_helpers": ((_w_compile_explicit_parallel, "search_helpers", ((("search", ("_tt_deep_verify_jit", "_update_tt_fail_high_history", "_probcut_prepare_captures_jit", "_init_opponent_check_info_jit", "_is_special_move_legal_jit")),),)), _COMPILE_DEPS),
     "next_move": ((_w_compile_explicit_parallel, "_get_next_move_jit", ((("search", "_get_next_move_jit"),),)), _COMPILE_DEPS),
     "prune_lmr": ((_w_compile_explicit_parallel, "prune_lmr", ((("search", ("_prune_shallow_capture_jit", "_prune_shallow_quiet_noncheck_jit", "_compute_lmr_reduction_jit")),),)), _COMPILE_DEPS),
@@ -262,6 +271,8 @@ _LOAD_ALL_BATCHES = (
     ),
     (
         ("evaluation", "_evaluate_position_raw"),
+        ("chess_engine.nnue.nnue_net", ("_nnue_refresh_perspective_raw", "nnue_init_root_raw", "_nnue_ensure_accumulators_raw", "nnue_forward_raw")),
+        ("chess_engine.nnue.evaluation", "_evaluate_position_raw"),
     ),
     (
         ("search", ("_qs_in_check_raw", "_update_post_search_heuristics", "_try_nmp_raw", "_try_singular_ext_raw", "_search_finalize_node_raw")),

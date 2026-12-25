@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chess_engine.nnue.fen_parser import parse_fen
+from chess_engine.classical.fen_parser import parse_fen
 from chess_engine.nnue.nnue_net import (
     DEFAULT_OUTPUT_BUCKETS,
     DEFAULT_QA,
@@ -27,7 +27,7 @@ from chess_engine.nnue.nnue_net import (
 
 def _verify_parity_file(net_path: Path, parity_path: Path, tol_cp: float) -> None:
     """Compare Bullet float cp outputs (PARITY\\tidx\\tcp\\tfen) against NumPy and Numba kernels."""
-    from chess_engine.nnue.engine_types import create_default_search_context
+    from chess_engine.classical.engine_types import create_default_search_context
     from chess_engine.nnue.nnue_net import nnue_forward_raw, nnue_init_root_raw
     import numpy as np
 

@@ -3,30 +3,27 @@
 import numba
 import numpy as np
 
-import chess_engine.nnue.constants as _nnue_constants
-from chess_engine.nnue.constants import (
-    EG_MATERIAL_VALUES,
-    MG_MATERIAL_VALUES,
+from chess_engine.classical.constants import (
     PINNED_UNCOMPUTED_SENTINEL,
     VALUE_KNOWN_WIN,
 )
-from chess_engine.nnue.endgame import _call_eval_special_eg_sym
-from chess_engine.nnue.engine_types import (
-    FN_EVAL,
+from chess_engine.classical.endgame import _call_eval_special_eg_sym
+from chess_engine.classical.engine_types import (
     RP_EW,
+    RP_NNUE_L0W,
     _ld_eg_mat,
     _ld_mg_mat,
     _ptrs,
     array_data_ptr,
     as_ctx_ptr,
+    bind_network_to_context,
     create_default_search_context,
     int_to_ptr,
     make_direct_sym_caller,
-    make_indirect_caller,
     njit_sig,
 )
-from chess_engine.nnue.material import _trunc_div
-from chess_engine.nnue.nnue_net import _call_nnue_forward_sym
+from chess_engine.classical.material import _trunc_div
+from chess_engine.nnue.nnue_net import _call_nnue_forward_sym, get_active_network
 
 _DEFAULT_EVAL_CTX = None
 _EW_MAT_N_MG, _EW_MAT_N_EG, _EW_MAT_B_MG, _EW_MAT_B_EG = 36, 37, 38, 39
@@ -57,11 +54,11 @@ def _apply_rule50_damping(val, rule50):
 
 eval_return_type = numba.types.Tuple([numba.int32, numba.uint64, numba.uint64])
 _EVAL_POS_ARG_TYS = (numba.int64, numba.int64, numba.int64, numba.int32, numba.int64)
-_call_eval_pos = make_indirect_caller(eval_return_type, _EVAL_POS_ARG_TYS)
-_call_eval_pos_sym = make_direct_sym_caller("nnue_fn_eval_pos", eval_return_type, _EVAL_POS_ARG_TYS)
+_call_eval_nnue_sym = make_direct_sym_caller("nnue_fn_eval_pos", eval_return_type, _EVAL_POS_ARG_TYS)
+_call_eval_pos_sym = _call_eval_nnue_sym
 
 
-@njit_sig(eval_return_type(*_EVAL_POS_ARG_TYS), fn_slot=FN_EVAL, fn_sym="nnue_fn_eval_pos", cache=True, nogil=True, boundscheck=False, fastmath=True, inline="never")
+@njit_sig(eval_return_type(*_EVAL_POS_ARG_TYS), fn_sym="nnue_fn_eval_pos", cache=True, nogil=True, boundscheck=False, fastmath=True, inline="never")
 def _evaluate_position_raw(pb_ptr, ob_ptr, gs_ptr, ply, ctx_ptr):
     """Zero-NRT NNUE evaluation with specialized endgame override and rule50 damping."""
     piece_bbs = int_to_ptr(pb_ptr, np.uint64)
@@ -104,7 +101,7 @@ def _evaluate_position_raw(pb_ptr, ob_ptr, gs_ptr, ply, ctx_ptr):
 def _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, ply, search_context):
     """Compatibility wrapper forwarding arrays & SearchContext/ptr to zero-NRT _evaluate_position_raw."""
     ctx_p = as_ctx_ptr(search_context)
-    return _call_eval_pos_sym(array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), np.int32(ply), ctx_p)
+    return _call_eval_nnue_sym(array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), np.int32(ply), ctx_p)
 
 
 def evaluate_position(piece_bbs, occupancy_bbs, game_state, lazy: bool = False, ctx=None):
@@ -112,7 +109,9 @@ def evaluate_position(piece_bbs, occupancy_bbs, game_state, lazy: bool = False, 
     global _DEFAULT_EVAL_CTX
     if ctx is None:
         if _DEFAULT_EVAL_CTX is None:
-            _DEFAULT_EVAL_CTX = create_default_search_context(tt_mb=1)
+            _DEFAULT_EVAL_CTX = create_default_search_context(tt_mb=1, net=get_active_network())
         ctx = _DEFAULT_EVAL_CTX
+    elif int(ctx.raw_ptrs[RP_NNUE_L0W]) == 0:
+        bind_network_to_context(ctx, get_active_network(), enable=False)
     ctx.nnue_acc_valid[0] = np.uint8(0)
     return _evaluate_position_jit(piece_bbs, occupancy_bbs, game_state, np.int32(0), ctx)

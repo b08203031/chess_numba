@@ -262,16 +262,16 @@ def generate_reference_lines(
     """Generate `S|...` and `Q|...` reference lines using Python/Numba ground truth."""
     import numpy as np
 
-    from chess_engine.nnue.board_operations import make_move_undo, make_null_move
-    from chess_engine.nnue.constants import MAX_PLY
-    from chess_engine.nnue.core import generate_legal_moves
-    from chess_engine.nnue.engine_types import (
+    from chess_engine.classical.board_operations import make_move_undo, make_null_move
+    from chess_engine.classical.constants import MAX_PLY
+    from chess_engine.classical.core import generate_legal_moves
+    from chess_engine.classical.engine_types import (
         create_default_search_context,
         undo_entry_dtype,
     )
+    from chess_engine.classical.fen_parser import parse_fen
+    from chess_engine.classical.move import move_to_uci
     from chess_engine.nnue.evaluation import evaluate_position
-    from chess_engine.nnue.fen_parser import parse_fen
-    from chess_engine.nnue.move import move_to_uci
     from chess_engine.nnue.nnue_net import evaluate_numpy_reference
 
     fens = list(get_static_fens() if static_fens is None else static_fens)

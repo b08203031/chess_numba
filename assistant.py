@@ -101,7 +101,7 @@ class ToolTip(object):
 ENGINE_BACKEND_CPP_HCE = "C++ (cpp_engine)"
 ENGINE_BACKEND_CPP_NNUE = "C++ NNUE (cpp_engine)"
 ENGINE_BACKEND_PY_HCE = "Python/Numba (main.py)"
-ENGINE_BACKEND_PY_NNUE = "Python/Numba NNUE (main_nn.py)"
+ENGINE_BACKEND_PY_NNUE = "Python/Numba NNUE (main.py)"
 ENGINE_BACKEND_CHOICES = [
     ENGINE_BACKEND_CPP_HCE,
     ENGINE_BACKEND_CPP_NNUE,
@@ -126,38 +126,42 @@ def _default_nnue_path(script_dir: str) -> str:
     return os.path.join(script_dir, "chess_engine", "nnue", "weights", "net.nnue")
 
 
+def _nnue_init_commands(script_dir: str, label: str):
+    nnue_path = _default_nnue_path(script_dir)
+    if nnue_path and os.path.isfile(nnue_path):
+        return (
+            [f"setoption name EvalFile value {nnue_path}"],
+            f"{label} 使用訓練權重 (trained net.nnue): {nnue_path}",
+        )
+    return (
+        ["setoption name EvalFile value fallback"],
+        f"找不到訓練權重 ({nnue_path})，{label} 改用內建 fallback 網路 (fallback)",
+    )
+
+
 def _resolve_backend_launch(backend: str, script_dir: str):
     """
     Resolves (engine_path, init_commands, note) for the selected backend label.
-    Maintains a thin UCI adapter boundary over cpp_engine, main.py, and main_nn.py.
+    Maintains a thin UCI adapter boundary over cpp_engine and unified main.py.
     """
     is_nnue = "NNUE" in backend
     if "C++" in backend:
         cpp_path = _default_cpp_engine_path(script_dir)
         if os.path.isfile(cpp_path):
             if is_nnue:
-                nnue_path = _default_nnue_path(script_dir)
-                if nnue_path and os.path.isfile(nnue_path):
-                    return (
-                        cpp_path,
-                        [f"setoption name EvalFile value {nnue_path}"],
-                        f"C++ NNUE 使用訓練權重 (trained net.nnue): {nnue_path}",
-                    )
-                return (
-                    cpp_path,
-                    ["setoption name EvalFile value fallback"],
-                    f"找不到訓練權重 ({nnue_path})，C++ NNUE 改用內建 fallback 網路 (fallback)",
-                )
+                init_cmds, note = _nnue_init_commands(script_dir, "C++ NNUE")
+                return cpp_path, init_cmds, note
             return cpp_path, [], "C++ HCE (cpp_engine)"
-        fallback_py = "main_nn.py" if is_nnue else "main.py"
-        return (
-            os.path.join(script_dir, fallback_py),
-            [],
-            f"找不到 C++ 執行檔 ({cpp_path})，回退至 Python/Numba ({fallback_py})",
-        )
+        py_path = os.path.join(script_dir, "main.py")
+        if is_nnue:
+            init_cmds, _ = _nnue_init_commands(script_dir, "Python/Numba NNUE")
+            return py_path, init_cmds, f"找不到 C++ 執行檔 ({cpp_path})，回退至 Python/Numba NNUE (main.py)"
+        return py_path, [], f"找不到 C++ 執行檔 ({cpp_path})，回退至 Python/Numba (main.py)"
+    py_path = os.path.join(script_dir, "main.py")
     if is_nnue:
-        return os.path.join(script_dir, "main_nn.py"), [], "Python/Numba NNUE (main_nn.py)"
-    return os.path.join(script_dir, "main.py"), [], "Python/Numba HCE (main.py)"
+        init_cmds, note = _nnue_init_commands(script_dir, "Python/Numba NNUE")
+        return py_path, init_cmds, note
+    return py_path, [], "Python/Numba HCE (main.py)"
 
 
 class EngineProcess:

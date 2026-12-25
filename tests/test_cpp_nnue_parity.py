@@ -106,9 +106,9 @@ def _parse_nnue_eval_output(stdout: str):
 
 
 def _legal_uci_moves(fen: str) -> set[str]:
-    from chess_engine.nnue.core import generate_legal_moves
-    from chess_engine.nnue.fen_parser import parse_fen
-    from chess_engine.nnue.move import move_to_uci
+    from chess_engine.classical.core import generate_legal_moves
+    from chess_engine.classical.fen_parser import parse_fen
+    from chess_engine.classical.move import move_to_uci
 
     pb, ob, gs = parse_fen(fen)
     return {move_to_uci(mv) for mv in generate_legal_moves(pb, ob, gs)}
@@ -141,9 +141,9 @@ class TestCppNnueParity(unittest.TestCase):
         """Verify 0 cp bit-exact parity for Stage 1, Stage 2 (HM+10KB), fallback, and non-madd16."""
         import gen_nnue_reference as ref_mod
 
-        from chess_engine.nnue.engine_types import create_default_search_context
+        from chess_engine.classical.engine_types import create_default_search_context
+        from chess_engine.classical.fen_parser import parse_fen
         from chess_engine.nnue.evaluation import evaluate_position
-        from chess_engine.nnue.fen_parser import parse_fen
         from chess_engine.nnue.nnue_net import (
             evaluate_numpy_reference,
             make_nnue_network,
