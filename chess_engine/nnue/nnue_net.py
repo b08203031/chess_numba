@@ -325,7 +325,9 @@ def pack_bullet_quantised_bin(
         raise ValueError(f"{bullet_bin_path}: truncated ({len(raw)} < {expected_bytes} bytes)")
     if len(raw) > expected_bytes:
         trailing = raw[expected_bytes:]
-        if any(trailing) or len(trailing) >= 64:
+        bullet_pad = (b"bullet" * ((len(trailing) + 5) // 6))[: len(trailing)]
+        is_valid_pad = len(trailing) < 64 and (not any(trailing) or trailing == bullet_pad)
+        if not is_valid_pad:
             raise ValueError(
                 f"{bullet_bin_path}: unexpected trailing size {len(trailing)} bytes "
                 f"(expected {expected_bytes} bytes for KB={input_buckets}, HL={hidden_size}, OB={output_buckets})"
