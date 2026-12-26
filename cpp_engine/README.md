@@ -406,7 +406,39 @@ Applied across 22 files under `cpp_engine/` (`Makefile`, `build.bat`, `src/{nnue
 | `s1_d14` (`t=1`) | 1,794,671 (5.03%) | **1,971,040** (1.75%) | **`1.098×` (+9.83% / +11.46%)** | `0-DIFF(740883)` \| `fwd 33.5→23.0ns`, `ref 320.5→264.2ns` |
 | `hce_d13` (`t=1`) | 1,465,198 (3.76%) | **1,530,481** (1.93%) | **`1.045×` (+4.46% / +5.25%)** | `0-DIFF(554230)` |
 
+## Phase 9 — Non-0-Diff Stage 2 NNUE & Core Search Optimization (Waves A2 + B + C + D)
+
+Applied across 8 source files under `cpp_engine/src/` (`tt.{h,cpp}`, `nnue.cpp`, `see.cpp`, `search_context.h`, `heuristics.{h,cpp}`, `search.cpp`), targeting Stage 2 (`net.nnue`) and core search/MovePicker/cache efficiency without modifying Stage 1 (`H=256, KB=1`) architecture. All board/movegen, HCE eval, SEE, and NNUE evaluation math remain **100% 0-cp bit-exact**.
+
+### Architectural Changes
+1. **Wave A2 — 64B 6-Way SIMD SOA Transposition Table + 0-Diff NNUE Null Fast-Path (`src/tt.{h,cpp}`, `src/nnue.cpp`)**:
+   - Replaced 16B 4-way TT with `alignas(64)` 64B 6-way SOA `TTCluster` (`uint16_t key16[6]` + `alignas(8) TTEntryData data[6]`, **+50% TT capacity/MB**, zero 8T false sharing, 1-cycle power-of-2 index).
+   - Single-instruction SSE2 `_mm_cmpeq_epi16` + `_mm_movemask_epi8` key match in `probe()` with immediate miss exit (no `age`/`rv` math on probes) and single aligned 64-bit `movq` reads/writes per entry.
+   - Added 5-line inline `NNUE_DIRTY_NULL_FLAG` slot-alias fast path in `nnue_forward_core` (0-diff, leaving the hot 1-ply normal fused path untouched).
+2. **Wave B — Staged MovePicker, QS TT & Lazy Pins (`src/search_context.h`, `src/heuristics.{h,cpp}`, `src/search.cpp`)**:
+   - Added `MP_KILLER_1 → MP_KILLER_2 → MP_COUNTER_MOVE` stages (with fast `is_pseudo_legal_quiet`) before `MP_GEN_QUIETS` (skipping ~19% of `gen_quiets` + `score_quiets` calls), short-circuiting straight to `MP_BAD_CAPTURES` when `skip_quiets` is set.
+   - Depth-scaled quiet partial insertion sort (`max(-14000, -300 * depth)`), lazy capture `pick_best`, QS `STAGE_QSEARCH_TT` before `generate_captures`, omitted `has_upcoming_repetition` in QS, and `LINE_BB`-guarded lazy `pinned_pieces` in both `search_node` and QS.
+3. **Wave C — SF19 Fast `see_ge` & Precomputed LMR Table (`src/see.cpp`, `src/search_context.h`, `src/search.cpp`)**:
+   - Unrolled `P→N→B→R→Q→K` LVA ladder with early break before X-ray magics and cold out-of-line pinned/promo slow paths (**352/352 exact `see-parity`**).
+   - Precomputed `alignas(64) int16_t lmr_table[2][64][64]` + 64-bit fixed-point reciprocal multipliers (`lmr_dyn_mul`, `allnode_mul`) eliminating duplicate LMR calculation between `prune_shallow_quiet_noncheck` and `compute_lmr_reduction`.
+4. **Wave D — Compact SF19 History Layout (`src/search_context.h`, `src/heuristics.{h,cpp}`, `src/search.cpp`)**:
+   - Consolidated 5× `cont_hist` (`5.625 MiB`) → 1× `[12][64][12][64]` (`1.125 MiB`, SF19 4 plies `{1,2,4,6}`) with O(1) stack row pointers (`cont_hist_ptrs`, `cont_corr_ptrs`, keeping `SearchStackEntry == 32B`).
+   - Compacted `pawn_history` (`3.0 MiB → 768 KiB`, `512` entries, removing `pawn_dirty` & `PAWN_HIST_UNINIT`), unified `main_history[2][4096]` (`16 KiB` L1d), shared compact `cont_corr` (`1.125 MiB/thr → 576 KiB` shared), and dropped redundant `c3..c5`/butterfly re-reads in `prune_shallow_quiet_noncheck`.
+   - Total history working set (`cont_hist + pawn_hist + pawn_dirty + cont_corr`): **`9.75 → 2.44 MiB` (4.0× @ 1T)** and **`17.63 → 2.44 MiB` (7.2× @ 8T)**.
+
+### Verification & Uncontended ABBA Results (i5-12500H, Dual-PGO, `mask_t1=0x1`, `--pairs 2`)
+- **Build & Parity**: `0` compiler warnings (`-Wall -Wextra -Wshadow`), `0` `vmovdqa (%rsp)`, `0` CRCRLF; `parity` **10/10**, `eval-parity` **718/718 (`max_diff=0`)**, `see-parity` **352/352**, `suite 5` **25/25 OK** (`1.59s`), `gen_nnue_reference --run-parity` (Stage 1 / Stage 2 / fallback all **`max_diff=0`, `AVX2-VNNI`**), `unittest tests.test_cpp_nnue_parity` **4/4 OK**.
+- **240-Game Paired Fixed-Movetime Match vs Wave 3 (`b73a746`, Stage 2 `net.nnue`, `25ms/move`, `Hash 16MB`, 4 pinned physical P-cores)**: `score = 0.512` (**`+8.7 ± 27.5 Elo`**, `penta = [4, 26, 56, 28, 6]`), in-game NPS `1.830M → 1.939M` (**`1.060×`**), in-game avg depth `14.75 → 14.90` (**`+0.15 ply`**).
+
+| Workload (Stage 2 `net.nnue`) | vs Wave 3 (`b73a746`) | vs Original Pre-Phase-8 Baseline | Phase 9 Med NPS / Depth |
+| :--- | :---: | :---: | :--- |
+| `s2_time_500` (`t=1`) | **`1.054×` (+5.36%)** | **`1.294×` (+29.37%)** | `1.71–1.86M` \| `avgD 32.18 → 33.02 (+0.84 ply)` |
+| `s2_time_1000` (`t=1`) | **`1.058×` (+5.76%)** | **`1.284×` (+28.40%)** | `1.67–1.84M` \| `avgD 34.00 → 34.80 (+0.80 ply)` |
+| `s2_d14` (`t=1`) | **`1.065×` (+6.46%)** | **`1.364×` (+36.39%)** | `2.00M` (nodes `814k→661k -18.9%`, wall **`1.68×`**; `ref 540→72.4ns` **7.46×**) |
+| `s2_t4_time_500` (`t=4`) | **`1.074×` (+7.39%)** | **`1.262×` (+26.25%)** | `7.55–7.77M` \| `avgD 33.25 → 34.08 (+0.83 ply)` |
+| `s2_t8_time_500` (`t=8`) | **`1.065×` (+6.51%)** | **`1.303×` (+30.32%)** | `12.35–12.46M` \| `avgD 30.70 → 34.00 (+3.30 ply)` |
+
 ## Next Steps
 
-- Run SPRT matches against `classical_old` (or external UCI engines) to validate Elo strength and Lazy SMP scaling in real games.
-- Train and benchmark Stage 1 / Stage 2 `net.nnue` weights against Classical HCE via `sprt_match_cpp.py --nnue-a off --nnue-b <net.nnue>`.
+- Run formal longer SPRT matches via `tools/tournament.py` (and consolidate `sprt_match_cpp.py` / SPSA verification cells onto `tools/tournament.py`).
+- Continue Stage 2 NNUE training and benchmark updates via `tools/tournament.py`.

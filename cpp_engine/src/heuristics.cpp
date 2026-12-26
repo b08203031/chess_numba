@@ -56,14 +56,11 @@ inline void compute_threat_by_lesser(const Position& pos, Bitboard& t_pawn, Bitb
     }
 }
 
-inline const int16_t* cont_ptr_at_side(const SearchContext& ctx, int ply, int back, int slot,
+inline const int16_t* cont_ptr_at_side(const SearchContext& ctx, int ply, int back,
                                        size_t stm_row, const int16_t* zero_cont) {
     if (ply >= back) {
-        const auto& e = ctx.search_stack[ply - back];
-        if (e.move != 0 && e.piece != -1) {
-            const size_t off = size_t(slot) * 589824ULL + size_t((e.piece << 6) | move_to(e.move)) * 768ULL + stm_row;
-            return ctx.cont_hist + off;
-        }
+        const int16_t* row = ctx.cont_hist_ptrs[ply - back];
+        if (row != nullptr) return row + stm_row;
     }
     return zero_cont;
 }
@@ -77,25 +74,21 @@ void update_pawn_history(SearchContext& ctx, uint64_t pawn_key_idx, int pt, int 
     static_assert(gen::HISTORY_PAWN_SCALE_DEN == 1024, "expected 1024");
     const int32_t scaled = int32_t(trunc_div_pow2_const<10>(int64_t(bonus) * num));
     const size_t idx = size_t(pawn_key_idx) * 768ULL + size_t((pt << 6) | to_sq);
-    const int16_t raw = hload<SMP>(&ctx.pawn_hist[idx]);
-    const int32_t cur = raw == PAWN_HIST_UNINIT ? ctx.pawn_bg : int32_t(raw);
+    const int32_t cur = hload<SMP>(&ctx.pawn_hist[idx]);
     hstore<SMP>(&ctx.pawn_hist[idx], int16_t(apply_gravity_const<gen::HISTORY_MAX_PAWN>(cur, scaled)));
-    if (!hload<SMP>(&ctx.pawn_dirty[pawn_key_idx]))
-        hstore<SMP>(&ctx.pawn_dirty[pawn_key_idx], uint8_t(1));
 }
 
 template <bool SMP>
 void update_continuation_histories_all(SearchContext& ctx, int target_ply, Move move, int pt, int32_t bonus) {
-    static constexpr int BACKS[5] = {1, 2, 3, 4, 6};
-    const int curr_to = move_to(move);
-    for (int slot = 0; slot < 5; ++slot) {
+    static constexpr int BACKS[4] = {1, 2, 4, 6};
+    const size_t pt_to = size_t((pt << 6) | move_to(move));
+    for (int slot = 0; slot < 4; ++slot) {
         const int back = BACKS[slot];
         if (target_ply >= back) {
-            const auto& e = ctx.search_stack[target_ply - back];
-            if (e.move != 0 && e.piece != -1) {
-                const size_t idx = cont_idx(slot, e.piece, move_to(e.move), pt, curr_to);
-                const int32_t cur = hload<SMP>(&ctx.cont_hist[idx]);
-                hstore<SMP>(&ctx.cont_hist[idx], int16_t(apply_gravity_const<gen::HISTORY_MAX_CONTINUATION>(cur, bonus)));
+            int16_t* row = ctx.cont_hist_ptrs[target_ply - back];
+            if (row != nullptr) {
+                const int32_t cur = hload<SMP>(&row[pt_to]);
+                hstore<SMP>(&row[pt_to], int16_t(apply_gravity_const<gen::HISTORY_MAX_CONTINUATION>(cur, bonus)));
             }
         }
     }
@@ -115,9 +108,9 @@ void update_low_ply_history(SearchContext& ctx, int ply, Move move, int32_t raw_
 template <bool SMP>
 void update_quiet_stats_on_tt_hit(SearchContext& ctx, Move tt_move, int tt_agg, int tt_to,
                                    uint64_t pawn_key_idx, int32_t tt_bonus, int ply) {
-    ctx.history_table[tt_agg][tt_to] = int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(ctx.history_table[tt_agg][tt_to], tt_bonus));
-    const int tt_from = move_from(tt_move);
-    ctx.butterfly_history[tt_from][tt_to] = int16_t(apply_gravity_const<gen::HISTORY_MAX_BUTTERFLY>(ctx.butterfly_history[tt_from][tt_to], tt_bonus));
+    const int side = tt_agg >= 6 ? 1 : 0;
+    const uint32_t ft = tt_move & 0x0FFFu;
+    ctx.main_history[side][ft] = int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(ctx.main_history[side][ft], tt_bonus));
     update_pawn_history<SMP>(ctx, pawn_key_idx, tt_agg, tt_to, tt_bonus);
     if (ply < gen::LOW_PLY_HISTORY_SIZE) update_low_ply_history(ctx, ply, tt_move, tt_bonus);
     update_continuation_histories_all<SMP>(ctx, ply, tt_move, tt_agg, tt_bonus);
@@ -126,39 +119,43 @@ void update_quiet_stats_on_tt_hit(SearchContext& ctx, Move tt_move, int tt_agg, 
 template <bool SMP>
 int32_t get_quiet_stat_score(const SearchContext& ctx, int ply, int from_sq, int to_sq,
                              int agg, uint64_t pawn_key_idx, int32_t cont1_floor) {
+    const int side = agg >= 6 ? 1 : 0;
     const int32_t ph_val = read_pawn_history<SMP>(ctx, pawn_key_idx, agg, to_sq);
-    int32_t s = ctx.history_table[agg][to_sq] * gen::HISTORY_WEIGHT_MAIN + ph_val * 2 +
-                ctx.butterfly_history[from_sq][to_sq];
+    int32_t s = int32_t(ctx.main_history[side][from_to_index(from_sq, to_sq)]) * (gen::HISTORY_WEIGHT_MAIN + 1) +
+                ph_val * 2;
+    const size_t pt_to = size_t((agg << 6) | to_sq);
     if (ply > 0) {
-        const auto& e = ctx.search_stack[ply - 1];
-        if (e.move != 0 && e.piece != -1) {
-            const int32_t c1 = int32_t(hload<SMP>(&ctx.cont_hist[cont_idx(0, e.piece, move_to(e.move), agg, to_sq)])) * gen::HISTORY_WEIGHT_CONT_1;
+        const int16_t* row1 = ctx.cont_hist_ptrs[ply - 1];
+        if (row1 != nullptr) {
+            const int32_t c1 = int32_t(hload<SMP>(&row1[pt_to])) * gen::HISTORY_WEIGHT_CONT_1;
             s += c1 < cont1_floor ? cont1_floor : c1;
         }
     }
-    static constexpr int W[4] = {gen::HISTORY_WEIGHT_CONT_2, gen::HISTORY_WEIGHT_CONT_3,
-                                 gen::HISTORY_WEIGHT_CONT_4, gen::HISTORY_WEIGHT_CONT_5};
-    static constexpr int MIN_P[4] = {1, 2, 3, 5};
-    static constexpr int BACKS[4] = {2, 3, 4, 6};
-    for (int k = 0; k < 4; ++k) {
-        if (ply > MIN_P[k]) {
-            const auto& e = ctx.search_stack[ply - BACKS[k]];
-            if (e.move != 0 && e.piece != -1)
-                s += int32_t(hload<SMP>(&ctx.cont_hist[cont_idx(k + 1, e.piece, move_to(e.move), agg, to_sq)])) * W[k];
+    static constexpr int W[3] = {gen::HISTORY_WEIGHT_CONT_2, gen::HISTORY_WEIGHT_CONT_4, gen::HISTORY_WEIGHT_CONT_5};
+    static constexpr int BACKS[3] = {2, 4, 6};
+    for (int k = 0; k < 3; ++k) {
+        const int back = BACKS[k];
+        if (ply >= back) {
+            const int16_t* row = ctx.cont_hist_ptrs[ply - back];
+            if (row != nullptr)
+                s += int32_t(hload<SMP>(&row[pt_to])) * W[k];
         }
     }
     return s;
 }
 
 template <bool SMP>
-int32_t get_lmr_stat_score(const SearchContext& ctx, int ply, int to_sq, int agg) {
-    int32_t score = ctx.history_table[agg][to_sq] * 2;
-    for (int slot = 0; slot < 2; ++slot) {
-        if (ply > slot) {
-            const auto& e = ctx.search_stack[ply - slot - 1];
-            if (e.move != 0 && e.piece != -1)
-                score += int32_t(hload<SMP>(&ctx.cont_hist[cont_idx(slot, e.piece, move_to(e.move), agg, to_sq)]));
-        }
+int32_t get_lmr_stat_score(const SearchContext& ctx, int ply, int from_sq, int to_sq, int agg) {
+    const int side = agg >= 6 ? 1 : 0;
+    int32_t score = int32_t(ctx.main_history[side][from_to_index(from_sq, to_sq)]) * 2;
+    const size_t pt_to = size_t((agg << 6) | to_sq);
+    if (ply > 0) {
+        const int16_t* row1 = ctx.cont_hist_ptrs[ply - 1];
+        if (row1 != nullptr) score += int32_t(hload<SMP>(&row1[pt_to]));
+    }
+    if (ply > 1) {
+        const int16_t* row2 = ctx.cont_hist_ptrs[ply - 2];
+        if (row2 != nullptr) score += int32_t(hload<SMP>(&row2[pt_to]));
     }
     return score;
 }
@@ -232,33 +229,29 @@ void score_qs_captures_only(const Position& pos, ExtMove* moves,
 
 template <bool SMP>
 [[gnu::noinline]] int score_quiets(const Position& pos, ExtMove* moves, int start_idx, int end_idx,
-                 const SearchContext& ctx, int ply, Move killer_1, Move killer_2, Move counter_move,
+                 const SearchContext& ctx, int ply, int depth,
+                 Move skip_k1, Move skip_k2, Move skip_cm,
                  Move tt_move, Move excluded_move,
                  uint64_t pawn_key_idx, Bitboard pinned_w, Bitboard pinned_b,
-                 Bitboard cs_n, Bitboard cs_b, Bitboard cs_r, Bitboard cs_q, Bitboard cs_p,
-                 int& good_playable_end_out) {
-    good_playable_end_out = start_idx;
+                 Bitboard cs_n, Bitboard cs_b, Bitboard cs_r, Bitboard cs_q, Bitboard cs_p) {
     if (start_idx >= end_idx) return start_idx;
     PROF_SCOPE(PROF_SCORE_QUIETS);
     alignas(64) static const int16_t ZERO_CONT[6 * 64] = {};
 
     const int stm_off = pos.side == WHITE ? 0 : 6;
     const size_t stm_row = size_t(stm_off) << 6;
-    const int16_t* hist_row = &ctx.history_table[stm_off][0];
-    const int16_t* ch0 = cont_ptr_at_side(ctx, ply, 1, 0, stm_row, ZERO_CONT);
-    const int16_t* ch1 = cont_ptr_at_side(ctx, ply, 2, 1, stm_row, ZERO_CONT);
-    const int16_t* ch2 = cont_ptr_at_side(ctx, ply, 3, 2, stm_row, ZERO_CONT);
-    const int16_t* ch3 = cont_ptr_at_side(ctx, ply, 4, 3, stm_row, ZERO_CONT);
-    const int16_t* ch4 = cont_ptr_at_side(ctx, ply, 6, 4, stm_row, ZERO_CONT);
+    const int16_t* main_row = ctx.main_history[pos.side];
+    const int16_t* ch1 = cont_ptr_at_side(ctx, ply, 1, stm_row, ZERO_CONT);
+    const int16_t* ch2 = cont_ptr_at_side(ctx, ply, 2, stm_row, ZERO_CONT);
+    const int16_t* ch4 = cont_ptr_at_side(ctx, ply, 4, stm_row, ZERO_CONT);
+    const int16_t* ch6 = cont_ptr_at_side(ctx, ply, 6, stm_row, ZERO_CONT);
     const int16_t* ph_row = ctx.pawn_hist + size_t(pawn_key_idx) * 768ULL + stm_row;
-    const bool ph_dirty = hload<SMP>(&ctx.pawn_dirty[pawn_key_idx]) != 0;
 
-    __builtin_prefetch(ch0, 0, 1);
     __builtin_prefetch(ch1, 0, 1);
     __builtin_prefetch(ch2, 0, 1);
-    __builtin_prefetch(ch3, 0, 1);
     __builtin_prefetch(ch4, 0, 1);
-    if (ph_dirty) __builtin_prefetch(ph_row, 0, 1);
+    __builtin_prefetch(ch6, 0, 1);
+    __builtin_prefetch(ph_row, 0, 1);
 
     Bitboard cs_all = cs_n | cs_b | cs_r | cs_q | cs_p;
     if (!cs_all) {
@@ -276,7 +269,6 @@ template <bool SMP>
     compute_threat_by_lesser(pos, t_pawn, t_rook, t_queen);
     const Bitboard threat_for_pt[6] = {0ULL, t_pawn, t_pawn, t_rook, t_queen, 0ULL};
 
-    const int32_t ph_bg = ctx.pawn_bg;
     const bool in_lph = ply >= 0 && ply < gen::LOW_PLY_HISTORY_SIZE;
     const int16_t* const lph_row = in_lph ? ctx.low_ply_history[ply] : nullptr;
     // Exact zero-idiv floor division for |num| <= 262144 (lph in [-7183, 7183], scale = 8 -> |num| <= 57464):
@@ -289,10 +281,9 @@ template <bool SMP>
     const uint64_t lph_mult = LPH_DIV_MULT[lph_slot];
     const int32_t lph_bias = LPH_DIV_BIAS[lph_slot];
 
-    const int32_t k1_bonus = ctx.tune[TUNE_ORDER_KILLER_1];
-    const int32_t cm_bonus = ctx.tune[TUNE_ORDER_COUNTER];
-    const int32_t k2_bonus = int32_t(floor_div_const<2>(int64_t(k1_bonus) + cm_bonus));
     const int32_t chk_see_thr = ctx.tune[TUNE_CHECK_SEE_THR];
+    const int32_t sort_limit = (depth <= 0) ? gen::GOOD_QUIET_THRESHOLD
+                                            : std::max(int32_t(-14000), int32_t(-300) * depth);
 
     static constexpr int32_t THREAT_BONUS[6] = {
         gen::MG_MATERIAL_VALUES[0] * gen::QUIET_THREAT_BY_LESSER_MULT,
@@ -307,26 +298,20 @@ template <bool SMP>
 
     for (int i = start_idx; i < end_idx; ++i) {
         const Move m = moves[i].move;
+        if (m == tt_move || m == excluded_move || m == skip_k1 || m == skip_k2 || m == skip_cm)
+            continue;
         const int to_sq = move_to(m), from_sq = move_from(m);
         const int agg = pos.mailbox[from_sq];
         const int rel_pt = agg - stm_off;
         const int rel_to = (rel_pt << 6) | to_sq;
 
-        int32_t ph_val = ph_bg;
-        if (__builtin_expect(ph_dirty, 1)) {
-            const int16_t ph_raw = hload<SMP>(&ph_row[rel_to]);
-            if (ph_raw != PAWN_HIST_UNINIT) ph_val = int32_t(ph_raw);
-        }
-
         int32_t score =
-            int32_t(hist_row[rel_to]) * gen::ORDERING_WEIGHT_MAIN +
-            ph_val * gen::ORDERING_WEIGHT_PAWN +
-            int32_t(ctx.butterfly_history[from_sq][to_sq]) * gen::ORDERING_WEIGHT_BUTTERFLY +
-            int32_t(hload<SMP>(&ch0[rel_to])) * gen::ORDERING_WEIGHT_CONT_1 +
-            int32_t(hload<SMP>(&ch1[rel_to])) * gen::ORDERING_WEIGHT_CONT_2 +
-            int32_t(hload<SMP>(&ch2[rel_to])) * gen::ORDERING_WEIGHT_CONT_3 +
-            int32_t(hload<SMP>(&ch3[rel_to])) * gen::ORDERING_WEIGHT_CONT_4 +
-            int32_t(hload<SMP>(&ch4[rel_to])) * gen::ORDERING_WEIGHT_CONT_5;
+            int32_t(main_row[m & 0x0FFFu]) * (gen::ORDERING_WEIGHT_MAIN + gen::ORDERING_WEIGHT_BUTTERFLY) +
+            int32_t(hload<SMP>(&ph_row[rel_to])) * gen::ORDERING_WEIGHT_PAWN +
+            int32_t(hload<SMP>(&ch1[rel_to])) * gen::ORDERING_WEIGHT_CONT_1 +
+            int32_t(hload<SMP>(&ch2[rel_to])) * gen::ORDERING_WEIGHT_CONT_2 +
+            int32_t(hload<SMP>(&ch4[rel_to])) * gen::ORDERING_WEIGHT_CONT_4 +
+            int32_t(hload<SMP>(&ch6[rel_to])) * gen::ORDERING_WEIGHT_CONT_5;
 
         if (__builtin_expect(lph_row != nullptr, 0)) {
             const int32_t num = int32_t(gen::LPH_ORDER_SCALE) * int32_t(lph_row[m & gen::LOW_PLY_HISTORY_MASK]);
@@ -334,13 +319,7 @@ template <bool SMP>
         }
 
         const Bitboard to_bb = sq_bb(to_sq);
-        if (m == killer_1) {
-            score += k1_bonus;
-        } else if (m == killer_2) {
-            score += k2_bonus;
-        } else if (m == counter_move) {
-            score += cm_bonus;
-        } else if ((cs_all & to_bb) && (cs_for_pt[rel_pt] & to_bb)) {
+        if ((cs_all & to_bb) && (cs_for_pt[rel_pt] & to_bb)) {
             if (!gen::ENABLE_CHECK_SEE_GATE ||
                 see_ge(pos, from_sq, to_sq, chk_see_thr, pinned_w, pinned_b, agg, -2, QUEEN))
                 score += gen::CHECK_BONUS;
@@ -355,25 +334,24 @@ template <bool SMP>
                 score += THREAT_BONUS[rel_pt] * (from_t - to_t);
         }
 
-        // Exact O(N) fused partition reproducing partial_insertion_sort_moves's bad-quiet permutation
-        // bit-for-bit, while inserting only the ~5 good quiets (tie-stable) in-place.
-        if (score >= gen::GOOD_QUIET_THRESHOLD) {
+        // Exact O(N) fused depth-scaled partial insertion sort (tie-stable descending).
+        if (score >= sort_limit) {
             if (i != k) moves[i].move = moves[k].move;
-            const int32_t eff_sc = (m != tt_move && m != excluded_move) ? score : INT32_MIN;
             int q = k;
-            while (q > start_idx && moves[q - 1].score < eff_sc) {
+            while (q > start_idx && moves[q - 1].score < score) {
                 moves[q] = moves[q - 1];
                 --q;
             }
             moves[q].move = m;
-            moves[q].score = eff_sc;
+            moves[q].score = score;
             ++k;
         }
     }
-    int playable_end = k;
-    while (playable_end > start_idx && moves[playable_end - 1].score == INT32_MIN) --playable_end;
-    good_playable_end_out = playable_end;
-    return k;
+    int good_end = k;
+    if (sort_limit < gen::GOOD_QUIET_THRESHOLD) {
+        while (good_end > start_idx && moves[good_end - 1].score < gen::GOOD_QUIET_THRESHOLD) --good_end;
+    }
+    return good_end;
 }
 
 int partial_insertion_sort_moves(ExtMove* moves, int start_idx, int end_idx, int32_t limit) {
@@ -498,9 +476,9 @@ template void update_quiet_stats_on_tt_hit<false>(SearchContext&, Move, int, int
 template void update_quiet_stats_on_tt_hit<true>(SearchContext&, Move, int, int, uint64_t, int32_t, int);
 template int32_t get_quiet_stat_score<false>(const SearchContext&, int, int, int, int, uint64_t, int32_t);
 template int32_t get_quiet_stat_score<true>(const SearchContext&, int, int, int, int, uint64_t, int32_t);
-template int32_t get_lmr_stat_score<false>(const SearchContext&, int, int, int);
-template int32_t get_lmr_stat_score<true>(const SearchContext&, int, int, int);
+template int32_t get_lmr_stat_score<false>(const SearchContext&, int, int, int, int);
+template int32_t get_lmr_stat_score<true>(const SearchContext&, int, int, int, int);
 template void score_captures_with_tt_lazy<false>(const Position&, ExtMove*, int, Move, const SearchContext&, int);
 template void score_captures_with_tt_lazy<true>(const Position&, ExtMove*, int, Move, const SearchContext&, int);
-template int score_quiets<false>(const Position&, ExtMove*, int, int, const SearchContext&, int, Move, Move, Move, Move, Move, uint64_t, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, int&);
-template int score_quiets<true>(const Position&, ExtMove*, int, int, const SearchContext&, int, Move, Move, Move, Move, Move, uint64_t, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, int&);
+template int score_quiets<false>(const Position&, ExtMove*, int, int, const SearchContext&, int, int, Move, Move, Move, Move, Move, uint64_t, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard);
+template int score_quiets<true>(const Position&, ExtMove*, int, int, const SearchContext&, int, int, Move, Move, Move, Move, Move, uint64_t, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard);

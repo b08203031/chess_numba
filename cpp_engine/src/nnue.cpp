@@ -1949,7 +1949,7 @@ template <int HL>
     }
     const int stm = pos.side;
 
-    const uint8_t v_cur = st.valid[ply];
+    uint8_t v_cur = st.valid[ply];
     if (__builtin_expect(ply > 0 && v_cur == 0 && st.valid[ply - 1] == 3, 1)) {
         const NnueDirtyEntry& d = st.dirty[ply];
         if (__builtin_expect(d.fast_tag == 0, 1)) {
@@ -2032,6 +2032,12 @@ template <int HL>
             const int64_t dot64 = hsum_epi32_to_i64_256(_mm256_add_epi32(_mm256_add_epi32(s0, s1), _mm256_add_epi32(s2, s3)));
             return nnue_quantize_standard(dot64, bucket, st);
 #endif
+        }
+        if (d.fast_tag == uint8_t(NNUE_DIRTY_NULL_FLAG)) {
+            st.acc_slot[ply][0] = st.acc_slot[ply - 1][0];
+            st.acc_slot[ply][1] = st.acc_slot[ply - 1][1];
+            st.valid[ply] = 3;
+            v_cur = 3;
         }
     }
 

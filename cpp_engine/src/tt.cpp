@@ -2,59 +2,29 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 #include "tables_generated.h"
 
-namespace {
-
-inline void pack_tt(uint32_t key32, uint8_t depth, int16_t score, int16_t static_eval,
-                    uint8_t flag, uint8_t gen, Move best_move, bool is_pv,
-                    uint64_t& lo_out, uint64_t& hi_out) {
-    const uint16_t chk = tt_detail::compute_checksum(key32, score, static_eval, depth, flag, best_move, is_pv);
-    lo_out = uint64_t(key32) |
-             (uint64_t(uint16_t(score)) << 32) |
-             (uint64_t(uint16_t(static_eval)) << 48);
-    hi_out = uint64_t(depth) |
-             (uint64_t(flag) << 8) |
-             (uint64_t(gen) << 16) |
-             (uint64_t(is_pv ? 1u : 0u) << 24) |
-             (uint64_t(best_move) << 32) |
-             (uint64_t(chk) << 48);
-}
-
-template <bool SMP>
-inline void write_entry(TTEntry& e, uint64_t lo, uint64_t hi) {
-    tt_detail::store_u64<SMP>(&e.lo, lo);
-    tt_detail::store_u64<SMP>(&e.hi, hi);
-}
-
-}  // namespace
-
 void TranspositionTable::resize(int size_mb) {
     if (size_mb < 1) size_mb = 1;
-    const size_t max_entries = (size_t(size_mb) * 1024ULL * 1024ULL) / sizeof(TTEntry);
-    size_t num_entries = 1;
-    while ((num_entries << 1) <= max_entries) num_entries <<= 1;
-    if (num_entries < 4) num_entries = 4;
+    const size_t max_clusters = (size_t(size_mb) * 1024ULL * 1024ULL) / sizeof(TTCluster);
+    size_t num_clusters = 1;
+    while ((num_clusters << 1) <= max_clusters) num_clusters <<= 1;
+    if (num_clusters < 1) num_clusters = 1;
 
-    void* mem = ::operator new(num_entries * sizeof(TTEntry), std::align_val_t{64});
-    TTEntry* raw = static_cast<TTEntry*>(mem);
-    const uint64_t empty_lo = uint64_t(uint16_t(TT_EVAL_NONE)) << 48;
-    for (size_t i = 0; i < num_entries; ++i) {
-        raw[i].lo = empty_lo;
-        raw[i].hi = 0ULL;
-    }
-    entries_.reset(raw);
-    num_entries_ = num_entries;
-    mask_ = uint64_t((num_entries >> 2) - 1);
+    void* mem = ::operator new(num_clusters * sizeof(TTCluster), std::align_val_t{64});
+    TTCluster* raw = static_cast<TTCluster*>(mem);
+    std::memset(raw, 0, num_clusters * sizeof(TTCluster));
+    clusters_.reset(raw);
+    num_clusters_ = num_clusters;
+    mask_ = uint64_t(num_clusters - 1);
     mt_dirty_ = false;
 }
 
 void TranspositionTable::clear() {
-    const uint64_t empty_lo = uint64_t(uint16_t(TT_EVAL_NONE)) << 48;
-    for (size_t i = 0; i < num_entries_; ++i) {
-        entries_[i].lo = empty_lo;
-        entries_[i].hi = 0ULL;
+    if (clusters_ && num_clusters_ > 0) {
+        std::memset(clusters_.get(), 0, num_clusters_ * sizeof(TTCluster));
     }
     mt_dirty_ = false;
 }
@@ -73,140 +43,128 @@ template <bool SMP>
 void TranspositionTable::store(uint64_t zobrist_key, int depth, int score, int16_t static_eval,
                                int flag, Move best_move, uint8_t current_generation, bool is_pv) {
     PROF_SCOPE(PROF_TT_STORE);
-    const size_t base = size_t(((zobrist_key >> 32) & mask_) << 2);
-    const uint32_t key32 = uint32_t(zobrist_key);
+    TTCluster& c = clusters_[size_t((zobrist_key >> 32) & mask_)];
+    const uint16_t k16 = uint16_t(zobrist_key);
+    const uint8_t cur_gen5 = uint8_t(current_generation & TT_GEN_MASK);
+    const int d_clamped = depth < 0 ? 0 : (depth > 255 ? 255 : depth);
 
-    ptrdiff_t empty_idx = -1;
-    size_t replace_idx = base;
+    uint32_t match_mask = tt_detail::match_keys(c.key16, k16);
+    while (match_mask) {
+        const int idx = __builtin_ctz(match_mask) >> 1;
+        match_mask &= ~(3u << (idx * 2));
+        const uint64_t raw = tt_detail::load_u64<SMP>(&c.data[idx]);
+        const uint8_t gb = uint8_t(raw >> 56);
+        const uint8_t e_flag = uint8_t(gb & 3u);
+        if (e_flag == TT_FLAG_NONE) continue;
+
+        const uint8_t e_depth = uint8_t(raw >> 48);
+        const uint8_t e_gen5 = uint8_t(gb >> TT_GEN_SHIFT);
+        const int16_t e_score = int16_t(uint16_t(raw >> 16));
+        const int16_t e_se = int16_t(uint16_t(raw >> 32));
+        const Move e_bm = Move(raw & 0xFFFFu);
+        const bool e_pv = (gb & TT_PV_BIT) != 0;
+
+        const Move final_bm = (best_move == 0) ? e_bm : best_move;
+        const bool replace = (flag == TT_FLAG_EXACT && (d_clamped > 0 || e_depth == 0)) ||
+                             e_gen5 != cur_gen5 ||
+                             (d_clamped + (is_pv ? 2 : 0) > int(e_depth) + (e_pv ? 2 : 0) - 4);
+        if (replace) {
+            const int16_t se_i16 = (static_eval != TT_EVAL_NONE) ? static_eval : e_se;
+            const uint64_t nraw = tt_detail::pack_entry_u64(
+                uint8_t(d_clamped), int16_t(score), se_i16, uint8_t(flag), cur_gen5, final_bm, is_pv);
+            tt_detail::store_u64<SMP>(&c.data[idx], nraw);
+        } else {
+            int16_t new_se = e_se;
+            uint8_t new_depth = e_depth;
+            Move new_bm = e_bm;
+            bool updated = false;
+            if (static_eval != TT_EVAL_NONE && e_se == TT_EVAL_NONE) {
+                new_se = static_eval;
+                updated = true;
+            }
+            if (best_move != 0 && flag != TT_FLAG_ALPHA &&
+                (e_bm == 0 || (d_clamped > 0 && e_flag == TT_FLAG_ALPHA)) && new_bm != best_move) {
+                new_bm = best_move;
+                updated = true;
+            }
+            if (e_depth >= 8 && e_flag != TT_FLAG_EXACT && std::abs(int32_t(e_score)) >= gen::MATE_IN_MAX_PLY) {
+                const uint8_t aged_depth = uint8_t(e_depth - 1);
+                if (aged_depth != new_depth) {
+                    new_depth = aged_depth;
+                    updated = true;
+                }
+            }
+            if (updated) {
+                const uint64_t nraw = tt_detail::pack_entry_u64(
+                    new_depth, e_score, new_se, e_flag, e_gen5, new_bm, e_pv);
+                tt_detail::store_u64<SMP>(&c.data[idx], nraw);
+            }
+        }
+        return;
+    }
+
+    size_t dst = 0;
     int min_val = 999999;
-
-    for (size_t i = 0; i < 4; ++i) {
-        const size_t idx = base + i;
-        const uint64_t lo = tt_detail::load_u64<SMP>(&entries_[idx].lo);
-        const uint64_t hi = tt_detail::load_u64<SMP>(&entries_[idx].hi);
-        const uint8_t e_flag_raw = uint8_t((hi >> 8) & 0xFFu);
-        if (e_flag_raw == TT_FLAG_NONE) {
-            if (empty_idx < 0) empty_idx = ptrdiff_t(idx);
-            continue;
+    for (size_t i = 0; i < TT_CLUSTER_SIZE; ++i) {
+        const uint64_t raw = tt_detail::load_u64<SMP>(&c.data[i]);
+        const uint8_t gb = uint8_t(raw >> 56);
+        if ((gb & 3u) == TT_FLAG_NONE) {
+            dst = i;
+            break;
         }
-        if (uint32_t(lo) == key32) {
-            uint8_t e_flag = e_flag_raw;
-            uint8_t e_depth = uint8_t(hi & 0xFFu);
-            uint8_t e_gen = uint8_t((hi >> 16) & 0xFFu);
-            int16_t e_score = int16_t(uint16_t((lo >> 32) & 0xFFFFu));
-            int16_t e_se = int16_t(uint16_t(lo >> 48));
-            Move e_bm = Move((hi >> 32) & 0xFFFFu);
-            bool e_pv = ((hi >> 24) & 0xFFu) != 0;
-            const bool e_valid = SMP ? tt_detail::verify_tt(lo, hi, key32, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv)
-                                     : true;
-            Move final_bm = best_move;
-            bool replace = true;
-            if (e_valid) {
-                final_bm = best_move == 0 ? e_bm : best_move;
-                replace = (flag == TT_FLAG_EXACT && (depth > 0 || e_depth == 0)) ||
-                          e_gen != current_generation ||
-                          (depth + (is_pv ? 2 : 0) > int(e_depth) + (e_pv ? 2 : 0) - 4);
-            }
-            if (replace) {
-                const int16_t se_i16 = static_eval != TT_EVAL_NONE ? static_eval : (e_valid ? e_se : TT_EVAL_NONE);
-                uint64_t nlo = 0, nhi = 0;
-                pack_tt(key32, uint8_t(depth), int16_t(score), se_i16, uint8_t(flag),
-                        current_generation, final_bm, is_pv, nlo, nhi);
-                write_entry<SMP>(entries_[idx], nlo, nhi);
-            } else {
-                int16_t new_se = e_se;
-                uint8_t new_depth = e_depth;
-                Move new_bm = e_bm;
-                bool updated = false;
-                if (static_eval != TT_EVAL_NONE && e_se == TT_EVAL_NONE) {
-                    new_se = static_eval;
-                    updated = true;
-                }
-                if (best_move != 0 && flag != TT_FLAG_ALPHA &&
-                    (e_bm == 0 || (depth > 0 && e_flag == TT_FLAG_ALPHA)) && new_bm != best_move) {
-                    new_bm = best_move;
-                    updated = true;
-                }
-                if (e_depth >= 8 && e_flag != TT_FLAG_EXACT && std::abs(int32_t(e_score)) >= gen::MATE_IN_MAX_PLY) {
-                    const uint8_t aged_depth = uint8_t(e_depth - 1);
-                    if (aged_depth != new_depth) {
-                        new_depth = aged_depth;
-                        updated = true;
-                    }
-                }
-                if (updated) {
-                    uint64_t nlo = 0, nhi = 0;
-                    pack_tt(key32, new_depth, e_score, new_se, e_flag, e_gen, new_bm, e_pv, nlo, nhi);
-                    write_entry<SMP>(entries_[idx], nlo, nhi);
-                }
-            }
-            return;
-        }
-        if (empty_idx < 0) {
-            const int e_depth_i = int(hi & 0xFFu);
-            const int e_gen_i = int((hi >> 16) & 0xFFu);
-            const bool e_pv_b = ((hi >> 24) & 0xFFu) != 0;
-            const int age = std::min(15, (int(current_generation) - e_gen_i + 256) & 255);
-            const int rv = e_depth_i + (e_pv_b ? 2 : 0) - age * 8;
-            if (rv < min_val) {
-                min_val = rv;
-                replace_idx = idx;
-            }
+        const int e_depth_i = int(uint8_t(raw >> 48));
+        const int e_gen_i = int(gb >> TT_GEN_SHIFT);
+        const bool e_pv_b = (gb & TT_PV_BIT) != 0;
+        const int age = std::min(15, (int(cur_gen5) - e_gen_i) & int(TT_GEN_MASK));
+        const int rv = e_depth_i + (e_pv_b ? 2 : 0) - age * 8;
+        if (rv < min_val) {
+            min_val = rv;
+            dst = i;
         }
     }
 
-    const size_t dst = empty_idx >= 0 ? size_t(empty_idx) : replace_idx;
-    uint64_t nlo = 0, nhi = 0;
-    pack_tt(key32, uint8_t(depth), int16_t(score), static_eval, uint8_t(flag),
-            current_generation, best_move, is_pv, nlo, nhi);
-    write_entry<SMP>(entries_[dst], nlo, nhi);
+    const uint64_t nraw = tt_detail::pack_entry_u64(
+        uint8_t(d_clamped), int16_t(score), static_eval, uint8_t(flag), cur_gen5, best_move, is_pv);
+    tt_detail::store_u64<SMP>(&c.data[dst], nraw);
+    tt_detail::store_u16<SMP>(&c.key16[dst], k16);
 }
 
 template <bool SMP>
 void TranspositionTable::penalize(uint64_t zobrist_key, int penalty) {
-    const size_t base = size_t(((zobrist_key >> 32) & mask_) << 2);
-    const uint32_t key32 = uint32_t(zobrist_key);
-    for (size_t i = 0; i < 4; ++i) {
-        const size_t idx = base + i;
-        const uint64_t lo = tt_detail::load_u64<SMP>(&entries_[idx].lo);
-        if (uint32_t(lo) == key32) {
-            const uint64_t hi = tt_detail::load_u64<SMP>(&entries_[idx].hi);
-            const uint8_t e_flag_raw = uint8_t((hi >> 8) & 0xFFu);
-            if (e_flag_raw == TT_FLAG_NONE) continue;
-            uint8_t e_flag = e_flag_raw;
-            uint8_t e_depth = uint8_t(hi & 0xFFu);
-            uint8_t e_gen = uint8_t((hi >> 16) & 0xFFu);
-            int16_t e_score = int16_t(uint16_t((lo >> 32) & 0xFFFFu));
-            int16_t e_se = int16_t(uint16_t(lo >> 48));
-            Move e_bm = Move((hi >> 32) & 0xFFFFu);
-            bool e_pv = ((hi >> 24) & 0xFFu) != 0;
-            if (!SMP || tt_detail::verify_tt(lo, hi, key32, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv)) {
-                const uint8_t new_depth = uint8_t(std::max(0, int(e_depth) - penalty));
-                if (new_depth != e_depth) {
-                    uint64_t nlo = 0, nhi = 0;
-                    pack_tt(key32, new_depth, e_score, e_se, e_flag, e_gen, e_bm, e_pv, nlo, nhi);
-                    write_entry<SMP>(entries_[idx], nlo, nhi);
-                }
-            }
-            break;
+    TTCluster& c = clusters_[size_t((zobrist_key >> 32) & mask_)];
+    const uint16_t k16 = uint16_t(zobrist_key);
+    uint32_t match_mask = tt_detail::match_keys(c.key16, k16);
+    while (match_mask) {
+        const int idx = __builtin_ctz(match_mask) >> 1;
+        match_mask &= ~(3u << (idx * 2));
+        const uint64_t raw = tt_detail::load_u64<SMP>(&c.data[idx]);
+        const uint8_t gb = uint8_t(raw >> 56);
+        const uint8_t e_flag = uint8_t(gb & 3u);
+        if (e_flag == TT_FLAG_NONE) continue;
+        const uint8_t e_depth = uint8_t(raw >> 48);
+        const uint8_t new_depth = uint8_t(std::max(0, int(e_depth) - penalty));
+        if (new_depth != e_depth) {
+            const uint64_t nraw = (raw & ~(uint64_t(0xFFu) << 48)) | (uint64_t(new_depth) << 48);
+            tt_detail::store_u64<SMP>(&c.data[idx], nraw);
         }
+        break;
     }
 }
 
 int TranspositionTable::hashfull(uint8_t current_generation) const {
-    const size_t scan_buckets = std::min(size_t(1000), num_entries_ >> 2);
-    if (scan_buckets == 0) return 0;
+    const size_t scan_clusters = std::min(size_t(1000), num_clusters_);
+    if (scan_clusters == 0) return 0;
+    const uint8_t cur_gen5 = uint8_t(current_generation & TT_GEN_MASK);
     size_t cnt = 0;
-    for (size_t i = 0; i < scan_buckets; ++i) {
-        const size_t base = i << 2;
-        for (size_t j = 0; j < 4; ++j) {
-            const uint64_t hi = tt_detail::load_u64<true>(&entries_[base + j].hi);
-            const uint8_t flag = uint8_t((hi >> 8) & 0xFFu);
-            const uint8_t gen_u = uint8_t((hi >> 16) & 0xFFu);
-            if (flag != TT_FLAG_NONE && gen_u == current_generation) ++cnt;
+    for (size_t i = 0; i < scan_clusters; ++i) {
+        const TTCluster& c = clusters_[i];
+        for (size_t j = 0; j < TT_CLUSTER_SIZE; ++j) {
+            const uint64_t raw = tt_detail::load_u64<true>(&c.data[j]);
+            const uint8_t gb = uint8_t(raw >> 56);
+            if ((gb & 3u) != TT_FLAG_NONE && (gb >> TT_GEN_SHIFT) == cur_gen5) ++cnt;
         }
     }
-    return int((cnt * 1000) / (scan_buckets << 2));
+    return int((cnt * 1000) / (scan_clusters * TT_CLUSTER_SIZE));
 }
 
 template void TranspositionTable::store<false>(uint64_t, int, int, int16_t, int, Move, uint8_t, bool);

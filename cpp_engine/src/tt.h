@@ -1,9 +1,14 @@
-// 4-way associative Transposition Table with lockless 16-bit XOR checksum (port of transposition_table.py).
+// 6-way associative 64B cache-line-aligned SIMD SOA Transposition Table.
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <new>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #include "profiler.h"
 #include "types.h"
@@ -13,46 +18,86 @@ constexpr uint8_t TT_FLAG_EXACT = 1;
 constexpr uint8_t TT_FLAG_ALPHA = 2;
 constexpr uint8_t TT_FLAG_BETA = 3;
 constexpr int16_t TT_EVAL_NONE = 32767;
+constexpr uint8_t TT_PV_BIT = 0x04u;
+constexpr uint8_t TT_GEN_SHIFT = 3u;
+constexpr uint8_t TT_GEN_MASK = 0x1Fu;  // 5-bit generation (0..31)
+constexpr size_t TT_CLUSTER_SIZE = 6;
 
-struct TTEntry {
-    uint64_t lo;
-    uint64_t hi;
+struct alignas(8) TTEntryData {
+    Move move16;         // 2B (bytes 0..1)
+    int16_t value16;     // 2B (bytes 2..3)
+    int16_t eval16;      // 2B (bytes 4..5, TT_EVAL_NONE = 32767)
+    uint8_t depth8;      // 1B (byte 6)
+    uint8_t gen_bound8;  // 1B (byte 7): bits 0..1 = flag (0..3), bit 2 = is_pv, bits 3..7 = 5-bit gen (0..31)
 };
-static_assert(sizeof(TTEntry) == 16, "TTEntry must be 16 bytes");
+static_assert(sizeof(TTEntryData) == 8 && alignof(TTEntryData) <= 8, "TTEntryData must be 8 bytes");
+
+struct alignas(64) TTCluster {
+    uint16_t key16[6];   // 12B (offsets 0..11) — ALL 6 keys matched in ONE SSE2 _mm_cmpeq_epi16!
+    uint32_t pad_;       // 4B  (offsets 12..15) — makes data[0..5] 8-byte aligned!
+    TTEntryData data[6]; // 48B (offsets 16..63) — EACH entry is an 8B-aligned single atomic movq!
+};
+static_assert(sizeof(TTCluster) == 64, "TTCluster must be 64 bytes");
+static_assert(alignof(TTCluster) == 64, "TTCluster must be 64-byte aligned");
+static_assert(offsetof(TTCluster, data) == 16, "TTCluster::data must start at offset 16");
 
 namespace tt_detail {
 
+#if defined(__GNUC__) || defined(__clang__)
+using u64_alias_t = uint64_t __attribute__((__may_alias__));
+#else
+using u64_alias_t = uint64_t;
+#endif
+
 template <bool SMP>
-inline uint64_t load_u64(const uint64_t* p) {
-    if constexpr (SMP) return __atomic_load_n(p, __ATOMIC_RELAXED);
-    else return *p;
+inline uint64_t load_u64(const TTEntryData* p) {
+    if constexpr (SMP) {
+        return __atomic_load_n(reinterpret_cast<const u64_alias_t*>(p), __ATOMIC_RELAXED);
+    } else {
+        uint64_t v = 0;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+    }
 }
 
 template <bool SMP>
-inline void store_u64(uint64_t* p, uint64_t v) {
+inline void store_u64(TTEntryData* p, uint64_t v) {
+    if constexpr (SMP) {
+        __atomic_store_n(reinterpret_cast<u64_alias_t*>(p), v, __ATOMIC_RELAXED);
+    } else {
+        std::memcpy(p, &v, sizeof(v));
+    }
+}
+
+template <bool SMP>
+inline void store_u16(uint16_t* p, uint16_t v) {
     if constexpr (SMP) __atomic_store_n(p, v, __ATOMIC_RELAXED);
     else *p = v;
 }
 
-inline uint16_t compute_checksum(uint32_t key32, int16_t score, int16_t static_eval,
-                                 uint8_t depth, uint8_t flag, Move best_move, bool is_pv) {
-    const uint16_t k_fold = uint16_t(key32 & 0xFFFFu) ^ uint16_t(key32 >> 16);
-    const uint16_t df_u16 = uint16_t(depth) | (uint16_t(flag) << 8);
-    const uint16_t pv_u16 = is_pv ? 1u : 0u;
-    return uint16_t(k_fold ^ uint16_t(score) ^ uint16_t(static_eval) ^ df_u16 ^ best_move ^ pv_u16 ^ 0x9E37u);
+inline uint32_t match_keys(const uint16_t* keys_ptr, uint16_t k16) {
+#if defined(__SSE2__)
+    const __m128i keys = _mm_load_si128(reinterpret_cast<const __m128i*>(keys_ptr));
+    const __m128i target = _mm_set1_epi16(int16_t(k16));
+    return uint32_t(_mm_movemask_epi8(_mm_cmpeq_epi16(keys, target))) & 0x0FFFu;
+#else
+    uint32_t mask = 0;
+    for (int i = 0; i < int(TT_CLUSTER_SIZE); ++i) {
+        if (keys_ptr[i] == k16) mask |= (3u << (i * 2));
+    }
+    return mask;
+#endif
 }
 
-inline bool verify_tt(uint64_t lo, uint64_t hi, uint32_t key32, uint8_t& flag, uint8_t& depth,
-                      int16_t& score, int16_t& static_eval, uint8_t& gen, Move& best_move, bool& is_pv) {
-    score = int16_t(uint16_t((lo >> 32) & 0xFFFFu));
-    static_eval = int16_t(uint16_t(lo >> 48));
-    depth = uint8_t(hi & 0xFFu);
-    flag = uint8_t((hi >> 8) & 0xFFu);
-    gen = uint8_t((hi >> 16) & 0xFFu);
-    is_pv = ((hi >> 24) & 0xFFu) != 0;
-    best_move = Move((hi >> 32) & 0xFFFFu);
-    const uint16_t chk = uint16_t(hi >> 48);
-    return flag <= TT_FLAG_BETA && chk == compute_checksum(key32, score, static_eval, depth, flag, best_move, is_pv);
+inline uint64_t pack_entry_u64(uint8_t depth, int16_t score, int16_t static_eval,
+                               uint8_t flag, uint8_t gen5, Move best_move, bool is_pv) {
+    const uint8_t gen_bound = uint8_t((flag & 3u) | (is_pv ? TT_PV_BIT : 0u) |
+                                      ((gen5 & TT_GEN_MASK) << TT_GEN_SHIFT));
+    return uint64_t(best_move) |
+           (uint64_t(uint16_t(score)) << 16) |
+           (uint64_t(uint16_t(static_eval)) << 32) |
+           (uint64_t(depth) << 48) |
+           (uint64_t(gen_bound) << 56);
 }
 
 }  // namespace tt_detail
@@ -66,51 +111,47 @@ public:
     void resize(int size_mb);
     void clear();
 
-    size_t size() const { return num_entries_; }
+    size_t size() const { return num_clusters_ * TT_CLUSTER_SIZE; }
     bool is_mt_dirty() const { return mt_dirty_; }
     void mark_mt_dirty() { mt_dirty_ = true; }
 
     inline void prefetch(uint64_t zobrist_key) const {
-        const size_t base = size_t(((zobrist_key >> 32) & mask_) << 2);
-        __builtin_prefetch(&entries_[base], 0, 3);
+        const size_t idx = size_t((zobrist_key >> 32) & mask_);
+        __builtin_prefetch(&clusters_[idx], 0, 3);
     }
 
     template <bool SMP = true>
     inline bool probe(uint64_t zobrist_key, uint8_t& flag, int32_t& depth, int32_t& score,
                       int16_t& static_eval, bool& is_pv, Move& best_move) const {
         PROF_SCOPE(PROF_TT_PROBE);
-        const size_t base = size_t(((zobrist_key >> 32) & mask_) << 2);
-        const uint32_t key32 = uint32_t(zobrist_key);
-        for (size_t i = 0; i < 4; ++i) {
-            const uint64_t lo = tt_detail::load_u64<SMP>(&entries_[base + i].lo);
-            if (__builtin_expect(uint32_t(lo) == key32, 0)) {
-                const uint64_t hi = tt_detail::load_u64<SMP>(&entries_[base + i].hi);
-                const uint8_t e_flag_raw = uint8_t((hi >> 8) & 0xFFu);
-                if (e_flag_raw == TT_FLAG_NONE) continue;
-                if constexpr (SMP) {
-                    uint8_t e_flag = 0, e_depth = 0, e_gen = 0;
-                    int16_t e_score = 0, e_se = TT_EVAL_NONE;
-                    Move e_bm = 0;
-                    bool e_pv = false;
-                    if (!tt_detail::verify_tt(lo, hi, key32, e_flag, e_depth, e_score, e_se, e_gen, e_bm, e_pv))
-                        break;
-                    flag = e_flag;
-                    depth = int32_t(e_depth);
-                    score = int32_t(e_score);
-                    static_eval = e_se;
-                    is_pv = e_pv;
-                    best_move = e_bm;
-                } else {
-                    flag = e_flag_raw;
-                    depth = int32_t(uint8_t(hi & 0xFFu));
-                    score = int32_t(int16_t(uint16_t((lo >> 32) & 0xFFFFu)));
-                    static_eval = int16_t(uint16_t(lo >> 48));
-                    is_pv = ((hi >> 24) & 0xFFu) != 0;
-                    best_move = Move((hi >> 32) & 0xFFFFu);
-                }
+        const TTCluster& c = clusters_[size_t((zobrist_key >> 32) & mask_)];
+        const uint16_t k16 = uint16_t(zobrist_key);
+        uint32_t match_mask = tt_detail::match_keys(c.key16, k16);
+        if (__builtin_expect(match_mask == 0, 1)) {
+            flag = TT_FLAG_NONE;
+            depth = 0;
+            score = 0;
+            static_eval = TT_EVAL_NONE;
+            is_pv = false;
+            best_move = 0;
+            return false;
+        }
+        do {
+            const int idx = __builtin_ctz(match_mask) >> 1;
+            match_mask &= ~(3u << (idx * 2));
+            const uint64_t raw = tt_detail::load_u64<SMP>(&c.data[idx]);
+            const uint8_t gb = uint8_t(raw >> 56);
+            const uint8_t e_flag = uint8_t(gb & 3u);
+            if (__builtin_expect(e_flag != TT_FLAG_NONE, 1)) {
+                best_move = Move(raw & 0xFFFFu);
+                score = int32_t(int16_t(uint16_t(raw >> 16)));
+                static_eval = int16_t(uint16_t(raw >> 32));
+                depth = int32_t(uint8_t(raw >> 48));
+                flag = e_flag;
+                is_pv = (gb & TT_PV_BIT) != 0;
                 return true;
             }
-        }
+        } while (match_mask);
         flag = TT_FLAG_NONE;
         depth = 0;
         score = 0;
@@ -133,13 +174,13 @@ public:
 
 private:
     struct AlignedDeleter {
-        void operator()(TTEntry* p) const noexcept {
+        void operator()(TTCluster* p) const noexcept {
             if (p) ::operator delete(p, std::align_val_t{64});
         }
     };
 
-    std::unique_ptr<TTEntry[], AlignedDeleter> entries_;
-    size_t num_entries_ = 0;
-    uint64_t mask_ = 0;  // (num_entries >> 2) - 1
+    std::unique_ptr<TTCluster[], AlignedDeleter> clusters_;
+    size_t num_clusters_ = 0;
+    uint64_t mask_ = 0;  // num_clusters_ - 1
     bool mt_dirty_ = false;
 };

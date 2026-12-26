@@ -36,13 +36,14 @@ inline int32_t trunc_div_pow2_i32(int64_t x, int k) {
 }
 
 struct SearchFastDivTables {
-    FastDiv64 allnode[MAX_PLY];
+    uint64_t allnode_mul[MAX_PLY];
     FastDiv64 failhigh[MAX_PLY];
 
     SearchFastDivTables() {
         for (int d = 0; d < MAX_PLY; ++d) {
-            allnode[d] = FastDiv64::make(int64_t(gen::LMR_ALLNODE_SCALE_DENOM_BASE) * d +
-                                         gen::LMR_ALLNODE_SCALE_DENOM_OFFSET);
+            const uint64_t den = uint64_t(gen::LMR_ALLNODE_SCALE_DENOM_BASE) * uint64_t(d) +
+                                 uint64_t(gen::LMR_ALLNODE_SCALE_DENOM_OFFSET);
+            allnode_mul[d] = ((uint64_t(gen::LMR_ALLNODE_SCALE_NUM) << 40) + den - 1ULL) / den;
             failhigh[d] = FastDiv64::make(int64_t(d) + 1);
         }
     }
@@ -53,22 +54,37 @@ const SearchFastDivTables& search_fast_divs() {
     return t;
 }
 
+inline int32_t lookup_lmr_table(const SearchContext& ctx, int depth, int move_count, bool improving) {
+    const int d = depth < 0 ? 0 : (depth > 63 ? 63 : depth);
+    const int mc = move_count < 0 ? 0 : (move_count > 63 ? 63 : move_count);
+    return ctx.lmr_table[improving ? 1 : 0][d][mc];
+}
+
 inline int32_t fast_lmr_dyn_div(const SearchContext& ctx, int depth, int64_t num) {
     if (__builtin_expect(depth >= 0 && depth < MAX_PLY, 1)) {
-        const FastDiv64& fd = ctx.lmr_dyn_div[depth];
-        if (__builtin_expect(fd.valid(), 1)) return int32_t(fd.apply(num));
+        const uint32_t mul = ctx.lmr_dyn_mul[depth];
+        const uint64_t s = uint64_t(num >> 63);
+        const uint64_t u = (uint64_t(num) ^ s) - s;
+        if (__builtin_expect(mul != 0u && u < (1ULL << 24), 1)) {
+            const uint64_t q = (u * uint64_t(mul)) >> 42;
+            return int32_t((q ^ s) - s);
+        }
     }
     const int64_t dyn_div = gen::LMR_STAT_SCORE_DIV +
                             std::max(0, depth - gen::LMR_DIVISOR_MIN_DEPTH) * int64_t(ctx.tune[TUNE_LMR_DIV_STEP]);
     return int32_t(num / dyn_div);
 }
 
-inline int32_t fast_allnode_div(int depth, int64_t num) {
-    if (__builtin_expect(depth >= 0 && depth < MAX_PLY, 1)) {
-        const FastDiv64& fd = search_fast_divs().allnode[depth];
-        if (__builtin_expect(fd.valid(), 1)) return int32_t(fd.apply(num));
+inline int32_t fast_allnode_term(int depth, int32_t r) {
+    if (__builtin_expect(depth >= 0 && depth < MAX_PLY && r > -50000 && r < 50000, 1)) {
+        const int64_t r64 = r;
+        const uint64_t s = uint64_t(r64 >> 63);
+        const uint64_t u = (uint64_t(r64) ^ s) - s;
+        const uint64_t q = (u * search_fast_divs().allnode_mul[depth]) >> 40;
+        return int32_t((q ^ s) - s);
     }
-    return int32_t(num / (int64_t(gen::LMR_ALLNODE_SCALE_DENOM_BASE) * depth + gen::LMR_ALLNODE_SCALE_DENOM_OFFSET));
+    return int32_t((int64_t(r) * gen::LMR_ALLNODE_SCALE_NUM) /
+                   (int64_t(gen::LMR_ALLNODE_SCALE_DENOM_BASE) * depth + gen::LMR_ALLNODE_SCALE_DENOM_OFFSET));
 }
 
 inline int32_t fast_failhigh_div(int depth, int64_t num) {
@@ -147,14 +163,15 @@ inline void prefetch_correction_history(const Position& pos, const SearchContext
     if (ply >= 2) {
         const auto& s1 = ctx.search_stack[ply - 1];
         if (s1.move != 0 && s1.piece != -1) {
-            const size_t p_prev = size_t((s1.piece << 6) | move_to(s1.move));
-            const auto& s2 = ctx.search_stack[ply - 2];
-            if (s2.move != 0 && s2.piece != -1)
-                __builtin_prefetch(&ctx.cont_corr_ptr[size_t((s2.piece << 6) | move_to(s2.move)) * 768ULL + p_prev], 0, 1);
-            if (ply >= 4) {
-                const auto& s4 = ctx.search_stack[ply - 4];
-                if (s4.move != 0 && s4.piece != -1)
-                    __builtin_prefetch(&ctx.cont_corr_ptr[size_t((s4.piece << 6) | move_to(s4.move)) * 768ULL + p_prev], 0, 1);
+            const int s1_rel = s1.piece >= 6 ? s1.piece - 6 : s1.piece;
+            const size_t p_prev = size_t((s1_rel << 6) | move_to(s1.move));
+            const int16_t* s2_row = ctx.cont_corr_ptrs[ply - 2];
+            if (s2_row != nullptr)
+                __builtin_prefetch(&s2_row[p_prev], 0, 1);
+            if (ply >= 4 && ctx.cont_corr_ptrs[ply - 3] != nullptr) {
+                const int16_t* s4_row = ctx.cont_corr_ptrs[ply - 4];
+                if (s4_row != nullptr)
+                    __builtin_prefetch(&s4_row[p_prev], 0, 1);
             }
         }
     }
@@ -178,17 +195,18 @@ int32_t apply_correction_history(const Position& pos, const SearchContext& ctx, 
     if (ply > 0) {
         const auto& s1 = ctx.search_stack[ply - 1];
         if (s1.move != 0 && s1.piece != -1) {
-            const size_t p_prev = size_t((s1.piece << 6) | move_to(s1.move));
+            const int s1_rel = s1.piece >= 6 ? s1.piece - 6 : s1.piece;
+            const size_t p_prev = size_t((s1_rel << 6) | move_to(s1.move));
             int64_t val2 = 0, val4 = 0;
             if (ply >= 2) {
-                const auto& s2 = ctx.search_stack[ply - 2];
-                if (s2.move != 0 && s2.piece != -1)
-                    val2 = ctx.cont_corr_ptr[size_t((s2.piece << 6) | move_to(s2.move)) * 768ULL + p_prev];
+                const int16_t* s2_row = ctx.cont_corr_ptrs[ply - 2];
+                if (s2_row != nullptr)
+                    val2 = hload<SMP>(&s2_row[p_prev]);
             }
-            if (ply >= 4) {
-                const auto& s4 = ctx.search_stack[ply - 4];
-                if (s4.move != 0 && s4.piece != -1)
-                    val4 = ctx.cont_corr_ptr[size_t((s4.piece << 6) | move_to(s4.move)) * 768ULL + p_prev];
+            if (ply >= 4 && ctx.cont_corr_ptrs[ply - 3] != nullptr) {
+                const int16_t* s4_row = ctx.cont_corr_ptrs[ply - 4];
+                if (s4_row != nullptr)
+                    val4 = hload<SMP>(&s4_row[p_prev]);
             }
             cntcv = int64_t(gen::CORRECTION_CNTCV_WEIGHT) * (val2 + val4);
         }
@@ -313,6 +331,22 @@ inline void ensure_their_pin_and_check(const Position& pos, NodeState& ns) {
     } else if (!ns.their_pin_ready) {
         ensure_their_pin(pos, ns);
     }
+}
+
+inline bool is_pseudo_legal_quiet(const Position& pos, Move m) {
+    if (m == 0) return false;
+    const int flag = move_flag(m);
+    if (flag == FLAG_PROMOTION || flag == FLAG_EN_PASSANT) return false;
+    if (pos.occ[pos.side ^ 1] & sq_bb(move_to(m))) return false;
+    return is_pseudo_legal(pos, m);
+}
+
+inline bool is_qs_pseudo_legal_tactical(const Position& pos, Move m) {
+    if (m == 0) return false;
+    const int flag = move_flag(m);
+    const bool is_cap = flag == FLAG_EN_PASSANT || (pos.occ[pos.side ^ 1] & sq_bb(move_to(m))) != 0;
+    if (!is_cap && !(flag == FLAG_PROMOTION && move_promo(m) == PROMO_QUEEN)) return false;
+    return is_pseudo_legal(pos, m);
 }
 
 inline bool is_special_move_legal(const Position& pos, int from_sq, int to_sq, int flag,
@@ -488,11 +522,11 @@ template <bool SMP, bool NNUE>
             ctx.eval_ctx.prefetch(pos.key, pos.pawn_key);
         const Move sv_m = ss.move;
         const int8_t sv_p = ss.piece;
-        ss.move = move;
-        ss.piece = int8_t(mr.moving_pt != -1 ? mr.moving_pt + (stm == BLACK ? 6 : 0) : -1);
+        int16_t* const sv_ch = ctx.cont_hist_ptrs[ply];
+        int16_t* const sv_cc = ctx.cont_corr_ptrs[ply];
+        ctx.set_stack_move(ply, move, int8_t(mr.moving_pt != -1 ? mr.moving_pt + (stm == BLACK ? 6 : 0) : -1));
         const int32_t child_sc = quiescence_search<SMP, NNUE>(pos, -beta, -alpha, ply + 1, ctx, q_ply + 1, is_pv, moves_row + move_count);
-        ss.move = sv_m;
-        ss.piece = sv_p;
+        ctx.restore_stack_move(ply, sv_m, sv_p, sv_ch, sv_cc);
         pos.unmake_move<!NNUE>(move, u);
         if (stopped(ctx)) return 0;
         const int32_t sc = -child_sc;
@@ -531,10 +565,6 @@ int32_t quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
         const bool chk = in_check_hint >= 0 ? (in_check_hint != 0) : in_check(pos);
         in_check_hint = chk ? 1 : 0;
         if (!chk) return 0;
-    }
-    if (ply > 0 && alpha < 0 && hm >= 3 && has_upcoming_repetition(pos, pos.key, hm, ply, ctx)) {
-        alpha = 0;
-        if (alpha >= beta) return 0;
     }
 
     const uint64_t tt_key = get_tt_key(pos.key, hm);
@@ -601,17 +631,26 @@ int32_t quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
     }
     alpha = std::max(alpha, best_eval);
 
-    ExtMove* moves = moves_row;
-    const int move_count = generate_captures(pos, moves);
     const int stm = pos.side, opp = stm ^ 1;
-    if (move_count == 0) {
-        if (is_qs_stalemate(pos, stm)) best_eval = 0;
-        ctx.tt->store<SMP>(tt_key, 0, score_to_tt(best_eval, ply), int16_t(stand_pat), TT_FLAG_ALPHA, 0,
-                              ctx.tt_generation, tt_is_pv);
-        return best_eval;
+    const Move qs_tt_move = (tt_flag != TT_FLAG_NONE && is_qs_pseudo_legal_tactical(pos, tt_bm)) ? tt_bm : 0;
+    ExtMove* moves = moves_row;
+    int move_count = 0;
+    bool gen_done = false;
+    if (qs_tt_move != 0) {
+        moves[0].move = qs_tt_move;
+        moves[0].score = gen::SCORE_TT_MOVE;
+        move_count = 1;
+    } else {
+        move_count = generate_captures(pos, moves);
+        gen_done = true;
+        if (move_count == 0) {
+            if (is_qs_stalemate(pos, stm)) best_eval = 0;
+            ctx.tt->store<SMP>(tt_key, 0, score_to_tt(best_eval, ply), int16_t(stand_pat), TT_FLAG_ALPHA, 0,
+                                  ctx.tt_generation, tt_is_pv);
+            return best_eval;
+        }
+        if (move_count > 1) score_qs_captures_only(pos, moves, move_count, 0, ctx);
     }
-    const Move qs_tt_move = tt_flag != TT_FLAG_NONE ? tt_bm : 0;
-    if (move_count > 1) score_qs_captures_only(pos, moves, move_count, qs_tt_move, ctx);
 
     const Bitboard our_kbb = pos.pieces[stm == WHITE ? 5 : 11];
     const int our_ksq = our_kbb ? lsb(our_kbb) : 0;
@@ -622,28 +661,38 @@ int32_t quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
     int legal_seen = 0;
     UndoEntry& u = ctx.undo_stack[ply];
 
-    for (int i = 0; i < move_count; ++i) {
-        if (i + 1 < move_count && moves[i].score < gen::SCORE_TT_MOVE) {
+    for (int i = 0;; ++i) {
+        if (i >= move_count) {
+            if (gen_done) break;
+            gen_done = true;
+            move_count = generate_captures(pos, moves);
+            i = 0;
+            if (move_count == 0) break;
+            if (move_count > 1) score_qs_captures_only(pos, moves, move_count, 0, ctx);
+        }
+        if (gen_done && i + 1 < move_count) {
             int best_idx = i;
             int32_t best_sc = moves[i].score;
             for (int j = i + 1; j < move_count; ++j) {
                 if (moves[j].score > best_sc) {
                     best_sc = moves[j].score;
                     best_idx = j;
-                    if (best_sc >= gen::SCORE_TT_MOVE) break;
                 }
             }
             if (best_idx != i) std::swap(moves[i], moves[best_idx]);
         }
         const Move move = moves[i].move;
+        if (gen_done && move == qs_tt_move) continue;
         const int from_sq = move_from(move), to_sq = move_to(move), flag = move_flag(move);
         if (from_sq != our_ksq && flag != FLAG_EN_PASSANT) {
-            Bitboard& pin_us_ref = stm == WHITE ? pinned_w : pinned_b;
-            if (!pin_us_ready) {
-                pin_us_ref = pinned_pieces(pos, stm);
-                pin_us_ready = true;
+            if ((LINE_BB[our_ksq][from_sq] != 0) && !(LINE_BB[from_sq][to_sq] & our_kbb)) {
+                Bitboard& pin_us_ref = stm == WHITE ? pinned_w : pinned_b;
+                if (!pin_us_ready) {
+                    pin_us_ref = pinned_pieces(pos, stm);
+                    pin_us_ready = true;
+                }
+                if (pin_us_ref & sq_bb(from_sq)) continue;
             }
-            if ((pin_us_ref & sq_bb(from_sq)) && !(LINE_BB[from_sq][to_sq] & our_kbb)) continue;
         } else if (from_sq == our_ksq) {
             if (is_square_attacked_occ(pos, to_sq, pos.occ[2] ^ our_kbb, opp)) continue;
         } else {
@@ -732,12 +781,12 @@ int32_t quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
             ctx.eval_ctx.prefetch(pos.key, pos.pawn_key);
         const Move sv_m = ss.move;
         const int8_t sv_p = ss.piece;
-        ss.move = move;
-        ss.piece = int8_t(mr.moving_pt != -1 ? mr.moving_pt + (stm == BLACK ? 6 : 0) : -1);
+        int16_t* const sv_ch = ctx.cont_hist_ptrs[ply];
+        int16_t* const sv_cc = ctx.cont_corr_ptrs[ply];
+        ctx.set_stack_move(ply, move, int8_t(mr.moving_pt != -1 ? mr.moving_pt + (stm == BLACK ? 6 : 0) : -1));
         const int32_t child_sc = quiescence_search<SMP, NNUE>(pos, -beta, -alpha, ply + 1, ctx, q_ply + 1, is_pv,
                                                               moves_row + move_count, child_chk);
-        ss.move = sv_m;
-        ss.piece = sv_p;
+        ctx.restore_stack_move(ply, sv_m, sv_p, sv_ch, sv_cc);
         pos.unmake_move<!NNUE>(move, u);
         if (stopped(ctx)) return 0;
         const int32_t sc = -child_sc;
@@ -764,17 +813,21 @@ int32_t quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
 }
 
 template <bool SMP>
-[[gnu::noinline]] Move get_next_move(const Position& pos, SearchContext& ctx, NodeState& ns, int ply, ExtMove* moves_row) {
+[[gnu::noinline]] Move get_next_move(const Position& pos, SearchContext& ctx, NodeState& ns, int ply,
+                                     ExtMove* moves_row, bool skip_quiets) {
     ExtMove* moves = moves_row;
+    const Move skip_k1 = ns.in_check ? 0 : ns.killer_1;
+    const Move skip_k2 = ns.in_check ? 0 : ns.killer_2;
+    const Move skip_cm = ns.in_check ? 0 : ns.counter_move;
 
-    while (ns.mp_stage < gen::STAGE_DONE) {
-        if (ns.mp_stage == gen::STAGE_TT_MOVE) {
+    while (ns.mp_stage < MP_DONE) {
+        if (ns.mp_stage == MP_TT_MOVE) {
             Move mv = 0;
             if (ns.tt_move != 0 && ns.tt_move != ns.excluded_move && is_pseudo_legal(pos, ns.tt_move))
                 mv = ns.tt_move;
-            ns.mp_stage = gen::STAGE_GEN_CAPTURES;
+            ns.mp_stage = MP_GEN_CAPTURES;
             if (mv != 0) return mv;
-        } else if (ns.mp_stage == gen::STAGE_GEN_CAPTURES) {
+        } else if (ns.mp_stage == MP_GEN_CAPTURES) {
             if (ns.in_check) {
                 PROF_SCOPE(PROF_GEN_EVASIONS);
                 ns.mp_captures_end = int16_t(generate_evasion_captures(pos, moves, ns.checker_cnt, ns.evasion_targets));
@@ -784,19 +837,25 @@ template <bool SMP>
             }
             if (ns.mp_captures_end == 0) {
                 ns.mp_current_idx = 0;
-                ns.mp_stage = gen::STAGE_GEN_QUIETS;
+                ns.mp_stage = skip_quiets ? MP_BAD_CAPTURES : (ns.in_check ? MP_GEN_QUIETS : MP_KILLER_1);
             } else {
                 score_captures_lazy(pos, moves, 0, ns.mp_captures_end, ctx);
-                if (ns.mp_captures_end >= 2) {
-                    static_assert(gen::CAPTURE_ORDER_AGGRESSOR_MULT == 0 && gen::HISTORY_MAX_CAPTURE <= 1000000,
-                                  "captures always exceed partial sort limit");
-                    insertion_sort_moves(moves, 0, ns.mp_captures_end);
-                }
                 ns.mp_current_idx = 0;
-                ns.mp_stage = gen::STAGE_GOOD_CAPTURES;
+                ns.mp_stage = MP_GOOD_CAPTURES;
             }
-        } else if (ns.mp_stage == gen::STAGE_GOOD_CAPTURES) {
+        } else if (ns.mp_stage == MP_GOOD_CAPTURES) {
             if (ns.mp_current_idx < ns.mp_captures_end) {
+                if (ns.mp_current_idx + 1 < ns.mp_captures_end) {
+                    int best_idx = ns.mp_current_idx;
+                    int32_t best_sc = moves[best_idx].score;
+                    for (int j = best_idx + 1; j < ns.mp_captures_end; ++j) {
+                        if (moves[j].score > best_sc) {
+                            best_sc = moves[j].score;
+                            best_idx = j;
+                        }
+                    }
+                    if (best_idx != ns.mp_current_idx) std::swap(moves[ns.mp_current_idx], moves[best_idx]);
+                }
                 const Move cand = moves[ns.mp_current_idx].move;
                 const int32_t cand_sc = moves[ns.mp_current_idx].score;
                 ++ns.mp_current_idx;
@@ -827,56 +886,106 @@ template <bool SMP>
                 // Safe in-place: mp_bad_captures_count < mp_current_idx <= mp_captures_end.
                 moves[ns.mp_bad_captures_count++].move = cand;
             } else {
-                ns.mp_stage = gen::STAGE_GEN_QUIETS;
+                ns.mp_stage = skip_quiets ? MP_BAD_CAPTURES : (ns.in_check ? MP_GEN_QUIETS : MP_KILLER_1);
             }
         }
-        if (ns.mp_stage == gen::STAGE_GEN_QUIETS) {
-            const int c_end = ns.mp_captures_end;
-            if (ns.in_check) {
-                PROF_SCOPE(PROF_GEN_EVASIONS);
-                ns.mp_quiets_end = int16_t(generate_evasion_quiets(pos, moves, c_end, ns.checker_cnt, ns.evasion_targets));
+        if (ns.mp_stage == MP_KILLER_1) {
+            if (skip_quiets) {
+                ns.mp_stage = MP_BAD_CAPTURES;
+            } else if (ns.in_check) {
+                ns.mp_stage = MP_GEN_QUIETS;
             } else {
-                PROF_SCOPE(PROF_GEN_QUIETS);
-                ns.mp_quiets_end = int16_t(generate_quiets(pos, moves, c_end));
+                ns.mp_stage = MP_KILLER_2;
+                if (ns.killer_1 != 0 && ns.killer_1 != ns.tt_move && ns.killer_1 != ns.excluded_move &&
+                    is_pseudo_legal_quiet(pos, ns.killer_1))
+                    return ns.killer_1;
             }
-            const int q_cnt = ns.mp_quiets_end - c_end;
-            if (q_cnt == 0) {
-                ns.mp_current_idx = int16_t(c_end);
-                ns.mp_stage = gen::STAGE_BAD_CAPTURES;
-            } else if (q_cnt == 1 && ns.mp_bad_captures_count == 0) {
-                const Move m0 = moves[c_end].move;
-                ns.mp_good_start = int16_t(c_end);
-                ns.mp_good_end = (m0 != ns.tt_move && m0 != ns.excluded_move) ? int16_t(c_end + 1) : int16_t(c_end);
-                ns.mp_current_idx = int16_t(c_end + 1);
-                ns.mp_stage = ns.mp_good_start < ns.mp_good_end ? gen::STAGE_GOOD_QUIETS : gen::STAGE_BAD_CAPTURES;
+        }
+        if (ns.mp_stage == MP_KILLER_2) {
+            if (skip_quiets) {
+                ns.mp_stage = MP_BAD_CAPTURES;
+            } else if (ns.in_check) {
+                ns.mp_stage = MP_GEN_QUIETS;
             } else {
-                ensure_their_pin_and_check(pos, ns);
-                int good_playable_end = c_end;
-                const int bad_start = score_quiets<SMP>(pos, moves, c_end, ns.mp_quiets_end, ctx, ply,
-                                                        ns.killer_1, ns.killer_2, ns.counter_move,
-                                                        ns.tt_move, ns.excluded_move, ns.pawn_key_idx,
-                                                        ns.pinned_w, ns.pinned_b,
-                                                        ns.check_sq[KNIGHT], ns.check_sq[BISHOP], ns.check_sq[ROOK],
-                                                        ns.check_sq[QUEEN], ns.check_sq[PAWN],
-                                                        good_playable_end);
-                ns.mp_good_start = int16_t(c_end);
-                ns.mp_good_end = int16_t(good_playable_end);
-                ns.mp_current_idx = int16_t(bad_start);
-                ns.mp_stage = c_end < good_playable_end ? gen::STAGE_GOOD_QUIETS : gen::STAGE_BAD_CAPTURES;
+                ns.mp_stage = MP_COUNTER_MOVE;
+                if (ns.killer_2 != 0 && ns.killer_2 != ns.tt_move && ns.killer_2 != ns.excluded_move &&
+                    ns.killer_2 != ns.killer_1 && is_pseudo_legal_quiet(pos, ns.killer_2))
+                    return ns.killer_2;
             }
-        } else if (ns.mp_stage == gen::STAGE_GOOD_QUIETS) {
-            if (ns.mp_good_start < ns.mp_good_end) return moves[ns.mp_good_start++].move;
-            ns.mp_stage = gen::STAGE_BAD_CAPTURES;
-        } else if (ns.mp_stage == gen::STAGE_BAD_CAPTURES) {
+        }
+        if (ns.mp_stage == MP_COUNTER_MOVE) {
+            if (skip_quiets) {
+                ns.mp_stage = MP_BAD_CAPTURES;
+            } else if (ns.in_check) {
+                ns.mp_stage = MP_GEN_QUIETS;
+            } else {
+                ns.mp_stage = MP_GEN_QUIETS;
+                if (ns.counter_move != 0 && ns.counter_move != ns.tt_move &&
+                    ns.counter_move != ns.excluded_move && ns.counter_move != ns.killer_1 &&
+                    ns.counter_move != ns.killer_2 && is_pseudo_legal_quiet(pos, ns.counter_move))
+                    return ns.counter_move;
+            }
+        }
+        if (ns.mp_stage == MP_GEN_QUIETS) {
+            if (skip_quiets) {
+                ns.mp_stage = MP_BAD_CAPTURES;
+            } else {
+                const int c_end = ns.mp_captures_end;
+                if (ns.in_check) {
+                    PROF_SCOPE(PROF_GEN_EVASIONS);
+                    ns.mp_quiets_end = int16_t(generate_evasion_quiets(pos, moves, c_end, ns.checker_cnt, ns.evasion_targets));
+                } else {
+                    PROF_SCOPE(PROF_GEN_QUIETS);
+                    ns.mp_quiets_end = int16_t(generate_quiets(pos, moves, c_end));
+                }
+                const int q_cnt = ns.mp_quiets_end - c_end;
+                if (q_cnt == 0) {
+                    ns.mp_current_idx = int16_t(c_end);
+                    ns.mp_stage = MP_BAD_CAPTURES;
+                } else if (q_cnt == 1 && ns.mp_bad_captures_count == 0) {
+                    const Move m0 = moves[c_end].move;
+                    const bool ok = m0 != ns.tt_move && m0 != ns.excluded_move &&
+                                    m0 != skip_k1 && m0 != skip_k2 && m0 != skip_cm;
+                    ns.mp_good_start = int16_t(c_end);
+                    ns.mp_good_end = ok ? int16_t(c_end + 1) : int16_t(c_end);
+                    ns.mp_current_idx = int16_t(c_end + 1);
+                    ns.mp_stage = ok ? MP_GOOD_QUIETS : MP_BAD_CAPTURES;
+                } else {
+                    ensure_their_pin_and_check(pos, ns);
+                    const int good_end = score_quiets<SMP>(pos, moves, c_end, ns.mp_quiets_end, ctx, ply, ns.depth,
+                                                           skip_k1, skip_k2, skip_cm,
+                                                           ns.tt_move, ns.excluded_move, ns.pawn_key_idx,
+                                                           ns.pinned_w, ns.pinned_b,
+                                                           ns.check_sq[KNIGHT], ns.check_sq[BISHOP], ns.check_sq[ROOK],
+                                                           ns.check_sq[QUEEN], ns.check_sq[PAWN]);
+                    ns.mp_good_start = int16_t(c_end);
+                    ns.mp_good_end = int16_t(good_end);
+                    ns.mp_current_idx = int16_t(good_end);
+                    ns.mp_stage = c_end < good_end ? MP_GOOD_QUIETS : MP_BAD_CAPTURES;
+                }
+            }
+        }
+        if (ns.mp_stage == MP_GOOD_QUIETS) {
+            if (!skip_quiets && ns.mp_good_start < ns.mp_good_end) return moves[ns.mp_good_start++].move;
+            ns.mp_stage = MP_BAD_CAPTURES;
+        }
+        if (ns.mp_stage == MP_BAD_CAPTURES) {
             if (ns.mp_bad_captures_idx < ns.mp_bad_captures_count)
                 return moves[ns.mp_bad_captures_idx++].move;
-            ns.mp_stage = gen::STAGE_BAD_QUIETS;
-        } else if (ns.mp_stage == gen::STAGE_BAD_QUIETS) {
+            ns.mp_stage = MP_BAD_QUIETS;
+        }
+        if (ns.mp_stage == MP_BAD_QUIETS) {
+            if (skip_quiets) {
+                ns.mp_stage = MP_DONE;
+                break;
+            }
             if (ns.mp_current_idx < ns.mp_quiets_end) {
                 const Move cand = moves[ns.mp_current_idx++].move;
-                if (cand != ns.tt_move && cand != ns.excluded_move) return cand;
+                if (cand != ns.tt_move && cand != ns.excluded_move &&
+                    cand != skip_k1 && cand != skip_k2 && cand != skip_cm)
+                    return cand;
             } else {
-                ns.mp_stage = gen::STAGE_DONE;
+                ns.mp_stage = MP_DONE;
             }
         }
     }
@@ -949,11 +1058,10 @@ template <bool SMP>
             }
         }
         if (!best_is_capture && move_flag(best_move) != FLAG_PROMOTION && best_moved_piece != -1) {
-            const int best_to = move_to(best_move), best_from = move_from(best_move);
-            ctx.history_table[best_moved_piece][best_to] =
-                int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(ctx.history_table[best_moved_piece][best_to], bonus));
-            ctx.butterfly_history[best_from][best_to] =
-                int16_t(apply_gravity_const<gen::HISTORY_MAX_BUTTERFLY>(ctx.butterfly_history[best_from][best_to], bonus));
+            const int best_to = move_to(best_move);
+            int16_t* const main_row = ctx.main_history[ns.side];
+            const uint32_t best_ft = best_move & 0x0FFFu;
+            main_row[best_ft] = int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(main_row[best_ft], bonus));
             update_pawn_history<SMP>(ctx, ns.pawn_key_idx, best_moved_piece, best_to, bonus);
             update_continuation_histories_all<SMP>(ctx, ply, best_move, best_moved_piece, bonus);
             if (ply < gen::LOW_PLY_HISTORY_SIZE) update_low_ply_history(ctx, ply, best_move, bonus);
@@ -963,44 +1071,32 @@ template <bool SMP>
                 int32_t actual_malus = int32_t(floor_div_const<gen::HISTORY_QUIET_MALUS_SCALE_DEN>(int64_t(malus) * ctx.tune[TUNE_HIST_MALUS_SCALE]));
                 const int32_t decay = ctx.tune[TUNE_HIST_MALUS_DECAY];
                 const bool in_lph = ply < gen::LOW_PLY_HISTORY_SIZE;
-                static constexpr int CH_BACKS[5] = {1, 2, 3, 4, 6};
-                int16_t* ch_ptrs[5] = {};
+                static constexpr int CH_BACKS[4] = {1, 2, 4, 6};
+                int16_t* ch_ptrs[4] = {};
                 int ch_cnt = 0;
-                for (int slot = 0; slot < 5; ++slot) {
+                for (int slot = 0; slot < 4; ++slot) {
                     const int back = CH_BACKS[slot];
                     if (ply >= back) {
-                        const auto& e = ctx.search_stack[ply - back];
-                        if (e.move != 0 && e.piece != -1) {
-                            ch_ptrs[ch_cnt++] = ctx.cont_hist + size_t(slot) * 589824ULL +
-                                                size_t((e.piece << 6) | move_to(e.move)) * 768ULL;
-                        }
+                        int16_t* row = ctx.cont_hist_ptrs[ply - back];
+                        if (row != nullptr) ch_ptrs[ch_cnt++] = row;
                     }
                 }
                 int16_t* const ph_row = ctx.pawn_hist + size_t(ns.pawn_key_idx) * 768ULL;
-                const int32_t ph_bg = ctx.pawn_bg;
-                bool ph_marked = hload<SMP>(&ctx.pawn_dirty[ns.pawn_key_idx]) != 0;
                 for (int i = 0; i < quiet_cnt; ++i) {
                     const Move bm = tried.quiet_moves[i];
                     const int bagg = tried.quiet_pieces[i];
                     if (bm == best_move || bagg == -1) continue;
-                    const int bf = move_from(bm), bt = move_to(bm);
+                    const int bt = move_to(bm);
                     const int32_t neg_m = -actual_malus;
-                    ctx.history_table[bagg][bt] =
-                        int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(ctx.history_table[bagg][bt], neg_m));
-                    ctx.butterfly_history[bf][bt] =
-                        int16_t(apply_gravity_const<gen::HISTORY_MAX_BUTTERFLY>(ctx.butterfly_history[bf][bt], neg_m));
+                    const uint32_t ft = bm & 0x0FFFu;
+                    main_row[ft] = int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(main_row[ft], neg_m));
                     const size_t pt_to = size_t((bagg << 6) | bt);
                     {
                         const int32_t pb_num = neg_m > gen::HISTORY_PAWN_MALUS_THRESHOLD ? gen::HISTORY_PAWN_BONUS_NUM
                                                                                          : gen::HISTORY_PAWN_MALUS_NUM;
                         const int32_t scaled = int32_t(trunc_div_pow2_const<10>(int64_t(neg_m) * pb_num));
-                        const int16_t raw = hload<SMP>(&ph_row[pt_to]);
-                        const int32_t cur = raw == PAWN_HIST_UNINIT ? ph_bg : int32_t(raw);
+                        const int32_t cur = hload<SMP>(&ph_row[pt_to]);
                         hstore<SMP>(&ph_row[pt_to], int16_t(apply_gravity_const<gen::HISTORY_MAX_PAWN>(cur, scaled)));
-                        if (!ph_marked) {
-                            hstore<SMP>(&ctx.pawn_dirty[ns.pawn_key_idx], uint8_t(1));
-                            ph_marked = true;
-                        }
                     }
                     for (int k = 0; k < ch_cnt; ++k) {
                         const int32_t cur = hload<SMP>(&ch_ptrs[k][pt_to]);
@@ -1019,14 +1115,14 @@ template <bool SMP>
             const int prev_to = move_to(prev.move);
             if (!prev.move_is_capture && move_flag(prev.move) != FLAG_PROMOTION) {
                 const int32_t sub_bonus = int32_t(floor_div_const<4>(std::min(h_scale * depth, h_bcap)));
+                const int prev_side = prev.piece >= 6 ? 1 : 0;
                 const int rel = prev.piece >= 6 ? prev.piece - 6 : prev.piece;
                 if (rel != PAWN)
                     update_pawn_history<SMP>(ctx, pos.pawn_key & uint64_t(ACTIVE_PAWN_HISTORY_MASK),
                                              prev.piece, prev_to, sub_bonus);
-                ctx.history_table[prev.piece][prev_to] =
-                    int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(ctx.history_table[prev.piece][prev_to], sub_bonus));
-                ctx.butterfly_history[move_from(prev.move)][prev_to] =
-                    int16_t(apply_gravity_const<gen::HISTORY_MAX_BUTTERFLY>(ctx.butterfly_history[move_from(prev.move)][prev_to], sub_bonus));
+                const uint32_t p_ft = prev.move & 0x0FFFu;
+                ctx.main_history[prev_side][p_ft] =
+                    int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(ctx.main_history[prev_side][p_ft], sub_bonus));
                 update_continuation_histories_all<SMP>(ctx, ply - 1, prev.move, prev.piece, sub_bonus);
             } else if (prev.move_is_capture && prev.captured_piece >= 0) {
                 int16_t& slot = ctx.capture_history[prev.piece][prev_to][capture_victim_index(prev.captured_piece)];
@@ -1077,22 +1173,21 @@ template <bool SMP>
                 if (ply > 0) {
                     const auto& s1 = ctx.search_stack[ply - 1];
                     if (s1.move != 0 && s1.piece != -1) {
-                        const size_t p_prev = size_t((s1.piece << 6) | move_to(s1.move));
+                        const int s1_rel = s1.piece >= 6 ? s1.piece - 6 : s1.piece;
+                        const size_t p_prev = size_t((s1_rel << 6) | move_to(s1.move));
+                        static_assert(gen::CORRECTION_CONT_SCALE_DEN == 128, "expected 128");
                         if (ply >= 2) {
-                            const auto& s2 = ctx.search_stack[ply - 2];
-                            if (s2.move != 0 && s2.piece != -1) {
-                                static_assert(gen::CORRECTION_CONT_SCALE_DEN == 128, "expected 128");
+                            int16_t* s2_row = ctx.cont_corr_ptrs[ply - 2];
+                            if (s2_row != nullptr) {
                                 const int32_t b2 = int32_t(trunc_div_pow2_const<7>(int64_t(bonus) * gen::CORRECTION_CONT_2PLY_NUM));
-                                int16_t& slot = ctx.cont_corr_ptr[size_t((s2.piece << 6) | move_to(s2.move)) * 768ULL + p_prev];
-                                slot = int16_t(update_corr_entry(slot, b2));
+                                hstore<SMP>(&s2_row[p_prev], int16_t(update_corr_entry(hload<SMP>(&s2_row[p_prev]), b2)));
                             }
                         }
-                        if (ply >= 4) {
-                            const auto& s4 = ctx.search_stack[ply - 4];
-                            if (s4.move != 0 && s4.piece != -1) {
+                        if (ply >= 4 && ctx.cont_corr_ptrs[ply - 3] != nullptr) {
+                            int16_t* s4_row = ctx.cont_corr_ptrs[ply - 4];
+                            if (s4_row != nullptr) {
                                 const int32_t b4 = int32_t(trunc_div_pow2_const<7>(int64_t(bonus) * gen::CORRECTION_CONT_4PLY_NUM));
-                                int16_t& slot = ctx.cont_corr_ptr[size_t((s4.piece << 6) | move_to(s4.move)) * 768ULL + p_prev];
-                                slot = int16_t(update_corr_entry(slot, b4));
+                                hstore<SMP>(&s4_row[p_prev], int16_t(update_corr_entry(hload<SMP>(&s4_row[p_prev]), b4)));
                             }
                         }
                     }
@@ -1119,8 +1214,7 @@ bool prune_shallow_capture(const Position& pos, SearchContext& ctx, const NodeSt
             gives_check = qsearch_ordinary_gives_check(pos, move, ns.their_king_bb, ns.check_sq,
                                                        ns.blockers_for_their_king, cap_piece);
         if (!gives_check) {
-            const int32_t lmr_r = compute_lmr_reduction_1024(ns.depth, searched_legal + 1, ns.improving,
-                                                             ctx.tune[TUNE_LMR_TABLE_SCALE], ctx.tune[TUNE_LMR_NOT_IMP]) +
+            const int32_t lmr_r = lookup_lmr_table(ctx, ns.depth, searched_legal + 1, ns.improving) +
                                   (ns.tt_pv ? ctx.tune[TUNE_STEP15_TTPV_RED] : 0);
             const int32_t cap_lmr_d = std::max(0, (ns.depth - 1) - int32_t(floor_div_const<1024>(lmr_r)));
             if (cap_lmr_d < gen::CAP_FP_MAX_LMR_DEPTH &&
@@ -1149,23 +1243,23 @@ bool prune_shallow_capture(const Position& pos, SearchContext& ctx, const NodeSt
 
 template <bool SMP>
 [[gnu::noinline]] bool prune_shallow_quiet_noncheck(const Position& pos, const SearchContext& ctx, const NodeState& ns, int ply,
-                                  int from_sq, int to_sq, int flag, int see_piece, int quiet_cnt,
-                                  bool& lmr_stat_valid_out, int32_t& lmr_stat_out) {
+                                  int from_sq, int to_sq, int flag, int see_piece, int move_count,
+                                  bool& lmr_cached_out, int32_t& lmr_base_r_out, int32_t& lmr_hist_term_out) {
     // Caller search_node already enforces quiet_cnt < lmp_limit.
     const int depth = ns.depth;
     int32_t hist_val = 0, c1_raw = 0, c2_raw = 0;
+    int32_t lmr_stat = 0;
     if (see_piece != -1) {
-        hist_val = ctx.history_table[see_piece][to_sq];
+        hist_val = int32_t(ctx.main_history[ns.side][from_to_index(from_sq, to_sq)]);
         const int32_t ph_val = read_pawn_history<SMP>(ctx, ns.pawn_key_idx, see_piece, to_sq);
+        const size_t pt_to = size_t((see_piece << 6) | to_sq);
         if (ply > 0) {
-            const auto& e = ctx.search_stack[ply - 1];
-            if (e.move != 0 && e.piece != -1)
-                c1_raw = hload<SMP>(&ctx.cont_hist[cont_idx(0, e.piece, move_to(e.move), see_piece, to_sq)]);
+            const int16_t* row1 = ctx.cont_hist_ptrs[ply - 1];
+            if (row1 != nullptr) c1_raw = int32_t(hload<SMP>(&row1[pt_to]));
         }
         if (ply > 1) {
-            const auto& e = ctx.search_stack[ply - 2];
-            if (e.move != 0 && e.piece != -1)
-                c2_raw = hload<SMP>(&ctx.cont_hist[cont_idx(1, e.piece, move_to(e.move), see_piece, to_sq)]);
+            const int16_t* row2 = ctx.cont_hist_ptrs[ply - 2];
+            if (row2 != nullptr) c2_raw = int32_t(hload<SMP>(&row2[pt_to]));
         }
         if (gen::ENABLE_HISTORY_PRUNING) {
             if (gen::ENABLE_CONTINUATION_HISTORY_PRUNING &&
@@ -1173,36 +1267,25 @@ template <bool SMP>
                 return true;
             if (hist_val < 0) {
                 const int32_t c1_w = c1_raw * gen::HISTORY_WEIGHT_CONT_1;
-                int32_t w_sum = (c1_w < gen::HISTORY_PRUNE_CONT1_FLOOR ? gen::HISTORY_PRUNE_CONT1_FLOOR : c1_w) +
-                                c2_raw * gen::HISTORY_WEIGHT_CONT_2;
-                static constexpr int SLOTS[3] = {2, 3, 4};
-                static constexpr int BACKS[3] = {3, 4, 6};
-                static constexpr int W[3] = {gen::HISTORY_WEIGHT_CONT_3, gen::HISTORY_WEIGHT_CONT_4, gen::HISTORY_WEIGHT_CONT_5};
-                for (int k = 0; k < 3; ++k) {
-                    if (ply > BACKS[k] - 1) {
-                        const auto& e = ctx.search_stack[ply - BACKS[k]];
-                        if (e.move != 0 && e.piece != -1)
-                            w_sum += int32_t(hload<SMP>(&ctx.cont_hist[cont_idx(SLOTS[k], e.piece, move_to(e.move), see_piece, to_sq)])) * W[k];
-                    }
-                }
-                const int32_t h_sc = hist_val * gen::HISTORY_WEIGHT_MAIN + ph_val * 2 +
-                                     ctx.butterfly_history[from_sq][to_sq] + w_sum;
+                const int32_t w_sum = (c1_w < gen::HISTORY_PRUNE_CONT1_FLOOR ? gen::HISTORY_PRUNE_CONT1_FLOOR : c1_w) +
+                                      c2_raw * gen::HISTORY_WEIGHT_CONT_2;
+                const int32_t h_sc = hist_val * (gen::HISTORY_WEIGHT_MAIN + 1) + ph_val * 2 + w_sum;
                 if (h_sc < ctx.tune[TUNE_HIST_PRUNE_THR] * depth) return true;
             }
         }
-        lmr_stat_valid_out = true;
-        lmr_stat_out = hist_val * 2 + c1_raw + c2_raw;
+        lmr_stat = hist_val * 2 + c1_raw + c2_raw;
     }
 
     int32_t lmr_d = depth > 0 ? depth : 0;
     if (gen::ENABLE_HIST_LMR_DEPTH_PRUNING && depth >= 1 && see_piece >= 0) {
-        const int mc = std::max(1, quiet_cnt);
-        const int32_t r = compute_lmr_reduction_1024(depth, mc, ns.improving,
-                                                     ctx.tune[TUNE_LMR_TABLE_SCALE], ctx.tune[TUNE_LMR_NOT_IMP]) +
-                          ctx.tune[TUNE_LMR_BASE_OFFSET] +
-                          (ns.tt_pv ? ctx.tune[TUNE_STEP15_TTPV_RED] : 0);
-        const int64_t num = (int64_t(hist_val) * 2 + c1_raw + c2_raw) * ctx.tune[TUNE_LMR_HIST_SCALE];
-        const int32_t r_dyn = r - fast_lmr_dyn_div(ctx, depth, num);
+        const int mc = std::max(1, move_count);
+        const int32_t base_r = lookup_lmr_table(ctx, depth, mc, ns.improving);
+        const int32_t hist_term = fast_lmr_dyn_div(ctx, depth, int64_t(lmr_stat) * ctx.tune[TUNE_LMR_HIST_SCALE]);
+        lmr_base_r_out = base_r;
+        lmr_hist_term_out = hist_term;
+        lmr_cached_out = true;
+        const int32_t r_dyn = base_r + ctx.tune[TUNE_LMR_BASE_OFFSET] +
+                              (ns.tt_pv ? ctx.tune[TUNE_STEP15_TTPV_RED] : 0) - hist_term;
         lmr_d = (depth - 1) - trunc_div_pow2_i32(r_dyn, 10);
     }
     if (lmr_d < gen::FP_MAX_LMR_DEPTH && ns.tt_refined_eval != -gen::INFINITY_SCORE) {
@@ -1224,7 +1307,7 @@ template <bool SMP>
 template <bool SMP>
 [[gnu::noinline]] int32_t compute_lmr_reduction(const Position& pos, const SearchContext& ctx, const NodeState& ns, int ply, Move move,
                               int lmr_flags, int moved_pt, int cap_raw, int search_depth,
-                              int searched_legal, bool lmr_stat_valid, int32_t cached_lmr_stat,
+                              int searched_legal, bool lmr_cached, int32_t cached_base_r, int32_t cached_hist_term,
                               bool known_no_check, bool& gives_check_out) {
     const bool is_quiet = (lmr_flags & 1) != 0;
     const bool is_cap = (lmr_flags & 2) != 0;
@@ -1241,8 +1324,7 @@ template <bool SMP>
     const int from_sq = move_from(move), to_sq = move_to(move), flag = move_flag(move);
     const int depth = ns.depth;
 
-    int32_t r = compute_lmr_reduction_1024(depth, searched_legal, improving,
-                                           ctx.tune[TUNE_LMR_TABLE_SCALE], ctx.tune[TUNE_LMR_NOT_IMP]);
+    int32_t r = (is_quiet && lmr_cached) ? cached_base_r : lookup_lmr_table(ctx, depth, searched_legal, improving);
     if (tt_pv) {
         r += gen::LMR_TTPV_INCREASE - ctx.tune[TUNE_LMR_TTPV_DEC_BASE];
         if (is_pv) r -= ctx.tune[TUNE_LMR_TTPV_PV_BONUS];
@@ -1271,18 +1353,22 @@ template <bool SMP>
         if (!is_pv && !cut_node) r += gen::LMR_ALLNODE_EXTRA;
     }
 
-    int32_t lmr_stat;
-    if (is_quiet) {
-        lmr_stat = lmr_stat_valid ? cached_lmr_stat : get_lmr_stat_score<SMP>(ctx, ply, to_sq, moved_pt);
+    if (is_quiet && lmr_cached) {
+        r -= cached_hist_term;
     } else {
-        const int v_idx = cap_raw >= 0 ? (cap_raw >= 6 ? cap_raw - 6 : cap_raw) : 0;
-        const int32_t cap_hist = cap_raw >= 0 ? ctx.capture_history[moved_pt][to_sq][v_idx] : 0;
-        lmr_stat = int32_t(floor_div_const<gen::LMR_CAPTURE_VICTIM_DIV>(int64_t(gen::LMR_CAPTURE_VICTIM_SCALE) * gen::MG_MATERIAL_VALUES[v_idx])) +
-                   cap_hist;
+        int32_t lmr_stat;
+        if (is_quiet) {
+            lmr_stat = get_lmr_stat_score<SMP>(ctx, ply, from_sq, to_sq, moved_pt);
+        } else {
+            const int v_idx = cap_raw >= 0 ? (cap_raw >= 6 ? cap_raw - 6 : cap_raw) : 0;
+            const int32_t cap_hist = cap_raw >= 0 ? ctx.capture_history[moved_pt][to_sq][v_idx] : 0;
+            lmr_stat = int32_t(floor_div_const<gen::LMR_CAPTURE_VICTIM_DIV>(int64_t(gen::LMR_CAPTURE_VICTIM_SCALE) * gen::MG_MATERIAL_VALUES[v_idx])) +
+                       cap_hist;
+        }
+        r -= fast_lmr_dyn_div(ctx, depth, int64_t(lmr_stat) * ctx.tune[TUNE_LMR_HIST_SCALE]);
     }
-    r -= fast_lmr_dyn_div(ctx, depth, int64_t(lmr_stat) * ctx.tune[TUNE_LMR_HIST_SCALE]);
     if (!is_pv && !cut_node)
-        r += fast_allnode_div(depth, int64_t(r) * gen::LMR_ALLNODE_SCALE_NUM);
+        r += fast_allnode_term(depth, r);
 
     const int32_t d = std::max(1, std::min(search_depth - trunc_div_pow2_i32(r, 10),
                                            search_depth + gen::LMR_D_MAX_EXTRA));
@@ -1335,8 +1421,7 @@ template <bool SMP, bool NNUE>
              int32_t static_score, bool cut_node, ExtMove* moves_row, int32_t& val_out) {
     SearchStackEntry& ss = ctx.search_stack[ply];
     UndoEntry& u = ctx.undo_stack[ply];
-    ss.move = 0;
-    ss.piece = -1;
+    ctx.set_stack_move(ply, 0, -1);
     ss.captured_piece = -1;
     pos.make_null(u);
     if constexpr (NNUE)
@@ -1505,13 +1590,13 @@ template <bool SMP, bool NNUE>
         if (!stopped(ctx) && (-qr_sc) >= probcut_beta) {
             const Move sv_m = ss.move;
             const int8_t sv_p = ss.piece;
-            ss.move = pc_m;
-            ss.piece = int8_t(mr.moving_pt != -1 ? mr.moving_pt + (orig_side == BLACK ? 6 : 0) : -1);
+            int16_t* const sv_ch = ctx.cont_hist_ptrs[ply];
+            int16_t* const sv_cc = ctx.cont_corr_ptrs[ply];
+            ctx.set_stack_move(ply, pc_m, int8_t(mr.moving_pt != -1 ? mr.moving_pt + (orig_side == BLACK ? 6 : 0) : -1));
             ctx.search_stack[ply + 1].reduction = 0;
             pc_sc = -search_node<SMP, NNUE, false>(pos, depth - probcut_r, -probcut_beta, -probcut_beta + 1,
                                                    ctx, ply + 1, 0, !cut_node, child_moves);
-            ss.move = sv_m;
-            ss.piece = sv_p;
+            ctx.restore_stack_move(ply, sv_m, sv_p, sv_ch, sv_cc);
             ran_search = true;
         }
         pos.unmake_move<!NNUE>(pc_m, u);
@@ -1846,12 +1931,6 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
         pinned_b = cached_pb;
         our_pin_ready = true;
         their_pin_ready = true;
-    } else if (!is_in_check) {
-        pinned_w = 0;
-        pinned_b = 0;
-        (stm == WHITE ? pinned_w : pinned_b) = pinned_pieces(pos, stm);
-        our_pin_ready = true;
-        their_pin_ready = false;
     } else {
         pinned_w = 0;
         pinned_b = 0;
@@ -1874,7 +1953,7 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     ns.killer_1 = killer_1;
     ns.killer_2 = killer_2;
     ns.counter_move = counter_move;
-    ns.mp_stage = gen::STAGE_TT_MOVE;
+    ns.mp_stage = MP_TT_MOVE;
     ns.mp_current_idx = 0;
     ns.mp_captures_end = 0;
     ns.mp_quiets_end = 0;
@@ -1906,7 +1985,9 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     ns.orig_alpha = original_alpha;
     ns.alpha = alpha;
 
-    const Bitboard pinned_us = stm == WHITE ? pinned_w : pinned_b;
+    const Move skip_k1 = is_in_check ? 0 : killer_1;
+    const Move skip_k2 = is_in_check ? 0 : killer_2;
+    const Move skip_cm = is_in_check ? 0 : counter_move;
     const Bitboard all_occ = pos.occ[2];
     const Bitboard opp_occ = pos.occ[opp];
     Move best_move = 0;
@@ -1927,49 +2008,86 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     while (true) {
         Move move = 0;
         int mp_st = ns.mp_stage;
-        if (mp_st == gen::STAGE_TT_MOVE) {
+        if (mp_st == MP_TT_MOVE) {
             if (tt_move != 0 && tt_move != excluded_move && is_pseudo_legal(pos, tt_move)) move = tt_move;
-            ns.mp_stage = gen::STAGE_GEN_CAPTURES;
-        } else if (mp_st >= gen::STAGE_GOOD_QUIETS) {
-            if (mp_st == gen::STAGE_GOOD_QUIETS) {
+            ns.mp_stage = MP_GEN_CAPTURES;
+        } else if (mp_st >= MP_KILLER_1 && mp_st <= MP_COUNTER_MOVE) {
+            if (skip_quiets) {
+                ns.mp_stage = MP_BAD_CAPTURES;
+            } else {
+                if (mp_st == MP_KILLER_1) {
+                    ns.mp_stage = MP_KILLER_2;
+                    if (killer_1 != 0 && killer_1 != tt_move && killer_1 != excluded_move &&
+                        is_pseudo_legal_quiet(pos, killer_1))
+                        move = killer_1;
+                }
+                if (move == 0 && ns.mp_stage == MP_KILLER_2) {
+                    ns.mp_stage = MP_COUNTER_MOVE;
+                    if (killer_2 != 0 && killer_2 != tt_move && killer_2 != excluded_move &&
+                        killer_2 != killer_1 && is_pseudo_legal_quiet(pos, killer_2))
+                        move = killer_2;
+                }
+                if (move == 0 && ns.mp_stage == MP_COUNTER_MOVE) {
+                    ns.mp_stage = MP_GEN_QUIETS;
+                    if (counter_move != 0 && counter_move != tt_move && counter_move != excluded_move &&
+                        counter_move != killer_1 && counter_move != killer_2 &&
+                        is_pseudo_legal_quiet(pos, counter_move))
+                        move = counter_move;
+                }
+            }
+        }
+        if (move == 0 && ns.mp_stage >= MP_GOOD_QUIETS) {
+            mp_st = ns.mp_stage;
+            if (mp_st == MP_GOOD_QUIETS) {
                 if (!skip_quiets && ns.mp_good_start < ns.mp_good_end) {
                     move = moves_row[ns.mp_good_start++].move;
                 } else {
-                    mp_st = gen::STAGE_BAD_CAPTURES;
-                    ns.mp_stage = int16_t(mp_st);
+                    mp_st = MP_BAD_CAPTURES;
+                    ns.mp_stage = MP_BAD_CAPTURES;
                 }
             }
-            if (move == 0 && mp_st == gen::STAGE_BAD_CAPTURES) {
+            if (move == 0 && mp_st == MP_BAD_CAPTURES) {
                 if (ns.mp_bad_captures_idx < ns.mp_bad_captures_count) {
                     move = moves_row[ns.mp_bad_captures_idx++].move;
                 } else {
-                    mp_st = gen::STAGE_BAD_QUIETS;
-                    ns.mp_stage = int16_t(mp_st);
+                    mp_st = MP_BAD_QUIETS;
+                    ns.mp_stage = MP_BAD_QUIETS;
                 }
             }
-            if (move == 0 && mp_st == gen::STAGE_BAD_QUIETS) {
+            if (move == 0 && mp_st == MP_BAD_QUIETS) {
                 if (skip_quiets) {
-                    ns.mp_stage = gen::STAGE_DONE;
+                    ns.mp_stage = MP_DONE;
                     break;
                 }
                 int cur = ns.mp_current_idx;
                 const int end_q = ns.mp_quiets_end;
                 while (cur < end_q) {
                     const Move c = moves_row[cur++].move;
-                    if (c != tt_move && c != excluded_move) {
+                    if (c != tt_move && c != excluded_move &&
+                        c != skip_k1 && c != skip_k2 && c != skip_cm) {
                         move = c;
                         break;
                     }
                 }
                 ns.mp_current_idx = int16_t(cur);
                 if (move == 0) {
-                    ns.mp_stage = gen::STAGE_DONE;
+                    ns.mp_stage = MP_DONE;
                     break;
                 }
             }
         }
         if (move == 0) {
-            move = get_next_move<SMP>(pos, ctx, ns, ply, moves_row);
+            if (ns.mp_stage == MP_GEN_QUIETS && skip_quiets) {
+                if (ns.mp_bad_captures_idx < ns.mp_bad_captures_count) {
+                    ns.mp_stage = MP_BAD_CAPTURES;
+                    move = moves_row[ns.mp_bad_captures_idx++].move;
+                } else {
+                    ns.mp_stage = MP_DONE;
+                    break;
+                }
+            } else {
+                move = get_next_move<SMP>(pos, ctx, ns, ply, moves_row, skip_quiets);
+            }
         }
         if (move == 0) break;
         if constexpr (PV) {
@@ -1984,14 +2102,18 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
         const bool is_promo = flag == FLAG_PROMOTION;
         const bool is_pseudo_quiet = !is_cap && !is_promo;
         bool is_bad_cap = false, skip_post_legal = false, quiet_counted = false;
-        bool lmr_stat_valid = false, known_no_check = false;
+        bool lmr_cached = false, known_no_check = false;
         int8_t child_chk = -1;
-        int32_t cached_lmr_stat = 0;
+        int32_t cached_base_r = 0, cached_hist_term = 0;
         int singular_ext = 0;
 
         if (!is_in_check) {
             if (from_sq != our_ksq && flag != FLAG_EN_PASSANT) {
-                if ((pinned_us & from_bb) && !(LINE_BB[from_sq][to_sq] & our_kbb)) continue;
+                if ((LINE_BB[our_ksq][from_sq] != 0) && !(LINE_BB[from_sq][to_sq] & our_kbb)) {
+                    ensure_our_pin(pos, ns);
+                    const Bitboard pinned_us = stm == WHITE ? ns.pinned_w : ns.pinned_b;
+                    if (pinned_us & from_bb) continue;
+                }
                 skip_post_legal = true;
             } else {
                 if (!is_special_move_legal(pos, from_sq, to_sq, flag, our_ksq, our_kbb, opp)) continue;
@@ -2037,8 +2159,8 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
                             ++pruned_moves;
                             continue;
                         }
-                        if (prune_shallow_quiet_noncheck<SMP>(pos, ctx, ns, ply, from_sq, to_sq, flag, see_piece, quiet_cnt,
-                                                              lmr_stat_valid, cached_lmr_stat)) {
+                        if (prune_shallow_quiet_noncheck<SMP>(pos, ctx, ns, ply, from_sq, to_sq, flag, see_piece, searched_legal + 1,
+                                                              lmr_cached, cached_base_r, cached_hist_term)) {
                             ++pruned_moves;
                             continue;
                         }
@@ -2057,7 +2179,7 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
                 const int vt = flag == FLAG_EN_PASSANT ? -2 : int(pos.mailbox[to_sq]);
                 is_bad_cap = !see_ge(pos, from_sq, to_sq, 0, ns.pinned_w, ns.pinned_b, pos.mailbox[from_sq], vt, move_promo(move) + 1);
             } else {
-                is_bad_cap = ns.mp_stage == gen::STAGE_BAD_CAPTURES;
+                is_bad_cap = ns.mp_stage == MP_BAD_CAPTURES;
             }
         }
 
@@ -2105,8 +2227,7 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
         }
 
         ++legal_tried;
-        ss.move = move;
-        ss.piece = int8_t(moved_pt);
+        ctx.set_stack_move(ply, move, int8_t(moved_pt));
         ss.captured_piece = int8_t((is_cap && mr.captured_pt >= 0) ? (mr.captured_pt >= 6 ? mr.captured_pt - 6 : mr.captured_pt) : -1);
         const bool is_quiet = is_pseudo_quiet;
         if (is_quiet && !quiet_counted) ++quiet_cnt;
@@ -2145,8 +2266,8 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
                                           ((move == killer_1 || move == killer_2 || move == counter_move) ? 1024 : 0);
                     bool gives_chk = false;
                     const int raw_lmr = compute_lmr_reduction<SMP>(pos, ctx, ns, ply, move, lmr_flags, moved_pt, mr.captured_pt,
-                                                                   search_depth, searched_legal, lmr_stat_valid, cached_lmr_stat,
-                                                                   known_no_check, gives_chk);
+                                                                   search_depth, searched_legal, lmr_cached, cached_base_r,
+                                                                   cached_hist_term, known_no_check, gives_chk);
                     if ((!PV || ply > 0) && child_chk < 0 && raw_lmr > 0 && ns.their_king_bb) child_chk = gives_chk ? 1 : 0;
                     lmr = gives_chk ? std::max(0, raw_lmr - 1) : raw_lmr;
                     lmr = std::max(0, std::min(lmr, search_depth - 1));
@@ -2351,7 +2472,6 @@ HelperOutcome run_helper_loop_t(Position pos, int max_depth, SearchContext& ctx,
                                 bool use_time_limit, int64_t end_time_ns, uint64_t node_limit,
                                 int multi_pv = 1) {
     ctx.age_private_histories();
-    if (ctx.shared) ctx.pawn_bg = ctx.shared->pawn_bg;
 
     const int gh_count = int(game_history.size());
     const int limit_gh = std::min(gh_count, 1024);
@@ -2371,10 +2491,7 @@ HelperOutcome run_helper_loop_t(Position pos, int max_depth, SearchContext& ctx,
     ctx.use_time_limit = use_time_limit;
     ctx.end_time_ns = end_time_ns;
     ctx.node_limit = node_limit;
-    for (auto& e : ctx.search_stack) {
-        e.move = 0;
-        e.piece = -1;
-    }
+    ctx.clear_stack_moves();
     if constexpr (NNUE) ctx.nnue_state->init_root(pos);
     else ctx.eval_ctx.ensure_tables();
 
@@ -2992,10 +3109,7 @@ SearchResult run_main_search_multipv(Position& pos, const SearchLimits& limits, 
     ctx.main_committed_nodes = 0;
     ctx.published_nodes.store(0, std::memory_order_relaxed);
     ctx.helper_published_count = 0;
-    for (auto& e : ctx.search_stack) {
-        e.move = 0;
-        e.piece = -1;
-    }
+    ctx.clear_stack_moves();
     if constexpr (NNUE) ctx.nnue_state->init_root(pos);
     else ctx.eval_ctx.ensure_tables();
 
@@ -3340,10 +3454,7 @@ SearchResult run_main_search(Position& pos, const SearchLimits& limits, SearchCo
     ctx.main_committed_nodes = 0;
     ctx.published_nodes.store(0, std::memory_order_relaxed);
     ctx.helper_published_count = 0;
-    for (auto& e : ctx.search_stack) {
-        e.move = 0;
-        e.piece = -1;
-    }
+    ctx.clear_stack_moves();
     if constexpr (NNUE) ctx.nnue_state->init_root(pos);
     else ctx.eval_ctx.ensure_tables();
 

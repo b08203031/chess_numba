@@ -15,14 +15,13 @@
 #include "tt.h"
 #include "types.h"
 
-constexpr int16_t PAWN_HIST_UNINIT = -32768;
-
-constexpr int32_t ACTIVE_PAWN_HISTORY_SIZE = 2048;
+constexpr int32_t ACTIVE_PAWN_HISTORY_SIZE = 512;
 constexpr int32_t ACTIVE_PAWN_HISTORY_MASK = ACTIVE_PAWN_HISTORY_SIZE - 1;
-constexpr size_t CONT_HIST_ELEMS = size_t(5) * 12 * 64 * 12 * 64;
-constexpr size_t CONT_CORR_ELEMS = size_t(12) * 64 * 12 * 64;
+constexpr size_t CONT_HIST_ELEMS = size_t(12) * 64 * 12 * 64;
+constexpr size_t CONT_CORR_ELEMS = size_t(2) * 384 * 384;
 constexpr size_t PAWN_HIST_ELEMS = size_t(ACTIVE_PAWN_HISTORY_SIZE) * 12 * 64;
 constexpr size_t MOVES_STACK_SIZE = size_t(MAX_PLY + 8) * size_t(MAX_MOVES);
+constexpr int16_t PAWN_HIST_INITIAL_BG = -1238;
 
 template <bool SMP, typename T>
 inline T hload(const T* p) {
@@ -102,6 +101,20 @@ struct alignas(32) SearchStackEntry {
 };
 static_assert(sizeof(SearchStackEntry) == 32, "SearchStackEntry must be 32 bytes");
 
+enum MpStage : int16_t {
+    MP_TT_MOVE = 0,
+    MP_GEN_CAPTURES = 1,
+    MP_GOOD_CAPTURES = 2,
+    MP_KILLER_1 = 3,
+    MP_KILLER_2 = 4,
+    MP_COUNTER_MOVE = 5,
+    MP_GEN_QUIETS = 6,
+    MP_GOOD_QUIETS = 7,
+    MP_BAD_CAPTURES = 8,
+    MP_BAD_QUIETS = 9,
+    MP_DONE = 10,
+};
+
 struct NodeState {
     Bitboard pinned_w = 0, pinned_b = 0;
     uint64_t pawn_key_idx = 0;
@@ -133,17 +146,16 @@ struct SharedSearchState {
 
     std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> continuation_history;
     std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> pawn_history;
-    std::unique_ptr<uint8_t[], AlignedArrayDeleter<uint8_t>> pawn_dirty;
+    std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> cont_corr;
     std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> pawn_corr;
     std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> minor_corr;
     std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> np_corr_w;
     std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> np_corr_b;
-    int16_t pawn_bg = -1238;
 
     SharedSearchState()
         : continuation_history(make_aligned_array<int16_t>(CONT_HIST_ELEMS)),
           pawn_history(make_aligned_array<int16_t>(PAWN_HIST_ELEMS)),
-          pawn_dirty(make_aligned_array<uint8_t>(size_t(ACTIVE_PAWN_HISTORY_SIZE))),
+          cont_corr(make_aligned_array<int16_t>(CONT_CORR_ELEMS)),
           pawn_corr(make_aligned_array<int16_t>(size_t(gen::CORRECTION_COLOR_SIZE))),
           minor_corr(make_aligned_array<int16_t>(size_t(gen::CORRECTION_COLOR_SIZE))),
           np_corr_w(make_aligned_array<int16_t>(size_t(gen::CORRECTION_HISTORY_SIZE))),
@@ -156,41 +168,20 @@ struct SharedSearchState {
 
     void reset() {
         std::memset(continuation_history.get(), 0, CONT_HIST_ELEMS * sizeof(int16_t));
-        std::fill_n(pawn_history.get(), PAWN_HIST_ELEMS, PAWN_HIST_UNINIT);
-        std::memset(pawn_dirty.get(), 0, size_t(ACTIVE_PAWN_HISTORY_SIZE));
+        std::fill_n(pawn_history.get(), PAWN_HIST_ELEMS, PAWN_HIST_INITIAL_BG);
+        std::memset(cont_corr.get(), 0, CONT_CORR_ELEMS * sizeof(int16_t));
         std::memset(pawn_corr.get(), 0, size_t(gen::CORRECTION_COLOR_SIZE) * sizeof(int16_t));
         std::memset(minor_corr.get(), 0, size_t(gen::CORRECTION_COLOR_SIZE) * sizeof(int16_t));
         std::memset(np_corr_w.get(), 0, size_t(gen::CORRECTION_HISTORY_SIZE) * sizeof(int16_t));
         std::memset(np_corr_b.get(), 0, size_t(gen::CORRECTION_HISTORY_SIZE) * sizeof(int16_t));
-        pawn_bg = -1238;
         stop_flag.store(false, std::memory_order_relaxed);
     }
 
     void age_shared_histories() {
-        int32_t bg = pawn_bg;
-        if (bg != 0) {
-            bg = (bg + (bg < 0 ? 1 : 0)) >> 1;
-            pawn_bg = int16_t(bg);
-        }
-        const int16_t bg_i16 = int16_t(bg);
-        for (int pk = 0; pk < ACTIVE_PAWN_HISTORY_SIZE; ++pk) {
-            if (!pawn_dirty[pk]) continue;
-            int16_t* slot = pawn_history.get() + size_t(pk) * 768;
-            bool any_diff = false;
-            for (int i = 0; i < 768; ++i) {
-                const int16_t raw = slot[i];
-                if (raw == PAWN_HIST_UNINIT) continue;
-                const int32_t v = raw;
-                const int16_t nv = int16_t((v + (v < 0 ? 1 : 0)) >> 1);
-                slot[i] = nv;
-                if (nv != bg_i16) any_diff = true;
-            }
-            if (!any_diff) {
-                if (bg_i16 != 0) {
-                    std::fill_n(slot, 768, PAWN_HIST_UNINIT);
-                }
-                pawn_dirty[pk] = 0;
-            }
+        int16_t* ph = pawn_history.get();
+        for (size_t i = 0; i < PAWN_HIST_ELEMS; ++i) {
+            const int32_t v = ph[i];
+            ph[i] = int16_t((v + (v < 0 ? 1 : 0)) >> 1);
         }
     }
 };
@@ -208,20 +199,17 @@ struct alignas(64) SearchContext {
     int64_t end_time_ns = 0;
     bool use_time_limit = false;
     uint8_t tt_generation = 0;
-    int16_t pawn_bg = -1238;
     Move root_best_move = 0;
-    uint16_t pad_hot_ = 0;
     int nmp_min_ply = 0;
 
-    // Cached direct pointers into SharedSearchState & aligned thread-private tables
+    // Cached direct pointers into SharedSearchState
     int16_t* cont_hist = nullptr;
     int16_t* pawn_hist = nullptr;
-    uint8_t* pawn_dirty = nullptr;
+    int16_t* cont_corr_ptr = nullptr;
     int16_t* pawn_corr = nullptr;
     int16_t* minor_corr = nullptr;
     int16_t* np_corr_w = nullptr;
     int16_t* np_corr_b = nullptr;
-    int16_t* cont_corr_ptr = nullptr;
 
     int game_history_count = 0;
     int root_excluded_count = 0;
@@ -232,20 +220,21 @@ struct alignas(64) SearchContext {
 
     SharedSearchState* shared = nullptr;
     std::unique_ptr<SharedSearchState> owned_shared;
-    std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> cont_corr;  // [12][64][12][64], 64B-aligned
     std::unique_ptr<ExtMove[]> moves_stack;
 
     int32_t tune[TUNE_SIZE];
-    FastDiv64 lmr_dyn_div[MAX_PLY];
+    uint32_t lmr_dyn_mul[MAX_PLY];
     int32_t lmp_limit[2][MAX_PLY];
+    alignas(64) int16_t lmr_table[2][64][64];
 
-    // Thread-private hot buffers (L1D/L2 working set: int16_t histories halve footprint 37 KiB -> 18.5 KiB)
+    // Thread-private hot buffers (L1D/L2 working set: unified main_history[2][4096] = 16 KiB)
     Move killer_moves[MAX_PLY][2] = {};
-    int16_t history_table[12][64] = {};        // bound +/-16384 (1.5 KiB)
-    int16_t butterfly_history[64][64] = {};    // bound +/-12288 (8.0 KiB)
+    int16_t main_history[2][4096] = {};        // bound +/-16384 (16.0 KiB, [side][move & 0x0FFFu])
     int16_t capture_history[12][64][6] = {};   // bound +/-10240 (9.0 KiB)
     Move counter_moves[12][64] = {};
     SearchStackEntry search_stack[MAX_PLY + 4];
+    int16_t* cont_hist_ptrs[MAX_PLY + 4] = {};
+    int16_t* cont_corr_ptrs[MAX_PLY + 4] = {};
     UndoEntry undo_stack[MAX_PLY + 4] = {};
     uint64_t ply_hashes[MAX_PLY + 4] = {};
     alignas(64) int16_t low_ply_history[gen::LOW_PLY_HISTORY_SIZE][gen::LOW_PLY_HISTORY_MOVE_SLOTS] = {};
@@ -283,22 +272,47 @@ struct alignas(64) SearchContext {
         }
     }
 
+    inline void set_stack_move(int ply, Move m, int8_t pc) noexcept {
+        search_stack[ply].move = m;
+        search_stack[ply].piece = pc;
+        if (m != 0 && pc >= 0) {
+            const int to_sq = move_to(m);
+            cont_hist_ptrs[ply] = cont_hist + size_t((pc << 6) | to_sq) * 768ULL;
+            const int pc_side = pc >= 6 ? 1 : 0;
+            const int pc_rel = pc >= 6 ? pc - 6 : pc;
+            cont_corr_ptrs[ply] = cont_corr_ptr + (size_t(pc_side) * 384ULL + size_t((pc_rel << 6) | to_sq)) * 384ULL;
+        } else {
+            cont_hist_ptrs[ply] = nullptr;
+            cont_corr_ptrs[ply] = nullptr;
+        }
+    }
+
+    inline void restore_stack_move(int ply, Move m, int8_t pc, int16_t* ch_ptr, int16_t* cc_ptr) noexcept {
+        search_stack[ply].move = m;
+        search_stack[ply].piece = pc;
+        cont_hist_ptrs[ply] = ch_ptr;
+        cont_corr_ptrs[ply] = cc_ptr;
+    }
+
+    inline void clear_stack_moves() noexcept {
+        for (int i = 0; i < MAX_PLY + 4; ++i) {
+            search_stack[i].move = 0;
+            search_stack[i].piece = -1;
+            cont_hist_ptrs[i] = nullptr;
+            cont_corr_ptrs[i] = nullptr;
+        }
+    }
+
     SearchContext()
         : owned_shared(std::make_unique<SharedSearchState>()),
-          cont_corr(make_aligned_array<int16_t>(CONT_CORR_ELEMS)),
           moves_stack(std::make_unique<ExtMove[]>(MOVES_STACK_SIZE)) {
-        cont_corr_ptr = cont_corr.get();
-        std::memset(cont_corr_ptr, 0, CONT_CORR_ELEMS * sizeof(int16_t));
         std::memcpy(tune, gen::DEFAULT_SEARCH_TUNE, sizeof(tune));
         rebuild_fast_divs();
         bind_shared(owned_shared.get());
     }
 
     explicit SearchContext(SharedSearchState* shared_ptr)
-        : cont_corr(make_aligned_array<int16_t>(CONT_CORR_ELEMS)),
-          moves_stack(std::make_unique<ExtMove[]>(MOVES_STACK_SIZE)) {
-        cont_corr_ptr = cont_corr.get();
-        std::memset(cont_corr_ptr, 0, CONT_CORR_ELEMS * sizeof(int16_t));
+        : moves_stack(std::make_unique<ExtMove[]>(MOVES_STACK_SIZE)) {
         std::memcpy(tune, gen::DEFAULT_SEARCH_TUNE, sizeof(tune));
         rebuild_fast_divs();
         bind_shared(shared_ptr);
@@ -309,10 +323,35 @@ struct alignas(64) SearchContext {
         const int64_t lmp_scale = int64_t(tune[TUNE_LMP_SCALE]);
         for (int d = 0; d < MAX_PLY; ++d) {
             const int64_t extra = d > gen::LMR_DIVISOR_MIN_DEPTH ? int64_t(d - gen::LMR_DIVISOR_MIN_DEPTH) : 0;
-            lmr_dyn_div[d] = FastDiv64::make(int64_t(gen::LMR_STAT_SCORE_DIV) + extra * step);
+            const int64_t dyn_div = int64_t(gen::LMR_STAT_SCORE_DIV) + extra * step;
+            lmr_dyn_mul[d] = (dyn_div >= 1025 && dyn_div <= 200000)
+                                 ? uint32_t(((1ULL << 42) + uint64_t(dyn_div) - 1ULL) / uint64_t(dyn_div))
+                                 : 0u;
             const int32_t raw = gen::LMP_MOVE_COUNT[d];
             lmp_limit[0][d] = std::max(int32_t(floor_div_const<100>(int64_t(raw >> 1) * lmp_scale)), gen::LMP_MIN_LIMIT);
             lmp_limit[1][d] = std::max(int32_t(floor_div_const<100>(int64_t(raw) * lmp_scale)), gen::LMP_MIN_LIMIT);
+        }
+        const int32_t table_scale_pct = tune[TUNE_LMR_TABLE_SCALE];
+        const int32_t not_imp_num = tune[TUNE_LMR_NOT_IMP];
+        for (int d = 0; d < 64; ++d) {
+            lmr_table[0][d][0] = 0;
+            lmr_table[1][d][0] = 0;
+            if (d == 0) {
+                for (int mc = 1; mc < 64; ++mc) {
+                    lmr_table[0][0][mc] = 0;
+                    lmr_table[1][0][mc] = 0;
+                }
+                continue;
+            }
+            const int64_t rd = int64_t(gen::REDUCTIONS[d]);
+            for (int mc = 1; mc < 64; ++mc) {
+                int64_t r_scale = rd * int64_t(gen::REDUCTIONS[mc]);
+                if (table_scale_pct != 100) r_scale = floor_div_const<100>(r_scale * table_scale_pct);
+                const int64_t r_imp = r_scale + gen::LMR_REDUCTION_BASE_ADD;
+                const int64_t r_not_imp = r_imp + floor_div_const<gen::LMR_NOT_IMP_DEN>(r_scale * not_imp_num);
+                lmr_table[0][d][mc] = int16_t(std::min<int64_t>(std::max<int64_t>(r_not_imp, -32767), 32767));
+                lmr_table[1][d][mc] = int16_t(std::min<int64_t>(std::max<int64_t>(r_imp, -32767), 32767));
+            }
         }
         nmp_r_div = FastDiv64::make(int64_t(tune[TUNE_NMP_R_DIV]));
         nmp_eval_div = FastDiv64::make(int64_t(tune[TUNE_NMP_EVAL_DIV]));
@@ -328,32 +367,32 @@ struct alignas(64) SearchContext {
             stop_flag = &s->stop_flag;
             cont_hist = s->continuation_history.get();
             pawn_hist = s->pawn_history.get();
-            pawn_dirty = s->pawn_dirty.get();
+            cont_corr_ptr = s->cont_corr.get();
             pawn_corr = s->pawn_corr.get();
             minor_corr = s->minor_corr.get();
             np_corr_w = s->np_corr_w.get();
             np_corr_b = s->np_corr_b.get();
-            pawn_bg = s->pawn_bg;
         }
+        std::memset(cont_hist_ptrs, 0, sizeof(cont_hist_ptrs));
+        std::memset(cont_corr_ptrs, 0, sizeof(cont_corr_ptrs));
     }
 
     void reset(bool reset_shared = true) {
         std::memset(killer_moves, 0, sizeof(killer_moves));
         std::memset(pv_table, 0, sizeof(pv_table));
-        std::memset(history_table, 0, sizeof(history_table));
-        std::memset(butterfly_history, 0, sizeof(butterfly_history));
+        std::memset(main_history, 0, sizeof(main_history));
         std::memset(capture_history, 0, sizeof(capture_history));
         std::memset(counter_moves, 0, sizeof(counter_moves));
         std::memset(last_iteration_pv, 0, sizeof(last_iteration_pv));
         std::memset(ply_hashes, 0, sizeof(ply_hashes));
         std::memset(game_history, 0, sizeof(game_history));
-        std::memset(cont_corr_ptr, 0, CONT_CORR_ELEMS * sizeof(int16_t));
         std::memset(low_ply_history, 0, sizeof(low_ply_history));
         if (reset_shared && shared) {
             shared->reset();
         }
-        pawn_bg = shared ? shared->pawn_bg : int16_t(-1238);
         for (auto& e : search_stack) e = SearchStackEntry{};
+        std::memset(cont_hist_ptrs, 0, sizeof(cont_hist_ptrs));
+        std::memset(cont_corr_ptrs, 0, sizeof(cont_corr_ptrs));
         last_iteration_pv_len = 0;
         root_excluded_count = 0;
         nodes_searched = 0;
@@ -378,12 +417,9 @@ struct alignas(64) SearchContext {
 
     void age_private_histories() {
         static_assert(gen::HISTORY_AGE_MAIN_DEN == 1024, "expected 1024");
-        for (int i = 0; i < 12; ++i)
-            for (int j = 0; j < 64; ++j)
-                history_table[i][j] = int16_t(trunc_div_pow2_const<10>(int64_t(history_table[i][j]) * gen::HISTORY_AGE_MAIN_NUM));
-        for (int i = 0; i < 64; ++i)
-            for (int j = 0; j < 64; ++j)
-                butterfly_history[i][j] = int16_t(trunc_div_pow2_const<10>(int64_t(butterfly_history[i][j]) * gen::HISTORY_AGE_MAIN_NUM));
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 4096; ++i)
+                main_history[c][i] = int16_t(trunc_div_pow2_const<10>(int64_t(main_history[c][i]) * gen::HISTORY_AGE_MAIN_NUM));
         static_assert(gen::LOW_PLY_HISTORY_AGE_RESET == 0, "expected 0 reset");
         std::memset(low_ply_history, 0, sizeof(low_ply_history));
     }
@@ -392,7 +428,6 @@ struct alignas(64) SearchContext {
         age_private_histories();
         if (shared) {
             shared->age_shared_histories();
-            pawn_bg = shared->pawn_bg;
         }
     }
 };

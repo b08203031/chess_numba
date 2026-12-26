@@ -44,15 +44,13 @@ inline int capture_victim_index(int victim_type) {
     return victim_type >= 6 ? victim_type - 6 : victim_type;
 }
 
-inline size_t cont_idx(int slot, int pp, int pto, int pt, int to_sq) {
-    return size_t(slot) * 589824ULL + size_t((pp << 6) | pto) * 768ULL + size_t((pt << 6) | to_sq);
+inline int from_to_index(int from_sq, int to_sq) {
+    return (to_sq << 6) | from_sq;
 }
 
 template <bool SMP>
 inline int32_t read_pawn_history(const SearchContext& ctx, uint64_t pawn_key_idx, int pt, int to_sq) {
-    if (!hload<SMP>(&ctx.pawn_dirty[pawn_key_idx])) return ctx.pawn_bg;
-    const int16_t raw = hload<SMP>(&ctx.pawn_hist[size_t(pawn_key_idx) * 768ULL + size_t((pt << 6) | to_sq)]);
-    return raw == PAWN_HIST_UNINIT ? ctx.pawn_bg : int32_t(raw);
+    return int32_t(hload<SMP>(&ctx.pawn_hist[size_t(pawn_key_idx) * 768ULL + size_t((pt << 6) | to_sq)]));
 }
 
 template <bool SMP>
@@ -68,7 +66,7 @@ template <bool SMP>
 int32_t get_quiet_stat_score(const SearchContext& ctx, int ply, int from_sq, int to_sq,
                              int agg, uint64_t pawn_key_idx, int32_t cont1_floor = -1000000000);
 template <bool SMP>
-int32_t get_lmr_stat_score(const SearchContext& ctx, int ply, int to_sq, int agg);
+int32_t get_lmr_stat_score(const SearchContext& ctx, int ply, int from_sq, int to_sq, int agg);
 int32_t compute_lmr_reduction_1024(int depth, int move_count, bool improving,
                                    int table_scale_pct, int not_imp_num);
 
@@ -81,11 +79,11 @@ void score_qs_captures_only(const Position& pos, ExtMove* moves,
                             int move_count, Move tt_move, const SearchContext& ctx);
 template <bool SMP>
 int score_quiets(const Position& pos, ExtMove* moves, int start_idx, int end_idx,
-                 const SearchContext& ctx, int ply, Move killer_1, Move killer_2, Move counter_move,
+                 const SearchContext& ctx, int ply, int depth,
+                 Move skip_k1, Move skip_k2, Move skip_cm,
                  Move tt_move, Move excluded_move,
                  uint64_t pawn_key_idx, Bitboard pinned_w, Bitboard pinned_b,
-                 Bitboard cs_n, Bitboard cs_b, Bitboard cs_r, Bitboard cs_q, Bitboard cs_p,
-                 int& good_playable_end_out);
+                 Bitboard cs_n, Bitboard cs_b, Bitboard cs_r, Bitboard cs_q, Bitboard cs_p);
 
 int partial_insertion_sort_moves(ExtMove* moves, int start_idx, int end_idx, int32_t limit);
 void insertion_sort_moves(ExtMove* moves, int start_idx, int end_idx);
