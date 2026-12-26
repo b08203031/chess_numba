@@ -891,15 +891,10 @@ def _persist_checkpoint(state_path: Path | None, optimizer, *, backend, profile,
 
 
 def _resolve_cpp_backend(cpp_exe_arg: str | None = None) -> Path | None:
-    """Return resolved chess_cpp binary path if available, else None."""
-    tools_dir = str(ROOT / "cpp_engine" / "tools")
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    try:
-        from cpp_match_backend import resolve_cpp_exe
-        return resolve_cpp_exe(cpp_exe_arg or None)
-    except (ImportError, FileNotFoundError):
-        return None
+    """Return resolved chess_cpp binary path via unified tools/match_core.py, else None."""
+    from tools.match_core import resolve_cpp_engine_exe
+
+    return resolve_cpp_engine_exe(cpp_exe_arg or None)
 
 
 def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
@@ -923,36 +918,28 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
     random.Random(opening_seed).shuffle(openings)
     concurrency = max(1, int(args.concurrency))
 
-    log_backend = "cpp_match_worker" if backend == "cpp" else backend
-    cpp_pool = None
+    log_backend = backend
+    spsa_pool = None
     worker_pool = None
-    slot_map = None
-    cpp_default_adj = None
-    format_overrides_fn = None
     set_search_params_fn = None
     play_match_pair_fn = None
 
-    if backend == "cpp":
-        tools_dir = str(ROOT / "cpp_engine" / "tools")
-        if tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
-        from cpp_match_backend import (
-            DEFAULT_ADJUDICATION as cpp_default_adj,
-            CppWorkerPool,
-            format_overrides as format_overrides_fn,
-            resolve_cpp_exe,
-        )
+    if backend in ("cpp", "uci"):
+        from tools.match_core import TournamentSpsaPool
 
-        exe_path = resolve_cpp_exe(cpp_exe or None)
         slot_map = {n: int(get_spec(n).runtime_index) for n in param_names}
-        cpp_pool = CppWorkerPool(
+        spsa_pool = TournamentSpsaPool(
+            mode="search",
+            index_map=slot_map,
+            backend=backend,
             concurrency=concurrency,
             tt_mb=int(args.tt_mb),
             threads=1,
-            exe_path=exe_path,
+            exe_path=cpp_exe or None,
         )
+        log_backend = spsa_pool.backend_label
         print(
-            f"[async-spsa] backend=cpp_match_worker exe={exe_path.name} "
+            f"[async-spsa] backend={log_backend} exe={spsa_pool.exe_path.name} "
             f"openings={len(openings)} nodes={args.nodes} movetime_ms={movetime_ms} "
             f"concurrency={concurrency} tt={args.tt_mb}MB pair_mode=2_games_per_update",
             flush=True,
@@ -1006,18 +993,15 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
 
             t_pair = time.time()
             try:
-                if backend == "cpp":
-                    assert cpp_pool is not None and slot_map is not None
-                    assert format_overrides_fn is not None and cpp_default_adj is not None
-                    pts_minus, pts_plus, _p1, _p2, _nds, _dt = cpp_pool.workers[worker_id].play_pair(
+                if spsa_pool is not None:
+                    pts_minus, pts_plus, _p1, _p2, _nds, _dt = spsa_pool.play_pair(
+                        worker_id,
                         opening,
-                        ew_a="-",
-                        ew_b="-",
-                        tune_a=format_overrides_fn(slot_map, probe["theta_minus"]),
-                        tune_b=format_overrides_fn(slot_map, probe["theta_plus"]),
+                        probe["theta_minus"],
+                        probe["theta_plus"],
                         nodes=int(args.nodes),
                         movetime_ms=movetime_ms,
-                        adjudicate=cpp_default_adj if adjudicate is not None else None,
+                        adjudicate=(adjudicate is not None),
                     )
                 else:
                     assert worker_pool is not None
@@ -1123,8 +1107,8 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
         print("\n[async-spsa] interrupted; saving checkpoint...", flush=True)
         raise
     finally:
-        if cpp_pool is not None:
-            cpp_pool.close()
+        if spsa_pool is not None:
+            spsa_pool.close()
         with state_lock:
             _persist_checkpoint(
                 state_path,

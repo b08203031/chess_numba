@@ -382,13 +382,10 @@ def _run_async_hce_spsa(args) -> int:
     backend_req = str(getattr(args, "backend", "auto") or "auto")
     movetime_ms = int(getattr(args, "movetime_ms", 0) or 0)
     cpp_exe_arg = str(getattr(args, "cpp_exe", "") or "").strip()
-    cpp_default_exe = ROOT / "cpp_engine" / ("chess_cpp.exe" if os.name == "nt" else "chess_cpp")
     if backend_req == "auto":
-        cpp_ready = (
-            (ROOT / "cpp_engine" / "tools" / "cpp_match_backend.py").is_file()
-            and (Path(cpp_exe_arg).is_file() if cpp_exe_arg else cpp_default_exe.is_file())
-        )
-        backend = "cpp" if cpp_ready else "inprocess"
+        from tools.match_core import resolve_cpp_engine_exe
+
+        backend = "cpp" if resolve_cpp_engine_exe(cpp_exe_arg or None) is not None else "inprocess"
     else:
         backend = backend_req
 
@@ -490,39 +487,29 @@ def _run_async_hce_spsa(args) -> int:
     random.Random(openings_seed).shuffle(openings)
 
     worker_pool = None
-    cpp_pool = None
-    cpp_format_overrides = None
+    spsa_pool = None
     play_match_pair = None
     set_eval_params = None
     log_backend = "inprocess"
 
-    if backend == "cpp":
-        cpp_tools_dir = ROOT / "cpp_engine" / "tools"
-        if not (cpp_tools_dir / "cpp_match_backend.py").is_file():
-            raise FileNotFoundError(
-                f"C++ backend missing at {cpp_tools_dir}; ensure cpp_engine/ is present."
-            )
-        if str(cpp_tools_dir) not in sys.path:
-            sys.path.insert(0, str(cpp_tools_dir))
-        from cpp_match_backend import (  # noqa: E402
-            DEFAULT_ADJUDICATION as CPP_DEFAULT_ADJUDICATION,
-            CppWorkerPool,
-            format_overrides as cpp_format_overrides_fn,
-        )
+    if backend in ("cpp", "uci"):
+        from tools.match_core import TournamentSpsaPool
 
-        cpp_format_overrides = cpp_format_overrides_fn
-        cpp_pool = CppWorkerPool(
+        spsa_pool = TournamentSpsaPool(
+            mode="eval",
+            index_map=EVAL_PARAM_INDEX,
+            backend=backend,
             concurrency=args.concurrency,
             tt_mb=args.tt_mb,
             threads=1,
             exe_path=cpp_exe_arg or None,
         )
-        if not args.no_verify and not cpp_pool.verify_live():
-            cpp_pool.close()
+        if not args.no_verify and not spsa_pool.verify_live():
+            spsa_pool.close()
             print("ERROR: C++ EvalWeights live mutation check failed — abort.", flush=True)
             return 2
-        adjudicate = CPP_DEFAULT_ADJUDICATION if args.adjudicate else None
-        log_backend = "cpp_match_worker"
+        adjudicate = bool(args.adjudicate)
+        log_backend = spsa_pool.backend_label
     else:
         from tune_eval_match.inprocess_match import (  # noqa: E402
             make_worker_pool,
@@ -643,17 +630,15 @@ def _run_async_hce_spsa(args) -> int:
             pair_nodes = 0
             pair_plies = None
             try:
-                if cpp_pool is not None:
-                    worker = cpp_pool.workers[worker_id]
-                    ew_minus = cpp_format_overrides(EVAL_PARAM_INDEX, probe["theta_minus"])
-                    ew_plus = cpp_format_overrides(EVAL_PARAM_INDEX, probe["theta_plus"])
-                    pts_minus, pts_plus, g1_plies, g2_plies, pair_nodes, elapsed_pair = worker.play_pair(
+                if spsa_pool is not None:
+                    pts_minus, pts_plus, g1_plies, g2_plies, pair_nodes, elapsed_pair = spsa_pool.play_pair(
+                        worker_id,
                         opening,
-                        ew_a=ew_minus,
-                        ew_b=ew_plus,
+                        probe["theta_minus"],
+                        probe["theta_plus"],
                         nodes=int(args.nodes),
                         movetime_ms=movetime_ms,
-                        adjudicate=adjudicate,
+                        adjudicate=bool(adjudicate),
                     )
                     pair_plies = [int(g1_plies), int(g2_plies)]
                 else:
@@ -761,8 +746,8 @@ def _run_async_hce_spsa(args) -> int:
     finally:
         with state_lock:
             _persist_all()
-        if cpp_pool is not None:
-            cpp_pool.close()
+        if spsa_pool is not None:
+            spsa_pool.close()
 
     if errors:
         worker_id, pair_idx, exc, tb = errors[0]

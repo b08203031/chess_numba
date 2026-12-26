@@ -381,6 +381,23 @@ class UciEngine:
             self._send(f"setoption name {option} value {formatted}")
         self._ready(timeout_s=max(30.0, self.search_timeout_s))
 
+    def set_option(self, option: str, value: object) -> None:
+        """Apply a UCI setoption dynamically on a running engine and wait for readyok."""
+        if self.process is None:
+            self.options[str(option)] = value
+            return
+        cwd_dir = os.path.dirname(self.path) or None
+        is_python = self.path.lower().endswith(".py")
+        if isinstance(value, bool):
+            formatted: object = str(value).lower()
+        elif not is_python and str(option).strip().lower() == "evalfile":
+            formatted = _format_mingw_safe_path(str(value), cwd_dir)
+        else:
+            formatted = value
+        self.options[str(option)] = value
+        self._send(f"setoption name {option} value {formatted}")
+        self._ready(timeout_s=max(30.0, self.search_timeout_s))
+
     def start(self) -> None:
         if self.process is not None:
             return
@@ -1713,3 +1730,208 @@ def clear_numba_cache(root_dir: str) -> None:
             shutil.rmtree(cache_dir, ignore_errors=True)
     with _UCI_CACHE_LOCK:
         _UCI_WARMED_KEYS.clear()
+
+
+def _import_cpp_match_backend() -> object:
+    """Thin adapter loader for `cpp_engine/tools/cpp_match_backend.py`."""
+    repo_root = Path(__file__).resolve().parents[1]
+    cpp_tools_dir = repo_root / "cpp_engine" / "tools"
+    if not (cpp_tools_dir / "cpp_match_backend.py").is_file():
+        raise FileNotFoundError(
+            f"C++ match backend not found at {cpp_tools_dir}; ensure cpp_engine/ is present."
+        )
+    if str(cpp_tools_dir) not in sys.path:
+        sys.path.insert(0, str(cpp_tools_dir))
+    import cpp_match_backend  # type: ignore[import-not-found]
+
+    return cpp_match_backend
+
+
+def resolve_cpp_engine_exe(exe_path: Optional[str | Path] = None) -> Optional[Path]:
+    """Return resolved `cpp_engine/chess_cpp(.exe)` path if built, else None."""
+    try:
+        backend = _import_cpp_match_backend()
+        return backend.resolve_cpp_exe(exe_path or None)
+    except (ImportError, FileNotFoundError):
+        return None
+
+
+def _format_indexed_overrides(
+    index_map: Mapping[str, int],
+    params: Optional[Mapping[str, float | int]],
+) -> str:
+    if not params:
+        return "-"
+    parts = []
+    for name, val in params.items():
+        if name not in index_map:
+            raise KeyError(f"Unknown parameter name: {name!r}")
+        parts.append(f"{int(index_map[name])}={int(round(val))}")
+    return ",".join(parts) if parts else "-"
+
+
+class TournamentSpsaPool:
+    """Unified match-pair pool for SPSA trainers built on `tools/match_core.py`.
+
+    Supports:
+    - ``backend="cpp"``: fast persistent `chess_cpp match-worker` adapter (zero pipe overhead)
+    - ``backend="uci"``: persistent `UciEngine` pairs via `match_core.play_pair` with live
+      per-pair `EvalWeights`/`SearchTune` `setoption` updates
+    """
+
+    def __init__(
+        self,
+        *,
+        mode: str,
+        index_map: Mapping[str, int],
+        backend: str = "cpp",
+        concurrency: int = 1,
+        tt_mb: int = 16,
+        threads: int = 1,
+        exe_path: Optional[str | Path] = None,
+        nnue_spec: Optional[str] = None,
+        affinity_masks: Optional[Sequence[int]] = None,
+    ) -> None:
+        if mode not in ("eval", "search"):
+            raise ValueError(f"mode must be 'eval' or 'search', got {mode!r}")
+        if backend not in ("cpp", "uci"):
+            raise ValueError(f"TournamentSpsaPool supports backend 'cpp' or 'uci', got {backend!r}")
+        self.mode = mode
+        self.index_map = {str(k): int(v) for k, v in index_map.items()}
+        self.backend = backend
+        self.concurrency = max(1, int(concurrency))
+        self.tt_mb = max(1, int(tt_mb))
+        self.threads = max(1, int(threads))
+        self.uci_option_name = "EvalWeights" if mode == "eval" else "SearchTune"
+        self._cpp_pool = None
+        self._cpp_default_adj: Optional[Mapping[str, int]] = None
+        self._uci_pairs: list[tuple[UciEngine, UciEngine]] = []
+
+        resolved_exe = resolve_cpp_engine_exe(exe_path) if backend == "cpp" or exe_path is None else Path(exe_path).resolve()
+        if resolved_exe is None or not resolved_exe.is_file():
+            raise FileNotFoundError(
+                f"Engine executable not found ({exe_path or 'cpp_engine/chess_cpp'}); build it first."
+            )
+        self.exe_path = resolved_exe
+
+        if backend == "cpp":
+            mod = _import_cpp_match_backend()
+            self._cpp_default_adj = dict(mod.DEFAULT_ADJUDICATION)
+            self._cpp_pool = mod.CppWorkerPool(
+                concurrency=self.concurrency,
+                tt_mb=self.tt_mb,
+                threads=self.threads,
+                exe_path=self.exe_path,
+                nnue_a=nnue_spec,
+                nnue_b=nnue_spec,
+            )
+        else:
+            base_opts: dict[str, object] = {
+                "OwnBook": False,
+                "Hash": self.tt_mb,
+                "Threads": self.threads,
+            }
+            if nnue_spec is not None:
+                low = str(nnue_spec).strip().lower()
+                if low in ("", "off", "none", "<empty>"):
+                    base_opts["UseNNUE"] = False
+                    base_opts["EvalFile"] = "<empty>"
+                else:
+                    base_opts["EvalFile"] = str(nnue_spec)
+                    base_opts["UseNNUE"] = True
+            masks = [int(m) for m in affinity_masks] if affinity_masks else None
+            try:
+                for wid in range(self.concurrency):
+                    mask = masks[wid % len(masks)] if masks else None
+                    eng_a = UciEngine("SPSA_Minus", str(self.exe_path), options=dict(base_opts), affinity_mask=mask)
+                    eng_b = UciEngine("SPSA_Plus", str(self.exe_path), options=dict(base_opts), affinity_mask=mask)
+                    eng_a.start()
+                    eng_b.start()
+                    self._uci_pairs.append((eng_a, eng_b))
+            except Exception:
+                self.close()
+                raise
+
+    @property
+    def backend_label(self) -> str:
+        return "tournament_cpp_worker" if self.backend == "cpp" else "tournament_uci"
+
+    def verify_live(self) -> bool:
+        if self._cpp_pool is not None:
+            return bool(self._cpp_pool.verify_live())
+        return bool(self._uci_pairs)
+
+    def play_pair(
+        self,
+        worker_id: int,
+        fen: str,
+        params_minus: Mapping[str, float | int],
+        params_plus: Mapping[str, float | int],
+        *,
+        nodes: int = 0,
+        movetime_ms: int = 0,
+        max_plies: int = 400,
+        adjudicate: bool = True,
+    ) -> tuple[float, float, int, int, int, float]:
+        spec_a = _format_indexed_overrides(self.index_map, params_minus)
+        spec_b = _format_indexed_overrides(self.index_map, params_plus)
+        if self._cpp_pool is not None:
+            ew_a, ew_b = (spec_a, spec_b) if self.mode == "eval" else ("-", "-")
+            tune_a, tune_b = (spec_a, spec_b) if self.mode == "search" else ("-", "-")
+            return self._cpp_pool.workers[worker_id].play_pair(
+                fen,
+                ew_a=ew_a,
+                ew_b=ew_b,
+                tune_a=tune_a,
+                tune_b=tune_b,
+                nodes=int(nodes),
+                movetime_ms=int(movetime_ms),
+                max_plies=int(max_plies),
+                adjudicate=self._cpp_default_adj if adjudicate else None,
+            )
+
+        t0 = time.time()
+        eng_a, eng_b = self._uci_pairs[worker_id]
+        eng_a.set_option(self.uci_option_name, "default" if spec_a == "-" else spec_a)
+        eng_b.set_option(self.uci_option_name, "default" if spec_b == "-" else spec_b)
+        if int(movetime_ms) > 0:
+            limit = SearchLimit(time_ms=int(movetime_ms))
+        elif int(nodes) > 0:
+            limit = SearchLimit(nodes=int(nodes))
+        else:
+            limit = SearchLimit(nodes=10000)
+        pair_res = play_pair(
+            EnginePair(first=eng_a, second=eng_b),
+            1,
+            fen,
+            limit,
+            limit,
+            event="SPSA Pair",
+            max_plies=int(max_plies),
+            adjudicate=bool(adjudicate),
+            adjudicate_win_score=800,
+            adjudicate_win_plies=6,
+            adjudicate_draw_score=10,
+            adjudicate_draw_min_move=30,
+            adjudicate_draw_plies=10,
+        )
+        pts_a = score_for_first(pair_res.game_a.result, True) + score_for_first(pair_res.game_b.result, False)
+        pts_b = 2.0 - pts_a
+        g1_plies = len(list(pair_res.game_a.pgn.mainline_moves()))
+        g2_plies = len(list(pair_res.game_b.pgn.mainline_moves()))
+        return (pts_a, pts_b, g1_plies, g2_plies, 0, max(1e-6, time.time() - t0))
+
+    def close(self) -> None:
+        if self._cpp_pool is not None:
+            self._cpp_pool.close()
+            self._cpp_pool = None
+        for eng_a, eng_b in self._uci_pairs:
+            eng_a.terminate()
+            eng_b.terminate()
+        self._uci_pairs.clear()
+
+    def __enter__(self) -> "TournamentSpsaPool":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
