@@ -67,12 +67,17 @@ constexpr int ROOK_DIRS[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
 void init_sliders(Magic* magics, Bitboard* table, int table_size, const uint64_t* magic_nums,
                   const uint8_t* rel_bits, const int (*dirs)[2], bool bishop) {
+#ifdef USE_PEXT
+    (void)magic_nums;
+#endif
     int offset = 0;
     for (int sq = 0; sq < 64; ++sq) {
         Magic& m = magics[sq];
         m.mask = bishop ? mask_bishop(sq) : mask_rook(sq);
+#ifndef USE_PEXT
         m.magic = magic_nums[sq];
         m.shift = 64u - rel_bits[sq];
+#endif
         m.attacks = table + offset;
         if (popcount(m.mask) != rel_bits[sq]) {
             std::fprintf(stderr, "relevant-bits mismatch at sq %d\n", sq);

@@ -1,6 +1,7 @@
 #include "heuristics.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdlib>
 
 #include "bitboard.h"
@@ -55,89 +56,16 @@ inline void compute_threat_by_lesser(const Position& pos, Bitboard& t_pawn, Bitb
     }
 }
 
-inline const int16_t* cont_ptr_at(const SearchContext& ctx, int ply, int back, int slot,
-                                  const int16_t* zero_cont) {
+inline const int16_t* cont_ptr_at_side(const SearchContext& ctx, int ply, int back, int slot,
+                                       size_t stm_row, const int16_t* zero_cont) {
     if (ply >= back) {
         const auto& e = ctx.search_stack[ply - back];
         if (e.move != 0 && e.piece != -1) {
-            const size_t off = size_t(slot) * 589824ULL + size_t((e.piece << 6) | move_to(e.move)) * 768ULL;
+            const size_t off = size_t(slot) * 589824ULL + size_t((e.piece << 6) | move_to(e.move)) * 768ULL + stm_row;
             return ctx.cont_hist + off;
         }
     }
     return zero_cont;
-}
-
-template <bool SMP, bool IN_LPH, bool PH_DIRTY, bool HAS_THREAT>
-void score_quiets_loop(const Position& pos, ExtMove* moves, int start_idx, int end_idx,
-                       const SearchContext& ctx, int ply, Move killer_1, Move killer_2, Move counter_move,
-                       Bitboard pinned_w, Bitboard pinned_b,
-                       const Bitboard cs_for_pt[6], Bitboard cs_all,
-                       const Bitboard threat_for_pt[6],
-                       const int16_t* ch0, const int16_t* ch1,
-                       const int16_t* ch2, const int16_t* ch3,
-                       const int16_t* ch4,
-                       const int16_t* ph_row, int32_t ph_bg,
-                       const int16_t* lph_row, int32_t k1_bonus, int32_t k2_bonus,
-                       int32_t cm_bonus, int32_t chk_see_thr) {
-    for (int i = start_idx; i < end_idx; ++i) {
-        const Move m = moves[i].move;
-        const int to_sq = move_to(m), from_sq = move_from(m);
-        const int agg = pos.mailbox[from_sq];
-        const int rel_pt = agg >= 6 ? agg - 6 : agg;
-        const int agg_to = (agg << 6) | to_sq;
-        int32_t ph_val = ph_bg;
-        if constexpr (PH_DIRTY) {
-            const int16_t ph_raw = hload<SMP>(&ph_row[agg_to]);
-            if (ph_raw != PAWN_HIST_UNINIT) ph_val = int32_t(ph_raw);
-        }
-        int32_t lph_t = 0;
-        if constexpr (IN_LPH) {
-            const int64_t num = int64_t(gen::LPH_ORDER_SCALE) * lph_row[m & gen::LOW_PLY_HISTORY_MASK];
-            switch (ply) {
-                case 0: lph_t = int32_t(num); break;
-                case 1: lph_t = int32_t(floor_div_const<2>(num)); break;
-                case 2: lph_t = int32_t(floor_div_const<3>(num)); break;
-                case 3: lph_t = int32_t(floor_div_const<4>(num)); break;
-                default: lph_t = int32_t(floor_div_const<5>(num)); break;
-            }
-        }
-
-        int32_t score =
-            ctx.history_table[agg][to_sq] * gen::ORDERING_WEIGHT_MAIN +
-            ph_val * gen::ORDERING_WEIGHT_PAWN +
-            ctx.butterfly_history[from_sq][to_sq] * gen::ORDERING_WEIGHT_BUTTERFLY +
-            int32_t(hload<SMP>(&ch0[agg_to])) * gen::ORDERING_WEIGHT_CONT_1 +
-            int32_t(hload<SMP>(&ch1[agg_to])) * gen::ORDERING_WEIGHT_CONT_2 +
-            int32_t(hload<SMP>(&ch2[agg_to])) * gen::ORDERING_WEIGHT_CONT_3 +
-            int32_t(hload<SMP>(&ch3[agg_to])) * gen::ORDERING_WEIGHT_CONT_4 +
-            int32_t(hload<SMP>(&ch4[agg_to])) * gen::ORDERING_WEIGHT_CONT_5 +
-            lph_t;
-
-        const Bitboard to_bb = sq_bb(to_sq);
-        if (m == killer_1) {
-            score += k1_bonus;
-        } else if (m == killer_2) {
-            score += k2_bonus;
-        } else if (m == counter_move) {
-            score += cm_bonus;
-        } else if ((cs_all & to_bb) && (cs_for_pt[rel_pt] & to_bb)) {
-            if (!gen::ENABLE_CHECK_SEE_GATE ||
-                see_ge(pos, from_sq, to_sq, chk_see_thr, pinned_w, pinned_b, agg, -2, QUEEN))
-                score += gen::CHECK_BONUS;
-        }
-
-        if constexpr (HAS_THREAT) {
-            const Bitboard threat_bb = threat_for_pt[rel_pt];
-            if (threat_bb) {
-                const Bitboard from_bb = sq_bb(from_sq);
-                const int from_t = (threat_bb & from_bb) ? 1 : 0;
-                const int to_t = (threat_bb & to_bb) ? 1 : 0;
-                if (from_t != to_t)
-                    score += gen::MG_MATERIAL_VALUES[rel_pt] * gen::QUIET_THREAT_BY_LESSER_MULT * (from_t - to_t);
-            }
-        }
-        moves[i].score = score;
-    }
 }
 
 }  // namespace
@@ -152,7 +80,8 @@ void update_pawn_history(SearchContext& ctx, uint64_t pawn_key_idx, int pt, int 
     const int16_t raw = hload<SMP>(&ctx.pawn_hist[idx]);
     const int32_t cur = raw == PAWN_HIST_UNINIT ? ctx.pawn_bg : int32_t(raw);
     hstore<SMP>(&ctx.pawn_hist[idx], int16_t(apply_gravity_const<gen::HISTORY_MAX_PAWN>(cur, scaled)));
-    hstore<SMP>(&ctx.pawn_dirty[pawn_key_idx], uint8_t(1));
+    if (!hload<SMP>(&ctx.pawn_dirty[pawn_key_idx]))
+        hstore<SMP>(&ctx.pawn_dirty[pawn_key_idx], uint8_t(1));
 }
 
 template <bool SMP>
@@ -174,21 +103,21 @@ void update_continuation_histories_all(SearchContext& ctx, int target_ply, Move 
 
 void update_low_ply_history(SearchContext& ctx, int ply, Move move, int32_t raw_bonus) {
     if (ply < 0 || ply >= gen::LOW_PLY_HISTORY_SIZE) return;
-    const size_t idx = size_t(ply) * gen::LOW_PLY_HISTORY_MOVE_SLOTS + size_t(move & gen::LOW_PLY_HISTORY_MASK);
+    const size_t slot = size_t(move & gen::LOW_PLY_HISTORY_MASK);
     static_assert(gen::HISTORY_LPH_SCALE_DEN == 1024, "expected 1024");
     const int32_t scaled = int32_t(trunc_div_pow2_const<10>(int64_t(raw_bonus) * gen::HISTORY_LPH_SCALE_NUM));
     const int32_t clamped = std::min(std::max(scaled, -gen::LOW_PLY_HISTORY_MAX), gen::LOW_PLY_HISTORY_MAX);
-    const int32_t curr = ctx.low_ply_history[idx];
+    const int32_t curr = ctx.low_ply_history[ply][slot];
     const int32_t ac = clamped < 0 ? -clamped : clamped;
-    ctx.low_ply_history[idx] = int16_t(curr + clamped - (curr * ac) / gen::LOW_PLY_HISTORY_MAX);
+    ctx.low_ply_history[ply][slot] = int16_t(curr + clamped - trunc_div_i32_const<gen::LOW_PLY_HISTORY_MAX>(curr * ac));
 }
 
 template <bool SMP>
 void update_quiet_stats_on_tt_hit(SearchContext& ctx, Move tt_move, int tt_agg, int tt_to,
                                    uint64_t pawn_key_idx, int32_t tt_bonus, int ply) {
-    ctx.history_table[tt_agg][tt_to] = apply_gravity_const<gen::HISTORY_MAX_MAIN>(ctx.history_table[tt_agg][tt_to], tt_bonus);
+    ctx.history_table[tt_agg][tt_to] = int16_t(apply_gravity_const<gen::HISTORY_MAX_MAIN>(ctx.history_table[tt_agg][tt_to], tt_bonus));
     const int tt_from = move_from(tt_move);
-    ctx.butterfly_history[tt_from][tt_to] = apply_gravity_const<gen::HISTORY_MAX_BUTTERFLY>(ctx.butterfly_history[tt_from][tt_to], tt_bonus);
+    ctx.butterfly_history[tt_from][tt_to] = int16_t(apply_gravity_const<gen::HISTORY_MAX_BUTTERFLY>(ctx.butterfly_history[tt_from][tt_to], tt_bonus));
     update_pawn_history<SMP>(ctx, pawn_key_idx, tt_agg, tt_to, tt_bonus);
     if (ply < gen::LOW_PLY_HISTORY_SIZE) update_low_ply_history(ctx, ply, tt_move, tt_bonus);
     update_continuation_histories_all<SMP>(ctx, ply, tt_move, tt_agg, tt_bonus);
@@ -302,27 +231,34 @@ void score_qs_captures_only(const Position& pos, ExtMove* moves,
 }
 
 template <bool SMP>
-[[gnu::noinline]] void score_quiets(const Position& pos, ExtMove* moves, int start_idx, int end_idx,
-                  const SearchContext& ctx, int ply, Move killer_1, Move killer_2, Move counter_move,
-                  uint64_t pawn_key_idx, Bitboard pinned_w, Bitboard pinned_b,
-                  Bitboard cs_n, Bitboard cs_b, Bitboard cs_r, Bitboard cs_q, Bitboard cs_p) {
-    if (start_idx >= end_idx) return;
+[[gnu::noinline]] int score_quiets(const Position& pos, ExtMove* moves, int start_idx, int end_idx,
+                 const SearchContext& ctx, int ply, Move killer_1, Move killer_2, Move counter_move,
+                 Move tt_move, Move excluded_move,
+                 uint64_t pawn_key_idx, Bitboard pinned_w, Bitboard pinned_b,
+                 Bitboard cs_n, Bitboard cs_b, Bitboard cs_r, Bitboard cs_q, Bitboard cs_p,
+                 int& good_playable_end_out) {
+    good_playable_end_out = start_idx;
+    if (start_idx >= end_idx) return start_idx;
     PROF_SCOPE(PROF_SCORE_QUIETS);
-    static const int16_t ZERO_CONT[12 * 64] = {};
+    alignas(64) static const int16_t ZERO_CONT[6 * 64] = {};
 
-    const int16_t* ch0 = cont_ptr_at(ctx, ply, 1, 0, ZERO_CONT);
-    const int16_t* ch1 = cont_ptr_at(ctx, ply, 2, 1, ZERO_CONT);
-    const int16_t* ch2 = cont_ptr_at(ctx, ply, 3, 2, ZERO_CONT);
-    const int16_t* ch3 = cont_ptr_at(ctx, ply, 4, 3, ZERO_CONT);
-    const int16_t* ch4 = cont_ptr_at(ctx, ply, 6, 4, ZERO_CONT);
-    const int16_t* ph_row = ctx.pawn_hist + size_t(pawn_key_idx) * 768ULL;
+    const int stm_off = pos.side == WHITE ? 0 : 6;
+    const size_t stm_row = size_t(stm_off) << 6;
+    const int16_t* hist_row = &ctx.history_table[stm_off][0];
+    const int16_t* ch0 = cont_ptr_at_side(ctx, ply, 1, 0, stm_row, ZERO_CONT);
+    const int16_t* ch1 = cont_ptr_at_side(ctx, ply, 2, 1, stm_row, ZERO_CONT);
+    const int16_t* ch2 = cont_ptr_at_side(ctx, ply, 3, 2, stm_row, ZERO_CONT);
+    const int16_t* ch3 = cont_ptr_at_side(ctx, ply, 4, 3, stm_row, ZERO_CONT);
+    const int16_t* ch4 = cont_ptr_at_side(ctx, ply, 6, 4, stm_row, ZERO_CONT);
+    const int16_t* ph_row = ctx.pawn_hist + size_t(pawn_key_idx) * 768ULL + stm_row;
     const bool ph_dirty = hload<SMP>(&ctx.pawn_dirty[pawn_key_idx]) != 0;
 
-    const size_t stm_row = size_t(pos.side == WHITE ? 0 : 6) << 6;
-    __builtin_prefetch(ch0 + stm_row, 0, 1);
-    __builtin_prefetch(ch1 + stm_row, 0, 1);
-    __builtin_prefetch(ch2 + stm_row, 0, 1);
-    if (ph_dirty) __builtin_prefetch(ph_row + stm_row, 0, 1);
+    __builtin_prefetch(ch0, 0, 1);
+    __builtin_prefetch(ch1, 0, 1);
+    __builtin_prefetch(ch2, 0, 1);
+    __builtin_prefetch(ch3, 0, 1);
+    __builtin_prefetch(ch4, 0, 1);
+    if (ph_dirty) __builtin_prefetch(ph_row, 0, 1);
 
     Bitboard cs_all = cs_n | cs_b | cs_r | cs_q | cs_p;
     if (!cs_all) {
@@ -338,28 +274,106 @@ template <bool SMP>
 
     Bitboard t_pawn = 0, t_rook = 0, t_queen = 0;
     compute_threat_by_lesser(pos, t_pawn, t_rook, t_queen);
-    const bool has_threat = (t_pawn | t_rook | t_queen) != 0;
     const Bitboard threat_for_pt[6] = {0ULL, t_pawn, t_pawn, t_rook, t_queen, 0ULL};
 
     const int32_t ph_bg = ctx.pawn_bg;
     const bool in_lph = ply >= 0 && ply < gen::LOW_PLY_HISTORY_SIZE;
-    const int16_t* lph_row = in_lph ? (ctx.low_ply_history.data() + size_t(ply) * gen::LOW_PLY_HISTORY_MOVE_SLOTS) : nullptr;
+    const int16_t* const lph_row = in_lph ? ctx.low_ply_history[ply] : nullptr;
+    // Exact zero-idiv floor division for |num| <= 262144 (lph in [-7183, 7183], scale = 8 -> |num| <= 57464):
+    // floor_div(num, d) = ((uint64_t(num + 300000) * MULT[d-1]) >> 32) - (300000 / d).
+    static constexpr uint64_t LPH_DIV_MULT[5] = {
+        0x100000000ULL, 0x80000000ULL, 0x55555556ULL, 0x40000000ULL, 0x33333334ULL
+    };
+    static constexpr int32_t LPH_DIV_BIAS[5] = {300000, 150000, 100000, 75000, 60000};
+    const int lph_slot = in_lph ? (ply < 5 ? ply : 4) : 0;
+    const uint64_t lph_mult = LPH_DIV_MULT[lph_slot];
+    const int32_t lph_bias = LPH_DIV_BIAS[lph_slot];
+
     const int32_t k1_bonus = ctx.tune[TUNE_ORDER_KILLER_1];
     const int32_t cm_bonus = ctx.tune[TUNE_ORDER_COUNTER];
     const int32_t k2_bonus = int32_t(floor_div_const<2>(int64_t(k1_bonus) + cm_bonus));
     const int32_t chk_see_thr = ctx.tune[TUNE_CHECK_SEE_THR];
 
-    const int mode = (in_lph ? 4 : 0) | (ph_dirty ? 2 : 0) | (has_threat ? 1 : 0);
-    switch (mode) {
-        case 0: score_quiets_loop<SMP, false, false, false>(pos, moves, start_idx, end_idx, ctx, ply, killer_1, killer_2, counter_move, pinned_w, pinned_b, cs_for_pt, cs_all, threat_for_pt, ch0, ch1, ch2, ch3, ch4, ph_row, ph_bg, lph_row, k1_bonus, k2_bonus, cm_bonus, chk_see_thr); break;
-        case 1: score_quiets_loop<SMP, false, false, true>(pos, moves, start_idx, end_idx, ctx, ply, killer_1, killer_2, counter_move, pinned_w, pinned_b, cs_for_pt, cs_all, threat_for_pt, ch0, ch1, ch2, ch3, ch4, ph_row, ph_bg, lph_row, k1_bonus, k2_bonus, cm_bonus, chk_see_thr); break;
-        case 2: score_quiets_loop<SMP, false, true, false>(pos, moves, start_idx, end_idx, ctx, ply, killer_1, killer_2, counter_move, pinned_w, pinned_b, cs_for_pt, cs_all, threat_for_pt, ch0, ch1, ch2, ch3, ch4, ph_row, ph_bg, lph_row, k1_bonus, k2_bonus, cm_bonus, chk_see_thr); break;
-        case 3: score_quiets_loop<SMP, false, true, true>(pos, moves, start_idx, end_idx, ctx, ply, killer_1, killer_2, counter_move, pinned_w, pinned_b, cs_for_pt, cs_all, threat_for_pt, ch0, ch1, ch2, ch3, ch4, ph_row, ph_bg, lph_row, k1_bonus, k2_bonus, cm_bonus, chk_see_thr); break;
-        case 4: score_quiets_loop<SMP, true, false, false>(pos, moves, start_idx, end_idx, ctx, ply, killer_1, killer_2, counter_move, pinned_w, pinned_b, cs_for_pt, cs_all, threat_for_pt, ch0, ch1, ch2, ch3, ch4, ph_row, ph_bg, lph_row, k1_bonus, k2_bonus, cm_bonus, chk_see_thr); break;
-        case 5: score_quiets_loop<SMP, true, false, true>(pos, moves, start_idx, end_idx, ctx, ply, killer_1, killer_2, counter_move, pinned_w, pinned_b, cs_for_pt, cs_all, threat_for_pt, ch0, ch1, ch2, ch3, ch4, ph_row, ph_bg, lph_row, k1_bonus, k2_bonus, cm_bonus, chk_see_thr); break;
-        case 6: score_quiets_loop<SMP, true, true, false>(pos, moves, start_idx, end_idx, ctx, ply, killer_1, killer_2, counter_move, pinned_w, pinned_b, cs_for_pt, cs_all, threat_for_pt, ch0, ch1, ch2, ch3, ch4, ph_row, ph_bg, lph_row, k1_bonus, k2_bonus, cm_bonus, chk_see_thr); break;
-        default: score_quiets_loop<SMP, true, true, true>(pos, moves, start_idx, end_idx, ctx, ply, killer_1, killer_2, counter_move, pinned_w, pinned_b, cs_for_pt, cs_all, threat_for_pt, ch0, ch1, ch2, ch3, ch4, ph_row, ph_bg, lph_row, k1_bonus, k2_bonus, cm_bonus, chk_see_thr); break;
+    static constexpr int32_t THREAT_BONUS[6] = {
+        gen::MG_MATERIAL_VALUES[0] * gen::QUIET_THREAT_BY_LESSER_MULT,
+        gen::MG_MATERIAL_VALUES[1] * gen::QUIET_THREAT_BY_LESSER_MULT,
+        gen::MG_MATERIAL_VALUES[2] * gen::QUIET_THREAT_BY_LESSER_MULT,
+        gen::MG_MATERIAL_VALUES[3] * gen::QUIET_THREAT_BY_LESSER_MULT,
+        gen::MG_MATERIAL_VALUES[4] * gen::QUIET_THREAT_BY_LESSER_MULT,
+        0,
+    };
+
+    int k = start_idx;
+
+    for (int i = start_idx; i < end_idx; ++i) {
+        const Move m = moves[i].move;
+        const int to_sq = move_to(m), from_sq = move_from(m);
+        const int agg = pos.mailbox[from_sq];
+        const int rel_pt = agg - stm_off;
+        const int rel_to = (rel_pt << 6) | to_sq;
+
+        int32_t ph_val = ph_bg;
+        if (__builtin_expect(ph_dirty, 1)) {
+            const int16_t ph_raw = hload<SMP>(&ph_row[rel_to]);
+            if (ph_raw != PAWN_HIST_UNINIT) ph_val = int32_t(ph_raw);
+        }
+
+        int32_t score =
+            int32_t(hist_row[rel_to]) * gen::ORDERING_WEIGHT_MAIN +
+            ph_val * gen::ORDERING_WEIGHT_PAWN +
+            int32_t(ctx.butterfly_history[from_sq][to_sq]) * gen::ORDERING_WEIGHT_BUTTERFLY +
+            int32_t(hload<SMP>(&ch0[rel_to])) * gen::ORDERING_WEIGHT_CONT_1 +
+            int32_t(hload<SMP>(&ch1[rel_to])) * gen::ORDERING_WEIGHT_CONT_2 +
+            int32_t(hload<SMP>(&ch2[rel_to])) * gen::ORDERING_WEIGHT_CONT_3 +
+            int32_t(hload<SMP>(&ch3[rel_to])) * gen::ORDERING_WEIGHT_CONT_4 +
+            int32_t(hload<SMP>(&ch4[rel_to])) * gen::ORDERING_WEIGHT_CONT_5;
+
+        if (__builtin_expect(lph_row != nullptr, 0)) {
+            const int32_t num = int32_t(gen::LPH_ORDER_SCALE) * int32_t(lph_row[m & gen::LOW_PLY_HISTORY_MASK]);
+            score += int32_t((uint64_t(uint32_t(num + 300000)) * lph_mult) >> 32) - lph_bias;
+        }
+
+        const Bitboard to_bb = sq_bb(to_sq);
+        if (m == killer_1) {
+            score += k1_bonus;
+        } else if (m == killer_2) {
+            score += k2_bonus;
+        } else if (m == counter_move) {
+            score += cm_bonus;
+        } else if ((cs_all & to_bb) && (cs_for_pt[rel_pt] & to_bb)) {
+            if (!gen::ENABLE_CHECK_SEE_GATE ||
+                see_ge(pos, from_sq, to_sq, chk_see_thr, pinned_w, pinned_b, agg, -2, QUEEN))
+                score += gen::CHECK_BONUS;
+        }
+
+        const Bitboard threat_bb = threat_for_pt[rel_pt];
+        const Bitboard from_bb = sq_bb(from_sq);
+        if (threat_bb & (from_bb | to_bb)) {
+            const int from_t = (threat_bb & from_bb) ? 1 : 0;
+            const int to_t = (threat_bb & to_bb) ? 1 : 0;
+            if (from_t != to_t)
+                score += THREAT_BONUS[rel_pt] * (from_t - to_t);
+        }
+
+        // Exact O(N) fused partition reproducing partial_insertion_sort_moves's bad-quiet permutation
+        // bit-for-bit, while inserting only the ~5 good quiets (tie-stable) in-place.
+        if (score >= gen::GOOD_QUIET_THRESHOLD) {
+            if (i != k) moves[i].move = moves[k].move;
+            const int32_t eff_sc = (m != tt_move && m != excluded_move) ? score : INT32_MIN;
+            int q = k;
+            while (q > start_idx && moves[q - 1].score < eff_sc) {
+                moves[q] = moves[q - 1];
+                --q;
+            }
+            moves[q].move = m;
+            moves[q].score = eff_sc;
+            ++k;
+        }
     }
+    int playable_end = k;
+    while (playable_end > start_idx && moves[playable_end - 1].score == INT32_MIN) --playable_end;
+    good_playable_end_out = playable_end;
+    return k;
 }
 
 int partial_insertion_sort_moves(ExtMove* moves, int start_idx, int end_idx, int32_t limit) {
@@ -488,5 +502,5 @@ template int32_t get_lmr_stat_score<false>(const SearchContext&, int, int, int);
 template int32_t get_lmr_stat_score<true>(const SearchContext&, int, int, int);
 template void score_captures_with_tt_lazy<false>(const Position&, ExtMove*, int, Move, const SearchContext&, int);
 template void score_captures_with_tt_lazy<true>(const Position&, ExtMove*, int, Move, const SearchContext&, int);
-template void score_quiets<false>(const Position&, ExtMove*, int, int, const SearchContext&, int, Move, Move, Move, uint64_t, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard);
-template void score_quiets<true>(const Position&, ExtMove*, int, int, const SearchContext&, int, Move, Move, Move, uint64_t, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard);
+template int score_quiets<false>(const Position&, ExtMove*, int, int, const SearchContext&, int, Move, Move, Move, Move, Move, uint64_t, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, int&);
+template int score_quiets<true>(const Position&, ExtMove*, int, int, const SearchContext&, int, Move, Move, Move, Move, Move, uint64_t, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, Bitboard, int&);

@@ -148,16 +148,20 @@ template <bool CHECK_KING = true>
 inline bool sq_attacked_core(const Position& pos, int sq, Bitboard occ, int attacker) {
     const Bitboard* pb = pos.pieces;
     const int off = attacker == WHITE ? 0 : 6;
-    if (PAWN_ATTACKS[attacker][sq] & pb[off + PAWN]) return true;
+    Bitboard leapers = (PAWN_ATTACKS[attacker][sq] & pb[off + PAWN]) |
+                       (KNIGHT_ATTACKS[sq] & pb[off + KNIGHT]);
     if constexpr (CHECK_KING) {
-        if (KING_ATTACKS[sq] & pb[off + KING]) return true;
+        leapers |= KING_ATTACKS[sq] & pb[off + KING];
     }
-    if (KNIGHT_ATTACKS[sq] & pb[off + KNIGHT]) return true;
+    if (leapers) return true;
     const Bitboard q = pb[off + QUEEN];
     const Bitboard diag = pb[off + BISHOP] | q;
-    if ((diag & BISHOP_RAYS[sq]) && (bishop_attacks(sq, occ) & diag)) return true;
     const Bitboard orth = pb[off + ROOK] | q;
-    if ((orth & ROOK_RAYS[sq]) && (rook_attacks(sq, occ) & orth)) return true;
+    const Bitboard d_ray = diag & BISHOP_RAYS[sq];
+    const Bitboard o_ray = orth & ROOK_RAYS[sq];
+    if (!(d_ray | o_ray)) return false;
+    if (d_ray && (bishop_attacks(sq, occ) & diag)) return true;
+    if (o_ray && (rook_attacks(sq, occ) & orth)) return true;
     return false;
 }
 
@@ -346,10 +350,13 @@ Bitboard pinned_pieces(const Position& pos, int side) {
     const int eo = side == WHITE ? 6 : 0;
     const Bitboard eq = pos.pieces[QUEEN + eo];
     Bitboard pinners = (ROOK_RAYS[ksq] & (pos.pieces[ROOK + eo] | eq)) | (BISHOP_RAYS[ksq] & (pos.pieces[BISHOP + eo] | eq));
+    if (!pinners) return 0;
+    const Bitboard all_occ = pos.occ[2];
+    const Bitboard own_occ = pos.occ[side];
     Bitboard pinned = 0;
     for (; pinners; pinners &= pinners - 1) {
-        const Bitboard blockers = SQUARES_BETWEEN[ksq][lsb(pinners)] & pos.occ[2];
-        if ((blockers & pos.occ[side]) && !more_than_one(blockers)) pinned |= blockers;
+        const Bitboard blockers = SQUARES_BETWEEN[ksq][lsb(pinners)] & all_occ;
+        if ((blockers & own_occ) && !more_than_one(blockers)) pinned |= blockers;
     }
     return pinned;
 }
@@ -374,6 +381,29 @@ Bitboard blockers_for_king(const Position& pos, int king_side, Bitboard& pinners
         }
     }
     return blockers;
+}
+
+void pinned_and_blockers_for_king(const Position& pos, int king_side, Bitboard& pinned_out, Bitboard& blockers_out) {
+    pinned_out = 0;
+    blockers_out = 0;
+    const Bitboard king_bb = pos.pieces[king_side == WHITE ? KING : KING + 6];
+    if (!king_bb) return;
+    const int ksq = lsb(king_bb);
+    const int eo = king_side == WHITE ? 6 : 0;
+    const Bitboard eq = pos.pieces[QUEEN + eo];
+    Bitboard snipers = (ROOK_RAYS[ksq] & (pos.pieces[ROOK + eo] | eq)) |
+                       (BISHOP_RAYS[ksq] & (pos.pieces[BISHOP + eo] | eq));
+    if (!snipers) return;
+    const Bitboard all_occ = pos.occ[2];
+    const Bitboard occ_no_snipers = all_occ ^ snipers;
+    const Bitboard own_occ = pos.occ[king_side];
+    for (; snipers; snipers &= snipers - 1) {
+        const Bitboard between = SQUARES_BETWEEN[ksq][lsb(snipers)];
+        const Bitboard b_pin = between & all_occ;
+        if ((b_pin & own_occ) && !more_than_one(b_pin)) pinned_out |= b_pin;
+        const Bitboard b_blk = between & occ_no_snipers;
+        if (b_blk && !more_than_one(b_blk)) blockers_out |= b_blk;
+    }
 }
 
 bool is_pseudo_legal(const Position& pos, Move m) {
@@ -436,9 +466,8 @@ bool is_pseudo_legal(const Position& pos, Move m) {
     }
 }
 
-bool has_sufficient_material(const Position& pos) {
+[[gnu::noinline]] bool has_sufficient_material_slow(const Position& pos) {
     const Bitboard* pb = pos.pieces;
-    if (pb[0] | pb[3] | pb[4] | pb[6] | pb[9] | pb[10]) return true;
     const int wb = popcount(pb[2]), bb = popcount(pb[8]);
     const int w_minors = popcount(pb[1]) + wb, b_minors = popcount(pb[7]) + bb;
     if (w_minors > 1 || b_minors > 1) return true;

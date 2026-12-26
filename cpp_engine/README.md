@@ -370,10 +370,43 @@ python cpp_engine/tools/gen_nnue_reference.py --run-parity
   ```
 
 ### Zero Impact on HCE Default Parity & Standalone Extractability
-- Default mode remains Classical HCE (`UseNNUE=false`); `SearchContext` stores only an 8-byte `std::unique_ptr<NnueState>` behind `__builtin_expect(ctx.nnue_active(), 0)` guards, preserving 100% exact HCE parity (`parity`, `eval-parity`, `see-parity`, `search-parity`, `suite 5`) with negligible HCE overhead.
+- Default mode remains Classical HCE (`UseNNUE=false`); `SearchContext` dispatches compile-time `template <bool SMP, bool NNUE, bool PV>` search/QS paths with lazy HCE table allocation and zero wasted HCE work in NNUE mode, preserving 100% exact HCE & NNUE parity (`parity`, `eval-parity`, `see-parity`, `search-parity`, `suite 5`, `nnue-parity`).
 - `src/nnue.{h,cpp}` is strictly self-contained inside `cpp_engine/` with zero external dependencies and zero hardcoded parent paths, keeping `cpp_engine/` freely extractable into a standalone repository.
+
+## Phase 8 — Zero-Diff C++ NNUE & Search Extreme Polish (Waves 1–3)
+
+Applied across 22 files under `cpp_engine/` (`Makefile`, `build.bat`, `src/{nnue,search,heuristics,position,movegen,bitboard,see,tt,eval,pawns,material,main,search_context}.*`) with **strict 100% 0-diff tree equivalence** across Stage 2 (`net.nnue`), Stage 1 (`net_s1_200.nnue`), `fallback`, and Classical HCE (`-Wall -Wextra -Wshadow` **0 warnings** on both `ARCH=x86-64-v3` and native balanced Dual-PGO, **0 leftover `*.gcda`**).
+
+### Architectural Changes (Waves 1–3)
+1. **NNUE Kernel & Finny Cache (`src/nnue.{h,cpp}`)**:
+   - **Per-thread 64B-aligned Finny tables** (`44.8 KiB`/thread Stage 2, `0 B` Stage 1) with `kb_hm_map64[64]` same-bucket king-move skip, XOR-diff with cost-optimal rebuild guard, backward ancestor update, and fused Finny refresh + SCReLU forward (`560–650 ns → 74 ns`, **7.5–8.8× faster**).
+   - **AVX-VNNI / AVX-512 / AVX2 SCReLU**: `template<int HL>` (`512/256/0`) fused 1-ply update + SCReLU forward, fused multi-ply catch-up + SCReLU, inline-asm `{vex} vpdpwssd` eliminating GCC 12.2 LRA loop register copies, Port-5 `vpackuswb` + `vpunpcklbw/hbw` clamp offload, compile-time White/Black perspective specialization with precomputed `l0w_persp_base[2][64]` & `sq_xor_persp[2][64]` LUTs, zero-copy null moves (`acc_slot`), 8-byte `NnueDirtyEntry` with deferred decode, and zero-`idiv` quantization & `rule50` damping (`evaluate_nnue_score` compiled to a 44 B tail-jump with `0` hot `idiv`s).
+2. **Search, Move Picker, Memory & Core (`src/search.cpp`, `src/heuristics.{h,cpp}`, `src/position.{h,cpp}`, `src/search_context.h`, `src/see.cpp`, `src/movegen.{h,cpp}`, `src/tt.h`)**:
+   - **`template <bool SMP, bool NNUE, bool PV>`** search + `template <bool UPDATE_PSQT>` `make_move`/`unmake_move` eliminating runtime `nnue_active()` checks, HCE prefetches, and PSQT updates in NNUE mode; NonPV hot `search_node<false, true, false>` shrunk `23,520 → 17,150 B` (`-27%`, `-144 B`/ply stack frame).
+   - **Scalar `int32_t` returns** for `search_node`/`quiescence_search`/`qs_in_check`/`call_child_or_qs`/`evaluate_nnue_score` (eliminating Win64 hidden struct-return stack buffers); `in_check_hint` propagation; `SearchStackEntry` shrunk `56 → 32 B`; `Position` packed to 4 exact 64B cache lines (`256 B`); 64B-aligned `UndoEntry`.
+   - **Zero-`idiv` heuristics & fused quiet partition**: `score_quiets` collapsed to 1 loop with multiply-shift (`0 idiv`, fused $O(N)$ `GOOD_QUIET_THRESHOLD` partition + in-place good-quiet sort + $O(1)$ `STAGE_GOOD_QUIETS`); `update_post_search_heuristics` eliminated all 13 `idiv`s via `trunc_div_i32_const`; `history_table`/`butterfly_history`/`capture_history` halved `int32 → int16` (`37 → 18.5 KiB`/thread); lazy HCE table allocation (`-1.75 MiB`/thread in NNUE mode, `-14 MiB` @ `t=8`); read-before-write `pawn_dirty` guard; `see_ge` zero-attacker & pawn fast-fail paths.
+3. **Balanced Dual-PGO & Win64 MinGW ABI Fix (`Makefile`, `build.bat`, `src/main.cpp`)**:
+   - Added `COMMON_PLAT := -Wa,-muse-unaligned-vector-move` on Windows (fixing MinGW GCC 12.2 Win64 aligned `vmovdqa (%rsp)` stack-spill SIGSEGV under `-fprofile-generate` and `-O1`; `objdump -d` verified **`0` `vmovdqa (%rsp)`** across the entire binary).
+   - Updated `pgo` target to train HCE (`t=1/2`) + Stage 2 (`net.nnue`, `t=1/2`) + Stage 1 (`net_s1_200.nnue` / `fallback`, `t=1`) via `nnue-bench-pgo` with `-fprofile-update=prefer-atomic`.
+
+### Verification & Uncontended ABBA Results (i5-12500H, `mask_t1=0x1`, `--pairs 3` = 12 runs/workload)
+- **Strict 0-diff parity**: **120/120** deterministic search-tree oracle checks exact (`20×4` UCI d11 + `10×4` CLI d12 across `net.nnue`, `net_s1_200.nnue`, `fallback`, HCE), `parity` **10/10**, `eval-parity` **718/718 (`max_diff=0`)**, `see-parity` **352/352**, `search-parity` **12/12 EXACT (`64,919`)**, `suite 5` **25/25 OK**, `gen_nnue_reference --run-parity` + real `net.nnue`/`net_s1_200.nnue` **`max_diff=0` (`AVX2-VNNI`)**, `unittest tests.test_cpp_nnue_parity` **4/4 OK**.
+
+| Workload | Baseline PGO Med NPS (CV) | Phase 8 Dual-PGO Med NPS (CV) | Speedup (med / mean) | 0-Diff / Microbench |
+| :--- | ---: | ---: | :--- | :--- |
+| `s2_d13` (`t=1`) | 1,483,215 (5.55%) | **1,951,168** (10.61%) | **`1.315×` (+31.55% / +25.99%)** | `0-DIFF(410596)` \| `fwd 61.0→39.0ns`, `ref 568.9→74.2ns` |
+| `s2_d14` (`t=1`) | 1,362,751 (5.01%) | **1,667,810** (4.98%) | **`1.224×` (+22.39% / +22.54%)** | `0-DIFF(814462)` \| `fwd 59.5→40.8ns`, `ref 561.2→74.3ns` |
+| `s2_time_500` (`t=1`) | 1,302,968 (1.49%) | **1,568,214** (2.39%) | **`1.204×` (+20.36% / +21.40%)** | `avgD 32.23→32.68` (**+0.45 ply**) |
+| `s2_time_1000` (`t=1`) | 1,334,975 (1.65%) | **1,631,456** (1.17%) | **`1.222×` (+22.21% / +22.52%)** | `avgD 34.10→34.58` (**+0.48 ply**) |
+| `s2_t4_d14` (`t=4`) | 6,263,424 (6.44%) | **7,280,636** (4.35%) | **`1.162×` (+16.24% / +20.65%)** | `fwd 57.2→39.5ns`, `ref 551.5→75.0ns` |
+| `s2_t8_d15` (`t=8`) | 9,599,026 (4.57%) | **11,837,086** (4.51%) | **`1.233×` (+23.32% / +23.87%)** | `fwd 58.3→37.3ns`, `ref 649.2→73.9ns` (**8.8×**) |
+| `s2_t4_time_500` (`t=4`) | 5,447,628 (15.09%) | **6,336,133** (11.53%) | **`1.163×` (+16.31% / +16.95%)** | `avgD 33.22→33.75` (**+0.53 ply**) |
+| `s2_t8_time_500` (`t=8`) | 8,960,097 (5.10%) | **10,441,055** (5.72%) | **`1.165×` (+16.53% / +17.63%)** | `avgD 33.23→33.68` (**+0.45 ply**) |
+| `s1_d13` (`t=1`) | 1,779,584 (5.03%) | **2,118,784** (3.66%) | **`1.191×` (+19.06% / +19.58%)** | `0-DIFF(480276)` \| `fwd 33.8→22.6ns`, `ref 330.1→262.4ns` |
+| `s1_d14` (`t=1`) | 1,794,671 (5.03%) | **1,971,040** (1.75%) | **`1.098×` (+9.83% / +11.46%)** | `0-DIFF(740883)` \| `fwd 33.5→23.0ns`, `ref 320.5→264.2ns` |
+| `hce_d13` (`t=1`) | 1,465,198 (3.76%) | **1,530,481** (1.93%) | **`1.045×` (+4.46% / +5.25%)** | `0-DIFF(554230)` |
 
 ## Next Steps
 
 - Run SPRT matches against `classical_old` (or external UCI engines) to validate Elo strength and Lazy SMP scaling in real games.
-- Train and benchmark Stage 1 / Stage 2 `net.nnue` weights against Classical HCE via `sprt_match_cpp.py --nnue-a off --nnue-b <net.nnue>` and explore Finny tables for fast Stage 2 king-bucket refreshes.
+- Train and benchmark Stage 1 / Stage 2 `net.nnue` weights against Classical HCE via `sprt_match_cpp.py --nnue-a off --nnue-b <net.nnue>`.

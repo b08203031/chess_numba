@@ -49,13 +49,16 @@ struct PawnTable {
         }
     };
     std::unique_ptr<PawnEntry[], AlignedDeleter> entries;
-    PawnTable() {
+    PawnTable() = default;
+    void ensure_allocated() {
+        if (entries) return;
         void* mem = ::operator new(PAWN_TABLE_SIZE * sizeof(PawnEntry), std::align_val_t{64});
         PawnEntry* raw = static_cast<PawnEntry*>(mem);
         for (size_t i = 0; i < PAWN_TABLE_SIZE; ++i) new (&raw[i]) PawnEntry();
         entries.reset(raw);
     }
     void clear() {
+        if (!entries) return;
         for (size_t i = 0; i < PAWN_TABLE_SIZE; ++i) {
             entries[i].key = 0;
             entries[i].meta = PAWN_META_INVALID;

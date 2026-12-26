@@ -208,10 +208,29 @@ bool see_ge(const Position& pos, int from_sq, int to_sq, int threshold, Bitboard
     }
     if (swap <= 0 && (!has_promo_pawn || swap + promo_gain <= 0)) return true;
 
+    const int opp = pos.side ^ 1;
+    const int o_off = opp * 6;
+    const Bitboard opp_pawns = PAWN_ATTACKS[opp][to_sq] & pb[o_off + PAWN] & occupied;
+    if (!is_promo_rank && swap > gen::SEE_PIECE_VALUES[PAWN]) {
+        const Bitboard opp_pinned = (opp == WHITE) ? pinned_w : pinned_b;
+        if (opp_pawns & ~opp_pinned) return false;
+    }
+
+    const Bitboard b_rays = BISHOP_RAYS[to_sq];
+    const Bitboard r_rays = ROOK_RAYS[to_sq];
     const Bitboard sliders_diag = pb[BISHOP] | pb[QUEEN] | pb[BISHOP + 6] | pb[QUEEN + 6];
     const Bitboard sliders_orth = pb[ROOK] | pb[QUEEN] | pb[ROOK + 6] | pb[QUEEN + 6];
-    Bitboard attackers = all_attackers_for_see(to_sq, occupied, pb, sliders_diag, sliders_orth);
-    int current_side = pos.side;
+    const Bitboard n_att = KNIGHT_ATTACKS[to_sq] & (pb[KNIGHT] | pb[6 + KNIGHT]);
+    const Bitboard k_att = KING_ATTACKS[to_sq] & (pb[KING] | pb[6 + KING]);
+    const Bitboard opp_occ_now = pos.occ[opp] & occupied;
+    if (!((opp_pawns | ((n_att | k_att | (sliders_diag & b_rays) | (sliders_orth & r_rays)) & opp_occ_now))))
+        return true;
+
+    const int us = pos.side;
+    Bitboard attackers = opp_pawns | (PAWN_ATTACKS[us][to_sq] & pb[us * 6 + PAWN]) | n_att | k_att;
+    if (sliders_diag & b_rays) attackers |= bishop_attacks(to_sq, occupied) & sliders_diag;
+    if (sliders_orth & r_rays) attackers |= rook_attacks(to_sq, occupied) & sliders_orth;
+    int current_side = us;
     int res = 1;
 
     while (true) {

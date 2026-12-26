@@ -22,9 +22,11 @@ constexpr Bitboard RANK_8 = 0xFF00000000000000ULL;
 
 struct Magic {
     Bitboard mask;
-    Bitboard magic;
     const Bitboard* attacks;
+#ifndef USE_PEXT
+    Bitboard magic;
     unsigned shift;
+#endif
 
     unsigned index(Bitboard occ) const {
 #ifdef USE_PEXT

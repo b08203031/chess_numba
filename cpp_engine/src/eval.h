@@ -32,13 +32,16 @@ struct EvalCache {
         }
     };
     std::unique_ptr<EvalCacheEntry[], AlignedDeleter> entries;
-    EvalCache() {
+    EvalCache() = default;
+    void ensure_allocated() {
+        if (entries) return;
         void* mem = ::operator new(EVAL_CACHE_SIZE * sizeof(EvalCacheEntry), std::align_val_t{64});
         EvalCacheEntry* raw = static_cast<EvalCacheEntry*>(mem);
         for (size_t i = 0; i < EVAL_CACHE_SIZE; ++i) new (&raw[i]) EvalCacheEntry();
         entries.reset(raw);
     }
     void clear() {
+        if (!entries) return;
         for (size_t i = 0; i < EVAL_CACHE_SIZE; ++i) entries[i].valid = 0;
     }
 };
@@ -76,6 +79,11 @@ struct EvalContext {
     void refresh_from_ew();
     void reset_ew_defaults();
     void set_eval_weights(const int32_t new_ew[EW_SIZE]);
+    void ensure_tables() {
+        pawn_table.ensure_allocated();
+        material_table.ensure_allocated();
+        eval_cache.ensure_allocated();
+    }
     void clear_tables() {
         pawn_table.clear();
         material_table.clear();

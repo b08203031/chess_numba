@@ -73,7 +73,6 @@ template <bool SMP>
 void TranspositionTable::store(uint64_t zobrist_key, int depth, int score, int16_t static_eval,
                                int flag, Move best_move, uint8_t current_generation, bool is_pv) {
     PROF_SCOPE(PROF_TT_STORE);
-    if (num_entries_ < 4) return;
     const size_t base = size_t(((zobrist_key >> 32) & mask_) << 2);
     const uint32_t key32 = uint32_t(zobrist_key);
 
@@ -165,7 +164,6 @@ void TranspositionTable::store(uint64_t zobrist_key, int depth, int score, int16
 
 template <bool SMP>
 void TranspositionTable::penalize(uint64_t zobrist_key, int penalty) {
-    if (num_entries_ < 4) return;
     const size_t base = size_t(((zobrist_key >> 32) & mask_) << 2);
     const uint32_t key32 = uint32_t(zobrist_key);
     for (size_t i = 0; i < 4; ++i) {

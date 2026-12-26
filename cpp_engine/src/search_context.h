@@ -20,6 +20,7 @@ constexpr int16_t PAWN_HIST_UNINIT = -32768;
 constexpr int32_t ACTIVE_PAWN_HISTORY_SIZE = 2048;
 constexpr int32_t ACTIVE_PAWN_HISTORY_MASK = ACTIVE_PAWN_HISTORY_SIZE - 1;
 constexpr size_t CONT_HIST_ELEMS = size_t(5) * 12 * 64 * 12 * 64;
+constexpr size_t CONT_CORR_ELEMS = size_t(12) * 64 * 12 * 64;
 constexpr size_t PAWN_HIST_ELEMS = size_t(ACTIVE_PAWN_HISTORY_SIZE) * 12 * 64;
 constexpr size_t MOVES_STACK_SIZE = size_t(MAX_PLY + 8) * size_t(MAX_MOVES);
 
@@ -85,45 +86,45 @@ inline std::unique_ptr<T[], AlignedArrayDeleter<T>> make_aligned_array(size_t co
     return std::unique_ptr<T[], AlignedArrayDeleter<T>>(static_cast<T*>(mem));
 }
 
-struct SearchStackEntry {
+struct alignas(32) SearchStackEntry {
     uint64_t ply_hash = 0;
     int32_t static_eval = 0;
     int32_t reduction = 0;
     int32_t cutoff_cnt = 0;
     int32_t move_count = 0;
-    int32_t mp_stage = 0;
-    int32_t mp_current_idx = 0;
-    int32_t mp_captures_end = 0;
-    int32_t mp_quiets_end = 0;
-    int32_t mp_bad_captures_count = 0;
-    int32_t mp_bad_captures_idx = 0;
     Move move = 0;
     int8_t piece = -1;
     int8_t captured_piece = -1;
     bool tt_hit = false;
     bool move_is_capture = false;
     bool tt_pv = false;
+    uint8_t pad = 0;
 };
+static_assert(sizeof(SearchStackEntry) == 32, "SearchStackEntry must be 32 bytes");
 
 struct NodeState {
     Bitboard pinned_w = 0, pinned_b = 0;
     uint64_t pawn_key_idx = 0;
     Bitboard evasion_targets = 0;
-    Bitboard their_king_bb = 0;
-    Bitboard blockers_for_their_king = 0;
-    Bitboard check_sq[5] = {};  // P, N, B, R, Q
-    uint64_t tt_key = 0;
+    Bitboard their_king_bb;
+    Bitboard blockers_for_their_king;
+    Bitboard check_sq[5];  // P, N, B, R, Q (uninitialized until their_check_ready)
     Move tt_move = 0, excluded_move = 0, killer_1 = 0, killer_2 = 0, counter_move = 0;
-    int side = 0;
-    int their_king_sq = 0;
-    int checker_cnt = 0;
+    int16_t mp_stage = 0;
+    int16_t mp_current_idx = 0;
+    int16_t mp_captures_end = 0;
+    int16_t mp_quiets_end = 0;
+    int16_t mp_good_start = 0;
+    int16_t mp_good_end = 0;
+    int16_t mp_bad_captures_count = 0;
+    int16_t mp_bad_captures_idx = 0;
+    int16_t tt_depth = 0, halfmove = 0, depth = 0, side_non_pawn_count = 0;
+    int8_t side = 0, their_king_sq = 0, checker_cnt = 0;
     bool in_check = false, is_pv = false, cut_node = false;
-    bool tt_hit = false, tt_pv = false, tt_capture = false;
-    bool improving = false, static_full = false, is_exclusion = false;
-    bool their_pin_ready = false, their_check_ready = false;
-    int32_t tt_score_raw = 0, tt_depth = 0, tt_flag = 0, halfmove = 0;
-    int32_t static_score = 0, raw_static_eval = 0, tt_refined_eval = 0, dissonance = 0;
-    int32_t side_non_pawn_count = 0, depth = 0, orig_alpha = 0, alpha = 0, beta = 0;
+    bool tt_pv = false, improving = false, is_exclusion = false;
+    bool our_pin_ready = false, their_pin_ready = false, their_check_ready = false;
+    int32_t tt_score_raw = 0, static_score = 0, raw_static_eval = 0;
+    int32_t tt_refined_eval = 0, dissonance = 0, orig_alpha = 0, alpha = 0;
 };
 
 struct SharedSearchState {
@@ -195,13 +196,24 @@ struct SharedSearchState {
 };
 
 struct alignas(64) SearchContext {
-    EvalContext eval_ctx;
-    SharedSearchState* shared = nullptr;
-    std::unique_ptr<SharedSearchState> owned_shared;
+    // Cache lines 0-1: hottest pointers & scalars (compact disp8 addressing from &ctx)
     TranspositionTable* tt = nullptr;
     std::atomic<bool>* stop_flag = nullptr;
+    std::unique_ptr<NnueState> nnue_state;
+    uint64_t nodes_searched = 0;
+    uint64_t q_nodes = 0;
+    uint64_t tt_hits = 0;
+    uint64_t node_limit = 0;
+    uint64_t main_committed_nodes = 0;
+    int64_t end_time_ns = 0;
+    bool use_time_limit = false;
+    uint8_t tt_generation = 0;
+    int16_t pawn_bg = -1238;
+    Move root_best_move = 0;
+    uint16_t pad_hot_ = 0;
+    int nmp_min_ply = 0;
 
-    // Cached direct pointers into SharedSearchState (zero extra indirection in hot loops)
+    // Cached direct pointers into SharedSearchState & aligned thread-private tables
     int16_t* cont_hist = nullptr;
     int16_t* pawn_hist = nullptr;
     uint8_t* pawn_dirty = nullptr;
@@ -209,42 +221,41 @@ struct alignas(64) SearchContext {
     int16_t* minor_corr = nullptr;
     int16_t* np_corr_w = nullptr;
     int16_t* np_corr_b = nullptr;
+    int16_t* cont_corr_ptr = nullptr;
 
-    // Thread-private large history tables
-    std::vector<int16_t> cont_corr;        // [12][64][12][64]
-    std::vector<int16_t> low_ply_history;  // [5][4096]
-    int16_t pawn_bg = -1238;
+    int game_history_count = 0;
+    int root_excluded_count = 0;
+    int last_iteration_pv_len = 0;
+    bool hce_tables_dirty = false;
+    FastDiv64 nmp_r_div;
+    FastDiv64 nmp_eval_div;
 
-    // Thread-private fixed-size buffers
-    Move killer_moves[MAX_PLY][2] = {};
-    Move pv_table[MAX_PLY][MAX_PLY] = {};
-    int32_t history_table[12][64] = {};
-    int32_t butterfly_history[64][64] = {};
-    int32_t capture_history[12][64][6] = {};
-    Move counter_moves[12][64] = {};
+    SharedSearchState* shared = nullptr;
+    std::unique_ptr<SharedSearchState> owned_shared;
+    std::unique_ptr<int16_t[], AlignedArrayDeleter<int16_t>> cont_corr;  // [12][64][12][64], 64B-aligned
     std::unique_ptr<ExtMove[]> moves_stack;
+
+    int32_t tune[TUNE_SIZE];
+    FastDiv64 lmr_dyn_div[MAX_PLY];
+    int32_t lmp_limit[2][MAX_PLY];
+
+    // Thread-private hot buffers (L1D/L2 working set: int16_t histories halve footprint 37 KiB -> 18.5 KiB)
+    Move killer_moves[MAX_PLY][2] = {};
+    int16_t history_table[12][64] = {};        // bound +/-16384 (1.5 KiB)
+    int16_t butterfly_history[64][64] = {};    // bound +/-12288 (8.0 KiB)
+    int16_t capture_history[12][64][6] = {};   // bound +/-10240 (9.0 KiB)
+    Move counter_moves[12][64] = {};
     SearchStackEntry search_stack[MAX_PLY + 4];
     UndoEntry undo_stack[MAX_PLY + 4] = {};
     uint64_t ply_hashes[MAX_PLY + 4] = {};
+    alignas(64) int16_t low_ply_history[gen::LOW_PLY_HISTORY_SIZE][gen::LOW_PLY_HISTORY_MOVE_SLOTS] = {};
+    Move pv_table[MAX_PLY][MAX_PLY] = {};
     uint64_t game_history[1024] = {};
-    int game_history_count = 0;
     Move last_iteration_pv[MAX_PLY] = {};
-    int last_iteration_pv_len = 0;
     Move root_excluded_moves[MAX_MOVES] = {};
-    int root_excluded_count = 0;
-    int32_t tune[TUNE_SIZE];
-    FastDiv64 lmr_dyn_div[MAX_PLY];
 
-    uint64_t nodes_searched = 0;
-    uint64_t node_limit = 0;
-    uint64_t main_committed_nodes = 0;
-    bool use_time_limit = false;
-    int64_t end_time_ns = 0;
-    uint8_t tt_generation = 0;
-    int nmp_min_ply = 0;
-
-    // Optional per-thread NNUE lazy accumulator state (nullptr in HCE mode -> +8B only on SearchContext)
-    std::unique_ptr<NnueState> nnue_state;
+    // Cold in NNUE mode (tables lazy-allocated on first HCE evaluate)
+    EvalContext eval_ctx;
 
     // Cross-thread node publication (cache-line isolated to prevent false sharing)
     alignas(64) std::atomic<uint64_t> published_nodes{0};
@@ -265,23 +276,29 @@ struct alignas(64) SearchContext {
             else nnue_state->set_network(std::move(net));
         } else {
             nnue_state.reset();
+            if (hce_tables_dirty) {
+                eval_ctx.clear_tables();
+                hce_tables_dirty = false;
+            }
         }
     }
 
     SearchContext()
         : owned_shared(std::make_unique<SharedSearchState>()),
-          cont_corr(size_t(12) * 64 * 12 * 64, 0),
-          low_ply_history(size_t(gen::LOW_PLY_HISTORY_SIZE) * gen::LOW_PLY_HISTORY_MOVE_SLOTS, 0),
+          cont_corr(make_aligned_array<int16_t>(CONT_CORR_ELEMS)),
           moves_stack(std::make_unique<ExtMove[]>(MOVES_STACK_SIZE)) {
+        cont_corr_ptr = cont_corr.get();
+        std::memset(cont_corr_ptr, 0, CONT_CORR_ELEMS * sizeof(int16_t));
         std::memcpy(tune, gen::DEFAULT_SEARCH_TUNE, sizeof(tune));
         rebuild_fast_divs();
         bind_shared(owned_shared.get());
     }
 
     explicit SearchContext(SharedSearchState* shared_ptr)
-        : cont_corr(size_t(12) * 64 * 12 * 64, 0),
-          low_ply_history(size_t(gen::LOW_PLY_HISTORY_SIZE) * gen::LOW_PLY_HISTORY_MOVE_SLOTS, 0),
+        : cont_corr(make_aligned_array<int16_t>(CONT_CORR_ELEMS)),
           moves_stack(std::make_unique<ExtMove[]>(MOVES_STACK_SIZE)) {
+        cont_corr_ptr = cont_corr.get();
+        std::memset(cont_corr_ptr, 0, CONT_CORR_ELEMS * sizeof(int16_t));
         std::memcpy(tune, gen::DEFAULT_SEARCH_TUNE, sizeof(tune));
         rebuild_fast_divs();
         bind_shared(shared_ptr);
@@ -289,10 +306,16 @@ struct alignas(64) SearchContext {
 
     void rebuild_fast_divs() {
         const int64_t step = int64_t(tune[TUNE_LMR_DIV_STEP]);
+        const int64_t lmp_scale = int64_t(tune[TUNE_LMP_SCALE]);
         for (int d = 0; d < MAX_PLY; ++d) {
             const int64_t extra = d > gen::LMR_DIVISOR_MIN_DEPTH ? int64_t(d - gen::LMR_DIVISOR_MIN_DEPTH) : 0;
             lmr_dyn_div[d] = FastDiv64::make(int64_t(gen::LMR_STAT_SCORE_DIV) + extra * step);
+            const int32_t raw = gen::LMP_MOVE_COUNT[d];
+            lmp_limit[0][d] = std::max(int32_t(floor_div_const<100>(int64_t(raw >> 1) * lmp_scale)), gen::LMP_MIN_LIMIT);
+            lmp_limit[1][d] = std::max(int32_t(floor_div_const<100>(int64_t(raw) * lmp_scale)), gen::LMP_MIN_LIMIT);
         }
+        nmp_r_div = FastDiv64::make(int64_t(tune[TUNE_NMP_R_DIV]));
+        nmp_eval_div = FastDiv64::make(int64_t(tune[TUNE_NMP_EVAL_DIV]));
     }
 
     SearchContext(const SearchContext&) = delete;
@@ -324,8 +347,8 @@ struct alignas(64) SearchContext {
         std::memset(last_iteration_pv, 0, sizeof(last_iteration_pv));
         std::memset(ply_hashes, 0, sizeof(ply_hashes));
         std::memset(game_history, 0, sizeof(game_history));
-        std::fill(cont_corr.begin(), cont_corr.end(), int16_t(0));
-        std::fill(low_ply_history.begin(), low_ply_history.end(), int16_t(0));
+        std::memset(cont_corr_ptr, 0, CONT_CORR_ELEMS * sizeof(int16_t));
+        std::memset(low_ply_history, 0, sizeof(low_ply_history));
         if (reset_shared && shared) {
             shared->reset();
         }
@@ -334,14 +357,22 @@ struct alignas(64) SearchContext {
         last_iteration_pv_len = 0;
         root_excluded_count = 0;
         nodes_searched = 0;
+        q_nodes = 0;
+        tt_hits = 0;
+        root_best_move = 0;
         main_committed_nodes = 0;
         published_nodes.store(0, std::memory_order_relaxed);
         helper_published_count = 0;
         game_history_count = 0;
         tt_generation = 0;
         nmp_min_ply = 0;
-        eval_ctx.clear_tables();
-        if (nnue_state) nnue_state->invalidate_all();
+        if (nnue_state) {
+            hce_tables_dirty = true;
+            nnue_state->invalidate_all();
+        } else {
+            eval_ctx.clear_tables();
+            hce_tables_dirty = false;
+        }
         if (stop_flag) stop_flag->store(false, std::memory_order_relaxed);
     }
 
@@ -349,11 +380,12 @@ struct alignas(64) SearchContext {
         static_assert(gen::HISTORY_AGE_MAIN_DEN == 1024, "expected 1024");
         for (int i = 0; i < 12; ++i)
             for (int j = 0; j < 64; ++j)
-                history_table[i][j] = int32_t(trunc_div_pow2_const<10>(int64_t(history_table[i][j]) * gen::HISTORY_AGE_MAIN_NUM));
+                history_table[i][j] = int16_t(trunc_div_pow2_const<10>(int64_t(history_table[i][j]) * gen::HISTORY_AGE_MAIN_NUM));
         for (int i = 0; i < 64; ++i)
             for (int j = 0; j < 64; ++j)
-                butterfly_history[i][j] = int32_t(trunc_div_pow2_const<10>(int64_t(butterfly_history[i][j]) * gen::HISTORY_AGE_MAIN_NUM));
-        std::fill(low_ply_history.begin(), low_ply_history.end(), int16_t(gen::LOW_PLY_HISTORY_AGE_RESET));
+                butterfly_history[i][j] = int16_t(trunc_div_pow2_const<10>(int64_t(butterfly_history[i][j]) * gen::HISTORY_AGE_MAIN_NUM));
+        static_assert(gen::LOW_PLY_HISTORY_AGE_RESET == 0, "expected 0 reset");
+        std::memset(low_ply_history, 0, sizeof(low_ply_history));
     }
 
     void age_histories() {

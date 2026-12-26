@@ -20,36 +20,45 @@ inline uint64_t get_tt_key(uint64_t raw_key, int halfmove) {
     return raw_key ^ gen::RULE50_KEYS[bucket];
 }
 
-struct UndoEntry {
-    uint64_t key, pawn_key, minor_key, np_key_w, np_key_b, psqt;
+struct alignas(64) UndoEntry {
+    uint64_t key, pawn_key, minor_key, np_key_w, np_key_b;
     int halfmove;
     int8_t moving_pt, captured_pt;
     uint8_t castling, ep;
+    uint64_t psqt;  // at tail so make_move<false>/unmake_move<false> skips it cleanly
 };
+static_assert(sizeof(UndoEntry) == 64, "UndoEntry must be 64 bytes");
 
 struct MoveResult {
     int8_t moving_pt;
     int8_t captured_pt;  // -1 if none
 };
 
-struct Position {
+struct alignas(64) Position {
+    // CL 0..1 (bytes 0..127): bitboards + compact state scalars
     Bitboard pieces[12];
     Bitboard occ[3];  // [WHITE, BLACK, ALL]
-    int side;
-    int castling;
-    int ep;  // NO_SQ when none (only set if an enemy pawn can actually capture)
-    int halfmove;
+    int16_t halfmove;
+    int8_t side;
+    uint8_t castling;
+    uint8_t ep;  // NO_SQ when none (only set if an enemy pawn can actually capture)
+    uint8_t pad_[3];
+    // CL 2 (bytes 128..191): mailbox[64] in ONE single aligned cache line
+    int8_t mailbox[64];
+    // CL 3 (bytes 192..255): all 5 hash keys + psqt in ONE aligned cache line matching UndoEntry
     uint64_t key;
     uint64_t pawn_key;
     uint64_t minor_key;
     uint64_t np_key[2];
     uint64_t psqt;  // packed (eg << 32) + mg, wrap-around arithmetic like Python
-    int8_t mailbox[64];
+    uint64_t pad2_[2];
 
     bool set_fen(const std::string& fen);
     std::string fen() const;
 
+    template <bool UPDATE_PSQT = true>
     MoveResult make_move(Move m, UndoEntry& u);
+    template <bool UPDATE_PSQT = true>
     void unmake_move(Move m, const UndoEntry& u);
     void make_null(UndoEntry& u);
     void unmake_null(const UndoEntry& u);
@@ -63,5 +72,8 @@ struct Position {
 
     uint64_t compute_hash() const;
 };
+static_assert(sizeof(Position) == 256, "Position must be 4 exact 64-byte cache lines");
+static_assert(offsetof(Position, mailbox) == 128, "mailbox must be 64B-aligned in CL 2");
+static_assert(offsetof(Position, key) == 192, "hash keys must be 64B-aligned in CL 3");
 
 void zobrist_init();

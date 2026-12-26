@@ -20,13 +20,13 @@ using gen::PIECE_SQUARE_KEYS;
 using gen::PST_PACKED;
 using gen::SIDE_TO_MOVE_KEY;
 
-int CASTLING_UPDATE[64];
+alignas(64) uint8_t CASTLING_UPDATE[64];
 Bitboard ADJACENT_SQ[64];
 
 inline void xor_hash_keys(int side, int pt, uint64_t diff, uint64_t& pawn_key, uint64_t& minor_key,
                           uint64_t* np_key) {
     const uint64_t is_p = uint64_t(pt == PAWN);
-    const uint64_t is_m = uint64_t(pt == KNIGHT || pt == BISHOP);
+    const uint64_t is_m = uint64_t(uint32_t(pt - 1) <= 1u);
     pawn_key ^= diff & (uint64_t(0) - is_p);
     minor_key ^= diff & (uint64_t(0) - is_m);
     np_key[side] ^= diff & (is_p - 1ULL);
@@ -248,6 +248,7 @@ uint64_t Position::compute_hash() const {
 // ---------------------------------------------------------------------------
 // make / unmake (board_operations.make_move_undo_raw / unmake_move_undo_raw)
 // ---------------------------------------------------------------------------
+template <bool UPDATE_PSQT>
 MoveResult Position::make_move(Move m, UndoEntry& u) {
     const int us = side, them = us ^ 1;
     u.key = key;
@@ -255,7 +256,7 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
     u.minor_key = minor_key;
     u.np_key_w = np_key[WHITE];
     u.np_key_b = np_key[BLACK];
-    u.psqt = psqt;
+    if constexpr (UPDATE_PSQT) u.psqt = psqt;
     u.halfmove = halfmove;
     u.castling = uint8_t(castling);
     u.ep = uint8_t(ep);
@@ -271,10 +272,10 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
     key ^= zdiff;
     pieces[moving_idx] ^= mask;
     occ[us] ^= mask;
-    occ[2] ^= mask;
+    occ[2] ^= from_bit;
     mailbox[from] = -1;
     mailbox[to] = int8_t(moving_idx);
-    psqt = psqt - PST_PACKED[moving_idx][from] + PST_PACKED[moving_idx][to];
+    if constexpr (UPDATE_PSQT) psqt = psqt - PST_PACKED[moving_idx][from] + PST_PACKED[moving_idx][to];
     xor_hash_keys(us, moving_pt, zdiff, pawn_key, minor_key, np_key);
 
     bool is_capture = false;
@@ -284,10 +285,11 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
         const uint64_t ck = PIECE_SQUARE_KEYS[cap_idx][to];
         pieces[cap_idx] &= ~to_bit;
         occ[them] &= ~to_bit;
-        occ[2] ^= to_bit;
         key ^= ck;
-        psqt -= PST_PACKED[cap_idx][to];
+        if constexpr (UPDATE_PSQT) psqt -= PST_PACKED[cap_idx][to];
         xor_hash_keys(them, captured_pt, ck, pawn_key, minor_key, np_key);
+    } else {
+        occ[2] ^= to_bit;
     }
 
     if (__builtin_expect(flag != FLAG_NORMAL, 0)) {
@@ -300,7 +302,7 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
             const uint64_t from_k = PIECE_SQUARE_KEYS[moving_idx][to];
             const uint64_t promo_k = PIECE_SQUARE_KEYS[promo_idx][to];
             key ^= from_k ^ promo_k;
-            psqt = psqt - PST_PACKED[moving_idx][to] + PST_PACKED[promo_idx][to];
+            if constexpr (UPDATE_PSQT) psqt = psqt - PST_PACKED[moving_idx][to] + PST_PACKED[promo_idx][to];
             pawn_key ^= from_k;
             xor_hash_keys(us, promo_pt, promo_k, pawn_key, minor_key, np_key);
         } else if (flag == FLAG_EN_PASSANT) {
@@ -316,7 +318,7 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
             const uint64_t ep_k = PIECE_SQUARE_KEYS[cap_pawn_idx][cap_sq];
             key ^= ep_k;
             pawn_key ^= ep_k;
-            psqt -= PST_PACKED[cap_pawn_idx][cap_sq];
+            if constexpr (UPDATE_PSQT) psqt -= PST_PACKED[cap_pawn_idx][cap_sq];
         } else {  // FLAG_CASTLING
             int r_from, r_to;
             castle_rook_squares(us, to > from, r_from, r_to);
@@ -329,7 +331,7 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
             mailbox[r_from] = -1;
             mailbox[r_to] = int8_t(r_idx);
             key ^= r_zdiff;
-            psqt = psqt - PST_PACKED[r_idx][r_from] + PST_PACKED[r_idx][r_to];
+            if constexpr (UPDATE_PSQT) psqt = psqt - PST_PACKED[r_idx][r_from] + PST_PACKED[r_idx][r_to];
             xor_hash_keys(us, ROOK, r_zdiff, pawn_key, minor_key, np_key);
         }
     }
@@ -342,24 +344,27 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
         }
     }
 
-    int new_ep = NO_SQ;
-    if (moving_pt == PAWN && ((from ^ to) == 16) && (pieces[them * 6] & ADJACENT_SQ[to]))
-        new_ep = (from + to) >> 1;
-    if (ep != new_ep) {
-        if (ep != NO_SQ) key ^= EN_PASSANT_FILE_KEYS[ep & 7];
-        if (new_ep != NO_SQ) key ^= EN_PASSANT_FILE_KEYS[new_ep & 7];
-        ep = new_ep;
+    if (__builtin_expect(ep != NO_SQ, 0)) {
+        key ^= EN_PASSANT_FILE_KEYS[ep & 7];
+        ep = NO_SQ;
+    }
+    if (__builtin_expect(moving_pt == PAWN && ((from ^ to) == 16), 0)) {
+        if (pieces[them * 6] & ADJACENT_SQ[to]) {
+            ep = (from + to) >> 1;
+            key ^= EN_PASSANT_FILE_KEYS[ep & 7];
+        }
     }
 
     key ^= SIDE_TO_MOVE_KEY;
-    side = them;
-    halfmove = (moving_pt == PAWN || is_capture) ? 0 : halfmove + 1;
+    side = int8_t(them);
+    halfmove = int16_t((moving_pt == PAWN || is_capture) ? 0 : halfmove + 1);
 
     u.moving_pt = int8_t(moving_pt);
     u.captured_pt = int8_t(captured_pt);
     return {int8_t(moving_pt), int8_t(captured_pt)};
 }
 
+template <bool UPDATE_PSQT>
 void Position::unmake_move(Move m, const UndoEntry& u) {
     const int us = side ^ 1, opp = side;
     const int from = move_from(m), to = move_to(m), flag = move_flag(m);
@@ -423,17 +428,22 @@ void Position::unmake_move(Move m, const UndoEntry& u) {
         }
     }
 
-    side = us;
+    side = int8_t(us);
     castling = u.castling;
     ep = u.ep;
-    halfmove = u.halfmove;
+    halfmove = int16_t(u.halfmove);
     key = u.key;
     pawn_key = u.pawn_key;
     minor_key = u.minor_key;
     np_key[WHITE] = u.np_key_w;
     np_key[BLACK] = u.np_key_b;
-    psqt = u.psqt;
+    if constexpr (UPDATE_PSQT) psqt = u.psqt;
 }
+
+template MoveResult Position::make_move<true>(Move, UndoEntry&);
+template MoveResult Position::make_move<false>(Move, UndoEntry&);
+template void Position::unmake_move<true>(Move, const UndoEntry&);
+template void Position::unmake_move<false>(Move, const UndoEntry&);
 
 // make_null_move: toggle side, clear EP, keep halfmove clock (Python semantics).
 void Position::make_null(UndoEntry& u) {

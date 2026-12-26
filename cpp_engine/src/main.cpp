@@ -818,7 +818,8 @@ int run_nnue_parity(const std::string& spec, const std::string& ref_path) {
     return 1;
 }
 
-int run_nnue_bench(const std::string& spec, int depth, int threads) {
+int run_nnue_bench(const std::string& spec, int depth, int threads, int bench_mode = 0) {
+    // bench_mode: 0 = full microbench + search, 1 = search-only, 2 = tiny 2k warm-fwd + search (PGO)
     std::string err;
     auto net = load_nnue_spec(spec, err);
     if (!net) {
@@ -829,7 +830,7 @@ int run_nnue_bench(const std::string& spec, int depth, int threads) {
                 net->summary().c_str(), nnue_simd_mode(), net->l1w_fits_madd16 ? "yes" : "no");
 
     // Warm static forward-only throughput on startpos
-    {
+    if (bench_mode == 0) {
         Position pos;
         pos.set_fen(POSITIONS[0].fen);
         EvalContext eval_ctx;
@@ -855,12 +856,22 @@ int run_nnue_bench(const std::string& spec, int depth, int threads) {
         std::printf("  Full refresh+eval : %d evals in %.4fs  %.0f evals/sec  (%.1f ns/eval)\n",
                     REF_ITERS, dt_ref, dt_ref > 0 ? double(REF_ITERS) / dt_ref : 0.0,
                     dt_ref > 0 ? 1e9 * dt_ref / double(REF_ITERS) : 0.0);
+    } else if (bench_mode == 2) {
+        // Brief warm-fwd pass so PGO keeps valid==3 screlu_dot hot without skewing search frequencies.
+        Position pos;
+        pos.set_fen(POSITIONS[0].fen);
+        NnueState state(net);
+        state.init_root(pos);
+        volatile int64_t sink = 0;
+        for (int i = 0; i < 2000; ++i) sink += nnue_forward(pos, 0, state);
+        (void)sink;
     }
 
     uint64_t total_nodes = 0;
     double total_time = 0.0;
     SearchPool pool(16, threads);
     pool.set_nnue_network(net, true);
+    PROF_RESET();
     for (const auto& bp : BENCH_POSITIONS) {
         Position pos;
         if (!pos.set_fen(bp.fen)) continue;
@@ -870,7 +881,11 @@ int run_nnue_bench(const std::string& spec, int depth, int threads) {
         std::vector<uint64_t> hist{pos.key};
 
         const double t0 = now_sec();
-        const SearchResult res = pool.search(pos, limits, hist, 1, false);
+        SearchResult res;
+        {
+            PROF_SCOPE(PROF_TOTAL_SEARCH);
+            res = pool.search(pos, limits, hist, 1, false);
+        }
         const double dt = now_sec() - t0;
         const uint64_t nodes = res.search_nodes + res.q_nodes;
         total_nodes += nodes;
@@ -882,6 +897,7 @@ int run_nnue_bench(const std::string& spec, int depth, int threads) {
     std::printf("\nTotal (NNUE t%d, %s): %llu nodes  %.4fs  %.0f NPS\n",
                 threads, nnue_simd_mode(), (unsigned long long)total_nodes, total_time,
                 total_time > 0 ? double(total_nodes) / total_time : 0.0);
+    PROF_REPORT();
     return 0;
 }
 
@@ -904,6 +920,7 @@ void usage() {
         "  chess_cpp nnue-eval <net|fallback> [fen...]\n"
         "  chess_cpp nnue-parity <net|fallback> <ref_file>\n"
         "  chess_cpp nnue-bench <net|fallback> [depth=10] [threads=1]\n"
+        "  chess_cpp nnue-bench-search <net|fallback> [depth=10] [threads=1]\n"
         "  chess_cpp match-worker [tt_mb=16] [thr=1]  persistent SPSA/SPRT self-play worker\n");
 }
 
@@ -983,7 +1000,17 @@ int main(int argc, char** argv) {
     if (cmd == "nnue-bench" && args.size() >= 2) {
         const int depth = args.size() >= 3 ? std::stoi(args[2]) : 10;
         const int threads = args.size() >= 4 ? std::stoi(args[3]) : 1;
-        return run_nnue_bench(args[1], depth, threads);
+        return run_nnue_bench(args[1], depth, threads, 0);
+    }
+    if (cmd == "nnue-bench-search" && args.size() >= 2) {
+        const int depth = args.size() >= 3 ? std::stoi(args[2]) : 10;
+        const int threads = args.size() >= 4 ? std::stoi(args[3]) : 1;
+        return run_nnue_bench(args[1], depth, threads, 1);
+    }
+    if (cmd == "nnue-bench-pgo" && args.size() >= 2) {
+        const int depth = args.size() >= 3 ? std::stoi(args[2]) : 10;
+        const int threads = args.size() >= 4 ? std::stoi(args[3]) : 1;
+        return run_nnue_bench(args[1], depth, threads, 2);
     }
     if (cmd == "match-worker") {
         const int tt_mb = args.size() >= 2 ? std::stoi(args[1]) : 16;

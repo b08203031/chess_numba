@@ -9,8 +9,14 @@ bool is_square_attacked_occ(const Position& pos, int sq, Bitboard occ, int attac
 bool in_check(const Position& pos);
 Bitboard pinned_pieces(const Position& pos, int side);
 Bitboard blockers_for_king(const Position& pos, int king_side, Bitboard& pinners);
+void pinned_and_blockers_for_king(const Position& pos, int king_side, Bitboard& pinned_out, Bitboard& blockers_out);
 bool is_pseudo_legal(const Position& pos, Move m);
-bool has_sufficient_material(const Position& pos);
+bool has_sufficient_material_slow(const Position& pos);
+inline bool has_sufficient_material(const Position& pos) {
+    const Bitboard* pb = pos.pieces;
+    if (__builtin_expect((pb[0] | pb[3] | pb[4] | pb[6] | pb[9] | pb[10]) != 0, 1)) return true;
+    return has_sufficient_material_slow(pos);
+}
 
 int generate_pseudo_legal(const Position& pos, Move* list);
 int generate_evasions(const Position& pos, Move* list);

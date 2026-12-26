@@ -638,6 +638,7 @@ inline int32_t finish_tapered_eval(const Position& pos, int32_t phase, int32_t m
 
 EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_cache) {
     PROF_SCOPE(PROF_EVAL_TOTAL);
+    if (__builtin_expect(!ctx.eval_cache.entries, 0)) ctx.ensure_tables();
     const bool do_cache = (!lazy && use_cache);
     if (do_cache) {
         const EvalCacheEntry& ce = ctx.eval_cache.entries[pos.key & EVAL_CACHE_MASK];

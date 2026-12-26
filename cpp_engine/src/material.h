@@ -23,13 +23,16 @@ struct MaterialTable {
         }
     };
     std::unique_ptr<MaterialEntry[], AlignedDeleter> entries;
-    MaterialTable() {
+    MaterialTable() = default;
+    void ensure_allocated() {
+        if (entries) return;
         void* mem = ::operator new(MATERIAL_TABLE_SIZE * sizeof(MaterialEntry), std::align_val_t{64});
         MaterialEntry* raw = static_cast<MaterialEntry*>(mem);
         for (size_t i = 0; i < MATERIAL_TABLE_SIZE; ++i) new (&raw[i]) MaterialEntry();
         entries.reset(raw);
     }
     void clear() {
+        if (!entries) return;
         for (size_t i = 0; i < MATERIAL_TABLE_SIZE; ++i) entries[i].key = ~0ULL;
     }
 };
