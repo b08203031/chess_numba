@@ -15,6 +15,7 @@ from tune_search.search_param_registry import (
     profile_names,
     quantize_integer_value,
     quantize_value,
+    stochastic_quantize_integer_value,
     validate_registry,
 )
 from tune_search.runtime_apply import apply_runtime_params, read_runtime_params
@@ -53,12 +54,18 @@ class TestSearchParamRegistry(unittest.TestCase):
 
     def test_profiles_are_staged_and_nonempty(self):
         self.assertEqual(DEFAULT_PROFILE, "runtime")
-        for profile in ("runtime", "fishtest_core", "fishtest_slim14", "see", "pruning", "nmp", "lmr", "lmr_runtime", "lmr_compile", "qsearch", "history", "ordering", "safeguards", "aspiration", "extensions", "all"):
+        for profile in ("runtime", "fishtest_core", "fishtest_slim14", "fishtest_slim_lmr", "fishtest_slim_pruning", "see", "pruning", "nmp", "lmr", "lmr_runtime", "lmr_compile", "qsearch", "history", "ordering", "safeguards", "aspiration", "extensions", "all"):
             names = profile_names(profile)
             self.assertTrue(names, profile)
             self.assertEqual(len(names), len(set(names)))
         slim14 = profile_names("fishtest_slim14")
+        slim_lmr = profile_names("fishtest_slim_lmr")
+        slim_pruning = profile_names("fishtest_slim_pruning")
         self.assertEqual(len(slim14), 14)
+        self.assertEqual(len(slim_lmr), 8)
+        self.assertEqual(len(slim_pruning), 6)
+        self.assertEqual(set(slim_lmr) | set(slim_pruning), set(slim14))
+        self.assertEqual(set(slim_lmr) & set(slim_pruning), set())
         self.assertTrue(set(slim14).issubset(set(profile_names("fishtest_core"))))
         self.assertTrue(all(get_spec(name).is_runtime and get_spec(name).kind == "continuous" for name in slim14))
         self.assertEqual(len(profile_names("all")), len(SEARCH_PARAM_SPECS))
@@ -86,6 +93,65 @@ class TestSearchParamRegistry(unittest.TestCase):
         self.assertEqual(quantize_integer_value("LMR_CUTNODE_BONUS", 2047.6), 2048)
         self.assertEqual(quantize_integer_value("LMR_BASE_OFFSET", -1000), 250)
         self.assertEqual(quantize_integer_value("LMR_CUTNODE_BONUS", 99999), 3000)
+
+    def test_stochastic_quantization_is_unbiased_and_bounded(self):
+        self.assertEqual(stochastic_quantize_integer_value("RFP_NO_TT_PENALTY", -999.0), -40)
+        self.assertEqual(stochastic_quantize_integer_value("RFP_NO_TT_PENALTY", 999.0), 0)
+        self.assertEqual(stochastic_quantize_integer_value("FP_BASE", 165.0), 165)
+
+        rng = random.Random(20261226)
+        pos_samples = [
+            stochastic_quantize_integer_value("FP_BASE", 165.3, rng=rng)
+            for _ in range(4000)
+        ]
+        self.assertEqual(set(pos_samples), {165, 166})
+        self.assertAlmostEqual(sum(pos_samples) / len(pos_samples), 165.3, delta=0.03)
+
+        neg_samples = [
+            stochastic_quantize_integer_value("RFP_NO_TT_PENALTY", -20.3, rng=rng)
+            for _ in range(4000)
+        ]
+        self.assertEqual(set(neg_samples), {-21, -20})
+        self.assertAlmostEqual(sum(neg_samples) / len(neg_samples), -20.3, delta=0.03)
+
+    def test_slim14_post_e155_tightened_c_end_and_bounds(self):
+        expected = {
+            "RFP_NO_TT_PENALTY": (-40, 0, 2),
+            "FP_MULTIPLIER": (60, 140, 4),
+            "FP_BASE": (100, 240, 6),
+            "LMR_HISTORY_SCALE": (100, 320, 7),
+            "LMR_TTPV_PV_BONUS": (256, 1280, 32),
+            "STEP15_TTPV_REDUCTION": (384, 1536, 36),
+        }
+        for name, (lo, hi, step) in expected.items():
+            spec = get_spec(name)
+            self.assertEqual((spec.minimum, spec.maximum, spec.step), (lo, hi, step), name)
+
+    def test_spsa_stochastic_rounding_probes_preserve_expected_perturbation(self):
+        names = ("RFP_NO_TT_PENALTY", "FP_MULTIPLIER")
+        initial = {name: get_spec(name).default for name in names}
+        opt = SPSAOptimizer(
+            names,
+            initial,
+            total_batches=25000,
+            match_games=2,
+            scale_mode="integer",
+            r_scale=0.25,
+            rounding_mode="stochastic",
+        )
+        old_state = random.getstate()
+        try:
+            random.seed(99)
+            # Sample at k=5000 where c_k is strictly fractional for both axes.
+            ck_rfp = opt._c_k("RFP_NO_TT_PENALTY", 5000)
+            signed_diffs = []
+            for _ in range(2000):
+                probe = opt.sample_pair_probe(k_pair=5000)
+                diff = (probe["theta_plus"]["RFP_NO_TT_PENALTY"] - probe["theta_minus"]["RFP_NO_TT_PENALTY"]) * probe["delta"]["RFP_NO_TT_PENALTY"]
+                signed_diffs.append(diff)
+            self.assertAlmostEqual(sum(signed_diffs) / len(signed_diffs), 2.0 * ck_rfp, delta=0.08)
+        finally:
+            random.setstate(old_state)
 
     def test_runtime_mode_defaults_are_explicit_constants(self):
         self.assertEqual(get_spec("NMP_BASE").default, 230)
@@ -228,6 +294,13 @@ class TestSearchParamRegistry(unittest.TestCase):
                         restored,
                         names,
                         expected_scale_mode="integer",
+                    )
+                with self.assertRaises(ValueError):
+                    _load_state(
+                        state_path,
+                        restored,
+                        names,
+                        expected_rounding_mode="deterministic",
                     )
         finally:
             random.setstate(old_random_state)

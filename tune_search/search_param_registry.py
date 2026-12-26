@@ -23,6 +23,8 @@ No registry code is imported by the Numba hot path.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+import random
 from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 from chess_engine.classical import constants as C
@@ -115,12 +117,12 @@ def _spec(
 _RUNTIME_SPECS = [
     _spec("RFP_BASE_MULT", "RFP_BASE_MULT", 120, 230, 5, "pruning", runtime_attr="TUNE_RFP_MULT", spsa_r_end=0.8),
     _spec("RAZORING_COEFF", "RAZORING_COEFF", 200, 800, 25, "pruning", runtime_attr="TUNE_RAZOR_COEFF", spsa_r_end=0.8),
-    _spec("FP_BASE", "FP_BASE", 100, 300, 10, "pruning", runtime_attr="TUNE_FP_BASE", spsa_r_end=0.8),
-    _spec("FP_MULTIPLIER", "FP_MULTIPLIER", 60, 220, 10, "pruning", runtime_attr="TUNE_FP_MULT", spsa_r_end=0.8),
+    _spec("FP_BASE", "FP_BASE", 100, 240, 6, "pruning", runtime_attr="TUNE_FP_BASE", spsa_r_end=0.8),
+    _spec("FP_MULTIPLIER", "FP_MULTIPLIER", 60, 140, 4, "pruning", runtime_attr="TUNE_FP_MULT", spsa_r_end=0.8),
     _spec("PRUNING_CAPTURE_SEE_MARGIN", "PRUNING_CAPTURE_SEE_MARGIN", -280, 0, 20, "pruning", runtime_attr="TUNE_SEE_CAP_MARGIN", spsa_r_end=0.6),
     _spec("PRUNING_QUIET_SEE_MARGIN", "PRUNING_QUIET_SEE_MARGIN", -200, -5, 8, "pruning", runtime_attr="TUNE_SEE_QUIET_MARGIN", spsa_r_end=0.6),
     _spec("LMR_BASE_OFFSET", "LMR_BASE_OFFSET", 250, 700, 20, "lmr", runtime_attr="TUNE_LMR_BASE_OFFSET", spsa_r_end=0.8),
-    _spec("LMR_HISTORY_SCALE", "LMR_HISTORY_SCALE", 50, 400, 12, "lmr", runtime_attr="TUNE_LMR_HIST_SCALE", spsa_r_end=0.8),
+    _spec("LMR_HISTORY_SCALE", "LMR_HISTORY_SCALE", 100, 320, 7, "lmr", runtime_attr="TUNE_LMR_HIST_SCALE", spsa_r_end=0.8),
     _spec("DELTA_PRUNING_MARGIN", "DELTA_PRUNING_MARGIN", 150, 700, 25, "qsearch", runtime_attr="TUNE_DELTA_MARGIN", spsa_r_end=0.8),
     _spec("PROBCUT_MARGIN", "PROBCUT_MARGIN", 80, 300, 10, "pruning", runtime_attr="TUNE_PROBCUT_MARGIN", spsa_r_end=0.6),
     _spec("LMR_BAD_CAPTURE_BONUS", "LMR_BAD_CAPTURE_BONUS", 0, 1800, 64, "lmr", runtime_attr="TUNE_BAD_CAP_BONUS", spsa_r_end=0.8),
@@ -164,11 +166,11 @@ _RUNTIME_SPECS = [
     _spec("CAP_SEE_CAPTHIST_NUM", "CAP_SEE_CAPTHIST_NUM", 0, 96, 4, "pruning", runtime_attr="TUNE_CAP_SEE_HIST_NUM", spsa_r_end=0.6),
     # Slots 44-49 promoted for zero-recompile Fishtest SPSA
     _spec("RFP_MAX_DEPTH", "RFP_MAX_DEPTH", 3, 20, 1, "pruning", kind="discrete", runtime_attr="TUNE_RFP_MAX_DEPTH", spsa_r_end=0.4),
-    _spec("RFP_NO_TT_PENALTY", "RFP_NO_TT_PENALTY", -40, 80, 5, "pruning", runtime_attr="TUNE_RFP_NO_TT_PENALTY", spsa_r_end=0.5),
+    _spec("RFP_NO_TT_PENALTY", "RFP_NO_TT_PENALTY", -40, 0, 2, "pruning", runtime_attr="TUNE_RFP_NO_TT_PENALTY", spsa_r_end=0.5),
     _spec("PRUNING_HISTORY_THRESHOLD", "PRUNING_HISTORY_THRESHOLD", -10000, -3000, 250, "pruning", runtime_attr="TUNE_HIST_PRUNE_THR", spsa_r_end=0.5),
     _spec("LMR_TTPV_DECREASE_BASE", "LMR_TTPV_DECREASE_BASE", 1024, 3072, 64, "lmr", runtime_attr="TUNE_LMR_TTPV_DEC_BASE", spsa_r_end=0.8),
-    _spec("LMR_TTPV_PV_BONUS", "LMR_TTPV_PV_BONUS", 0, 1536, 48, "lmr", runtime_attr="TUNE_LMR_TTPV_PV_BONUS", spsa_r_end=0.8),
-    _spec("STEP15_TTPV_REDUCTION", "STEP15_TTPV_REDUCTION", 0, 2048, 64, "pruning", runtime_attr="TUNE_STEP15_TTPV_RED", spsa_r_end=0.6),
+    _spec("LMR_TTPV_PV_BONUS", "LMR_TTPV_PV_BONUS", 256, 1280, 32, "lmr", runtime_attr="TUNE_LMR_TTPV_PV_BONUS", spsa_r_end=0.8),
+    _spec("STEP15_TTPV_REDUCTION", "STEP15_TTPV_REDUCTION", 384, 1536, 36, "pruning", runtime_attr="TUNE_STEP15_TTPV_RED", spsa_r_end=0.6),
 ]
 
 
@@ -251,6 +253,8 @@ PROFILE_NAMES = (
     "runtime_continuous",
     "fishtest_core",
     "fishtest_slim14",
+    "fishtest_slim_lmr",
+    "fishtest_slim_pruning",
     "see",
     "pruning",
     "nmp",
@@ -293,9 +297,10 @@ FISHTEST_CORE_PARAMS = (
     "QS_SEE_THRESHOLD",
 )
 
-# Curated 14 high-SNR continuous runtime axes (LMR + core pruning + NMP base),
-# dropping lower-coverage / cliff-sensitive axes for faster, cleaner convergence.
-FISHTEST_SLIM14_PARAMS = (
+# Decoupled partitions of FISHTEST_SLIM14_PARAMS (post-E155):
+# tuning LMR depth reductions separately from FP/RFP/LMP/NMP avoids cross-axis
+# curvature bias (lmr_d * FP_MULTIPLIER over-pruning cliff).
+FISHTEST_SLIM_LMR_PARAMS = (
     "LMR_TABLE_SCALE_PERCENT",
     "LMR_NOT_IMP_NUM",
     "LMR_BASE_OFFSET",
@@ -304,6 +309,9 @@ FISHTEST_SLIM14_PARAMS = (
     "LMR_CUTNODE_BONUS",
     "LMR_HISTORY_SCALE",
     "STEP15_TTPV_REDUCTION",
+)
+
+FISHTEST_SLIM_PRUNING_PARAMS = (
     "RFP_BASE_MULT",
     "RFP_NO_TT_PENALTY",
     "FP_BASE",
@@ -311,6 +319,10 @@ FISHTEST_SLIM14_PARAMS = (
     "LMP_SCALE_PERCENT",
     "NMP_BASE",
 )
+
+# Curated 14 high-SNR continuous runtime axes (LMR + core pruning + NMP base),
+# dropping lower-coverage / cliff-sensitive axes for faster, cleaner convergence.
+FISHTEST_SLIM14_PARAMS = FISHTEST_SLIM_LMR_PARAMS + FISHTEST_SLIM_PRUNING_PARAMS
 
 # Unordered switches: value 2 is not "between" 1 and 3, so SPSA's finite
 # difference over them carries no gradient information.  Evaluate these with
@@ -399,6 +411,10 @@ def profile_names(profile: str = DEFAULT_PROFILE) -> Tuple[str, ...]:
         return FISHTEST_CORE_PARAMS
     if key == "fishtest_slim14":
         return FISHTEST_SLIM14_PARAMS
+    if key == "fishtest_slim_lmr":
+        return FISHTEST_SLIM_LMR_PARAMS
+    if key == "fishtest_slim_pruning":
+        return FISHTEST_SLIM_PRUNING_PARAMS
     if key == "see":
         return (
             "PRUNING_CAPTURE_SEE_MARGIN",
@@ -501,6 +517,27 @@ def quantize_integer_value(name: str, value: float) -> int:
     if value >= spec.maximum:
         return int(spec.maximum)
     return int(max(spec.minimum, min(spec.maximum, round(float(value)))))
+
+
+def stochastic_quantize_integer_value(
+    name: str, value: float, rng: Optional[random.Random] = None
+) -> int:
+    """Clip to engine bounds and apply Fishtest-style unbiased stochastic rounding.
+
+    For fractional probe points ``theta +- c_k``, deterministic ``round()``
+    introduces stair-stepping quantization bias when ``c_end`` is small (2-4).
+    Stochastic rounding preserves ``E[rounded] == clamped`` for both positive
+    and negative values.
+    """
+    spec = get_spec(name)
+    clamped = max(float(spec.minimum), min(float(spec.maximum), float(value)))
+    lo = math.floor(clamped)
+    frac = clamped - lo
+    if frac <= 0.0:
+        return int(lo)
+    u = rng.random() if rng is not None else random.random()
+    rounded = lo + (1 if u < frac else 0)
+    return int(max(spec.minimum, min(spec.maximum, rounded)))
 
 
 _REGISTRY_ERRORS = validate_registry()

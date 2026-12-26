@@ -18,11 +18,11 @@
 ## 2. 硬體併發、Fishtest SPSA 與選參數原則
 
 * **併發執行緒正確認知**：`play_match_pair` 在同一個 pair 內**依序**下完互換先後手的兩局，因此 `--concurrency N` 代表**同時進行 N 個搜尋**（而非 `2N`）。在 12 核 / 16 執行緒工作站（如 i5-12500H）上，可直接使用 `--concurrency 6..12` 量測實際 games/min，並依散熱與核心穩定度調整。
-* **參數尺度與更新公式**：預設 `--scale-mode integer` 在 `SearchContext.tune[]` 邊界做 1 單位整數量化，內部 `theta` 維持浮點累積（避免小梯度證據被截斷）。依各參數自身 `c_end`、`canonical_r_end` 與 Fishtest decay schedule（`A = spsa_a_ratio * paired_games`）進行更新並寫入 JSONL / `search_spsa_state.json`。
+* **參數尺度與更新公式**：預設 `--scale-mode integer --rounding stochastic`（對齊 Fishtest：內部 `theta` 維持浮點累積，送進引擎的探測點 $\theta \pm c_k$ 採無偏**隨機捨入**，避免小 `c_end` 卡在整數格點）。依各參數自身 `c_end`、`canonical_r_end`（建議搭配 `--r-scale 0.25` 對齊 SF 預設 `r_end ≈ 0.0020`）與 Fishtest decay schedule（`A = spsa_a_ratio * paired_games`）更新並寫入 JSONL / `search_spsa_state.json`。
 * **常數覆蓋審查（395 個搜尋相關常數不可全塞進 SPSA）**：
   1. **結構/索引常數（約 136 個，禁止調參）**：`DIAG_*`、`STAGE_*`、`MOVE_ORDER_SOURCE_*`、棋子/分數邊界。
   2. **無序離散模式（約 5 個，禁止 SPSA）**：如 `PROBCUT_STYLE_MODE`（`0=flat, 1=SF-style, 2=off`），必須單獨以 `run_search_param_match.py` 做 A/B 對測（SPSA 可加 `--profile runtime_continuous` 自動排除）。
-  3. **核心即時軸（50 個，含 `fishtest_slim14` 精簡高信噪 14 軸與 `fishtest_core` 22 軸）**：主要 L1 runtime SPSA 對象，包含 Phase 7 槽位 39–41、SEE 槽位 42–43 與 Wave 5 新增槽位 44–49（`RFP_MAX_DEPTH`、`RFP_NO_TT_PENALTY`、`PRUNING_HISTORY_THRESHOLD`、`LMR_TTPV_DECREASE_BASE`、`LMR_TTPV_PV_BONUS`、`STEP15_TTPV_REDUCTION`）。建議優先採用 **`--profile fishtest_slim14`**（14 個高信噪連續軸：LMR 7 + `STEP15_TTPV_REDUCTION` + RFP/FP/LMP 5 + `NMP_BASE`），搭配校正超參數 **`SCHEDULE_ITERS=25000`、`R_SCALE=0.45`（`RW1σ/c_end ≈ 0.81×`）、`NODES=60000`、`A_ratio=0.1`**，避免舊版 `50k × 1.5`（`RW1σ/c_end ≈ 3.82×`）推落非對稱峭壁；亦可使用完整版 `--profile fishtest_core`（22 軸）或小範圍群組（`runtime`、`see`、`pruning`、`nmp`、`lmr`、`lmr_runtime`、`lmr_compile`、`qsearch`、`history`、`ordering`、`safeguards`、`aspiration`）。
+  3. **核心即時軸（50 個，含拆組後的 `fishtest_slim_lmr` 8 軸與 `fishtest_slim_pruning` 6 軸）**：主要 L1 runtime SPSA 對象。依據 E155 教訓，**優先將 LMR 與剪枝拆開調優**——使用 **`--profile fishtest_slim_lmr`**（8 軸）或 **`--profile fishtest_slim_pruning`**（6 軸），搭配收斂後的 `c_end`（基準值 `2%–4.5%`）、`--rounding stochastic`、`--r-scale 0.25`（有效 `r_end ≈ 0.0020`）、`A_ratio=0.1`，以及真實時控（8 核 Colab 約 `800k–900k NPS/worker`，建議 `--nodes 0 --movetime-ms 250` ≈ `200k–230k` 節點，或 `--movetime-ms 350` ≈ `300k` 節點）或高節點（`--nodes 300000`）；保留 `fishtest_slim14`（14 軸聯集）與 `fishtest_core`（22 軸）作對照與相容。
   4. **Compile-time 候補軸（約 90 個）與非對稱峭壁經驗**：根據長期實驗紀錄（`SEARCH_ANALYSIS.md` Phase 22–29），多數剪枝/歷史除數門檻位於**極陡的非對稱凸優化峰頂**（例如 `HISTORY_MALUS_CAP=1500`、`PRUNING_CONTINUATION_THRESHOLD=-1400`、`LMR_DIVISOR_DEPTH_STEP=128`、`LMR_STAT_SCORE_DIV=3900`、`CORRECTION_MINOR_SCALE_NUM=170`、`LMR_CAPTURE_VICTIM_SCALE=796`），再往緊側跨出一小步常造成 -20 至 -40 Elo 斷崖。這類軸**應先用單軸/雙向邊界 A/B 掃描**（`run_search_param_match.py` 於 `200k–400k` nodes），確定值得高頻調優後再安全映射到 `SearchContext.tune[]`。
 
 ---
@@ -33,21 +33,29 @@
 2. **L1 SPSA 方向搜尋**（支援 **Fishtest Async SPSA** `--async-spsa`，或傳統批次 SPSA）：
 
 ```bash
-# 查看可用 profile 與參數
-python -m tune_search.search_tuner --list-params --profile fishtest_slim14
+# 查看拆組後的 profile 與收斂後參數
+python -m tune_search.search_tuner --list-params --profile fishtest_slim_pruning
+python -m tune_search.search_tuner --list-params --profile fishtest_slim_lmr
 
-# (推薦) C++ 加速 Fishtest Async SPSA（14 維高信噪 + 校正後 RW1σ/c_end≈0.81×）
+# (推薦) C++ 加速 Fishtest Async SPSA（拆組 6 軸 + 隨機捨入 + 真實時控 250ms ≈ 210k 節點，r_end≈0.0020）
 python -u -m tune_search.search_tuner \
-  --async-spsa --backend auto --profile fishtest_slim14 --scale-mode integer \
-  --iter 25000 --schedule-iterations 25000 --nodes 60000 --concurrency 8 --tt-mb 16 \
-  --r-scale 0.45 --spsa-a-ratio 0.1 --adjudicate \
+  --async-spsa --backend cpp --profile fishtest_slim_pruning \
+  --scale-mode integer --rounding stochastic \
+  --iter 15000 --schedule-iterations 15000 --nodes 0 --movetime-ms 250 \
+  --concurrency 8 --tt-mb 16 --r-scale 0.25 --spsa-a-ratio 0.1 --adjudicate \
   --checkpoint-every 25 --log-every 20 \
-  --state tune_search/states/fishtest_slim14.json --log tune_search/logs/fishtest_slim14.jsonl
+  --state tune_search/states/fishtest_slim_pruning_mt250.json \
+  --log tune_search/logs/fishtest_slim_pruning_mt250.jsonl
 
-# 固定每步毫秒模式（僅 --backend cpp；設 --nodes 0）
+# 固定高節點模式（對齊 300k 驗證；LMR 組範例）
 python -u -m tune_search.search_tuner \
-  --async-spsa --backend cpp --profile fishtest_slim14 --nodes 0 --movetime-ms 20 \
-  --iter 5000 --schedule-iterations 5000 --concurrency 8 --tt-mb 16 --r-scale 0.45 --adjudicate
+  --async-spsa --backend auto --profile fishtest_slim_lmr \
+  --scale-mode integer --rounding stochastic \
+  --iter 25000 --schedule-iterations 25000 --nodes 300000 \
+  --concurrency 8 --tt-mb 16 --r-scale 0.25 --spsa-a-ratio 0.1 --adjudicate \
+  --checkpoint-every 25 --log-every 20 \
+  --state tune_search/states/fishtest_slim_lmr_n300k.json \
+  --log tune_search/logs/fishtest_slim_lmr_n300k.jsonl
 ```
 
 * `--async-spsa` 預設強制每次更新為 `1` 對（`2` 局），可搭配 `--r-scale` 微調學習率倍率與 `--checkpoint-every` 控制狀態存檔頻率。

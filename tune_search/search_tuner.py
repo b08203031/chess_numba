@@ -26,6 +26,7 @@ from tune_search.search_param_registry import (
     quantize_integer_value,
     quantize_value,
     resolve_names,
+    stochastic_quantize_integer_value,
 )
 
 # Engine command template
@@ -191,6 +192,7 @@ def _save_state(path: Path, optimizer, *, backend, profile, param_names, args, l
         "alpha": float(optimizer.alpha),
         "gamma": float(optimizer.gamma),
         "scale_mode": optimizer.scale_mode,
+        "rounding_mode": str(optimizer.rounding_mode),
         # ``random`` drives both SPSA Bernoulli signs and opening selection.
         # Saving it prevents a resumed campaign from silently replaying a
         # different/randomly shifted sequence of perturbations.
@@ -257,6 +259,7 @@ def _load_state(
     expected_r_scale=None,
     expected_async_spsa=None,
     expected_movetime_ms=None,
+    expected_rounding_mode=None,
 ):
     """Restore a compatible state file; never silently mix campaigns."""
     with path.open("r", encoding="utf-8") as handle:
@@ -270,6 +273,10 @@ def _load_state(
     if expected_scale_mode is not None and state.get("scale_mode", "registry") != expected_scale_mode:
         raise ValueError(
             "checkpoint uses a different SPSA scale mode; choose a new --state path"
+        )
+    if expected_rounding_mode is not None and state.get("rounding_mode", "deterministic") != expected_rounding_mode:
+        raise ValueError(
+            "checkpoint uses a different SPSA rounding mode; choose a new --state path"
         )
     if state.get("spsa_schedule") != "fishtest_classic":
         raise ValueError(
@@ -621,9 +628,12 @@ class SPSAOptimizer:
         match_games=1,
         scale_mode="registry",
         r_scale=1.0,
+        rounding_mode="stochastic",
     ):
         if scale_mode not in ("registry", "integer"):
             raise ValueError(f"unknown SPSA scale mode: {scale_mode!r}")
+        if rounding_mode not in ("stochastic", "deterministic"):
+            raise ValueError(f"unknown SPSA rounding mode: {rounding_mode!r}")
         if float(A_ratio) < 0.0:
             raise ValueError("A_ratio must be non-negative")
         if float(alpha) <= 0.0 or float(gamma) <= 0.0:
@@ -633,6 +643,7 @@ class SPSAOptimizer:
         self.param_names = tuple(param_names)
         self.specs = {name: get_spec(name) for name in self.param_names}
         self.scale_mode = str(scale_mode)
+        self.rounding_mode = str(rounding_mode)
         self.alpha = float(alpha)
         self.gamma = float(gamma)
         self.r_scale = float(r_scale)
@@ -656,6 +667,15 @@ class SPSAOptimizer:
         # Integer mode is only a boundary representation.  The SPSA theta
         # remains floating point so sub-unit evidence is not discarded.
         if self.scale_mode == "integer":
+            return quantize_integer_value(name, value)
+        return quantize_value(name, value)
+
+    def _quantize_probe(self, name, value):
+        # Fishtest sends stochastically rounded integer probes (theta +- c_k)
+        # to workers while keeping deterministic rounded theta for display.
+        if self.scale_mode == "integer":
+            if self.rounding_mode == "stochastic":
+                return stochastic_quantize_integer_value(name, value)
             return quantize_integer_value(name, value)
         return quantize_value(name, value)
 
@@ -695,8 +715,8 @@ class SPSAOptimizer:
         theta_minus = {}
         for name in self.param_names:
             perturbation = self._c_k(name, k) * delta[name]
-            theta_plus[name] = self._quantize(name, self.theta[name] + perturbation)
-            theta_minus[name] = self._quantize(name, self.theta[name] - perturbation)
+            theta_plus[name] = self._quantize_probe(name, self.theta[name] + perturbation)
+            theta_minus[name] = self._quantize_probe(name, self.theta[name] - perturbation)
 
         print(f"Iter {self.iteration} (SPSA pair {k}/{self.total_pairs}): Playing Match (Plus vs Minus)...")
         raw_match = match_runner_func(theta_minus, theta_plus)
@@ -760,6 +780,7 @@ class SPSAOptimizer:
             "sample_signal": float(sample_signal),
             "match_games": int(self.match_games),
             "scale_mode": self.scale_mode,
+            "rounding_mode": self.rounding_mode,
             "raw_updates": raw_updates,
             "applied_updates": applied_updates,
             "match": match_metadata,
@@ -781,8 +802,8 @@ class SPSAOptimizer:
             ck = self._c_k(name, k)
             c_k[name] = float(ck)
             perturbation = ck * delta[name]
-            theta_plus[name] = self._quantize(name, self.theta[name] + perturbation)
-            theta_minus[name] = self._quantize(name, self.theta[name] - perturbation)
+            theta_plus[name] = self._quantize_probe(name, self.theta[name] + perturbation)
+            theta_minus[name] = self._quantize_probe(name, self.theta[name] - perturbation)
         return {
             "k_probe": int(k),
             "delta": delta,
@@ -844,6 +865,7 @@ class SPSAOptimizer:
             "sample_signal": float(sample_signal),
             "match_games": 2,
             "scale_mode": self.scale_mode,
+            "rounding_mode": self.rounding_mode,
             "raw_updates": raw_updates,
             "applied_updates": applied_updates,
             "match": dict(match_metadata or {}),
@@ -1182,6 +1204,15 @@ def main():
         ),
     )
     parser.add_argument(
+        "--rounding",
+        choices=("stochastic", "deterministic"),
+        default="stochastic",
+        help=(
+            "probe rounding mode when --scale-mode integer: stochastic "
+            "(Fishtest default, unbiased) or deterministic round()"
+        ),
+    )
+    parser.add_argument(
         "--schedule-iterations",
         type=int,
         default=None,
@@ -1348,6 +1379,7 @@ def main():
         match_games=int(args.games),
         scale_mode=args.scale_mode,
         r_scale=float(args.r_scale),
+        rounding_mode=args.rounding,
     )
     log_path = Path(args.log) if args.log else _default_log_path(state_path, args.resume)
     if args.resume:
@@ -1369,6 +1401,7 @@ def main():
                 expected_r_scale=float(args.r_scale),
                 expected_async_spsa=bool(args.async_spsa),
                 expected_movetime_ms=int(args.movetime_ms),
+                expected_rounding_mode=args.rounding,
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(f"cannot resume checkpoint: {exc}")
@@ -1387,7 +1420,8 @@ def main():
     print(f"Params to tune ({len(param_names)}): {param_names}")
     print(
         f"SPSA schedule={SPSA_UPDATE_MODE} async={bool(args.async_spsa)} "
-        f"scale={optimizer.scale_mode} r_scale={optimizer.r_scale} "
+        f"scale={optimizer.scale_mode} rounding={optimizer.rounding_mode} "
+        f"r_scale={optimizer.r_scale} "
         f"A_ratio={optimizer.A_ratio} A={optimizer.A} "
         f"alpha={optimizer.alpha} gamma={optimizer.gamma}"
     )
@@ -1407,6 +1441,7 @@ def main():
             "movetime_ms": int(args.movetime_ms),
             "concurrency": int(args.concurrency),
             "scale_mode": args.scale_mode,
+            "rounding_mode": optimizer.rounding_mode,
             "r_scale": float(optimizer.r_scale),
             "spsa_update_mode": SPSA_UPDATE_MODE,
             "spsa_schedule": "fishtest_classic",
