@@ -58,6 +58,18 @@ class CheckpointStats:
     max_val: int
     std_val: float
     near_sat_pct: float
+    rms_delta: Optional[float] = None
+
+
+def _strip_bullet_padding(raw: bytes) -> bytes:
+    """Strip trailing 64-byte alignment padding (`b'bullet'` repeat or zeros) from quantised.bin."""
+    best_pad = 0
+    for pad_len in range(2, min(64, len(raw)), 2):
+        tail = raw[-pad_len:]
+        bullet_pad = (b"bullet" * ((pad_len + 5) // 6))[:pad_len]
+        if tail == bullet_pad or not any(tail):
+            best_pad = pad_len
+    return raw[:-best_pad] if best_pad > 0 else raw
 
 
 def strip_ansi(text: str) -> str:
@@ -178,7 +190,8 @@ def scan_checkpoints(ckpt_dir: Path, net_prefix: Optional[str] = None) -> tuple[
         if bin_path is None:
             continue
 
-        arr = np.fromfile(bin_path, dtype="<i2")
+        raw_bytes = _strip_bullet_padding(bin_path.read_bytes())
+        arr = np.frombuffer(raw_bytes[: (len(raw_bytes) // 2) * 2], dtype="<i2")
         if arr.size == 0:
             continue
         near_sat = float(np.mean(np.abs(arr.astype(np.int32)) >= 32000) * 100.0)
@@ -198,6 +211,14 @@ def scan_checkpoints(ckpt_dir: Path, net_prefix: Optional[str] = None) -> tuple[
         )
 
     stats.sort(key=lambda s: s.superbatch)
+    prev_arr: Optional[np.ndarray] = None
+    for c in stats:
+        raw_bytes = _strip_bullet_padding(c.bin_path.read_bytes())
+        cur_arr = np.frombuffer(raw_bytes[: (len(raw_bytes) // 2) * 2], dtype="<i2")
+        if prev_arr is not None and prev_arr.shape == cur_arr.shape:
+            diff = cur_arr.astype(np.float32) - prev_arr.astype(np.float32)
+            c.rms_delta = float(np.sqrt(np.mean(diff * diff)))
+        prev_arr = cur_arr
     return stats, latest_log
 
 
@@ -256,12 +277,13 @@ def print_summary(
 
     if ckpts:
         print(f"\nCheckpoints ({len(ckpts)} found):")
-        print(f"  {'Name':<22} {'Size':>9} {'i16 [min, max]':>18} {'std':>8} {'|w|>=32k':>9}  Updated")
+        print(f"  {'Name':<22} {'Size':>9} {'i16 [min, max]':>16} {'std':>7} {'RMS Δw':>8} {'|w|>=32k':>9}  Updated")
         for c in ckpts:
             ts = dt.datetime.fromtimestamp(c.mtime).strftime("%m-%d %H:%M")
             size_kb = f"{c.size_bytes / 1024:.1f} KiB"
             rng = f"[{c.min_val}, {c.max_val}]"
-            print(f"  {c.name:<22} {size_kb:>9} {rng:>18} {c.std_val:>8.1f} {c.near_sat_pct:>8.3f}%  {ts}")
+            dw = f"{c.rms_delta:.2f}" if c.rms_delta is not None else "—"
+            print(f"  {c.name:<22} {size_kb:>9} {rng:>16} {c.std_val:>7.1f} {dw:>8} {c.near_sat_pct:>8.3f}%  {ts}")
 
 
 def save_plot(
@@ -278,7 +300,8 @@ def save_plot(
 
     has_lr = any(p.lr is not None for p in points)
     has_speed = any(p.pos_per_sec is not None for p in points)
-    panels = 1 + int(has_speed) + int(has_lr) + int(bool(ckpts))
+    has_panel4 = len(points) >= 10 or bool(ckpts)
+    panels = 1 + int(has_speed) + int(has_lr) + int(has_panel4)
     cols = 2 if panels >= 2 else 1
     rows = (panels + cols - 1) // cols
 
@@ -331,18 +354,39 @@ def save_plot(
         ax.set_ylabel("LR (log)")
         ax.grid(True, alpha=0.3)
 
-    # 4. Checkpoint quantization health
-    if ckpts:
+    # 4. Zoomed Loss Convergence (20-SB Moving Avg) + Real Weight Drift (RMS delta)
+    has_panel4 = len(points) >= 10 or bool(ckpts)
+    if has_panel4 and idx < len(flat_axes):
         ax = flat_axes[idx]
         idx += 1
-        c_sbs = [c.superbatch for c in ckpts]
-        c_max = [max(abs(c.min_val), abs(c.max_val)) for c in ckpts]
-        ax.plot(c_sbs, c_max, marker="s", color="#dc2626", label="max |i16 weight|")
-        ax.axhline(32767, linestyle=":", color="#6b7280", label="i16 limit (32767)")
-        ax.set_title("Quantized Checkpoint Max |Weight|")
+        if len(points) >= 10:
+            # Zoom past initial steep warmup so subtle convergence is clearly visible
+            start_i = min(len(points) - 10, max(0, len(points) // 6))
+            z_sbs = np.array(sbs[start_i:], dtype=np.int64)
+            z_losses = np.array(losses[start_i:], dtype=np.float64)
+            ax.plot(z_sbs, z_losses, color="#93c5fd", linewidth=1.1, alpha=0.85, label="Raw SB Loss")
+            win = min(20, max(3, len(z_losses) // 3))
+            if len(z_losses) >= win:
+                kernel = np.ones(win, dtype=np.float64) / win
+                ma = np.convolve(z_losses, kernel, mode="valid")
+                ma_sbs = z_sbs[win - 1 :]
+                ax.plot(ma_sbs, ma, color="#1d4ed8", linewidth=2.2, label=f"{win}-SB Moving Avg")
+                best_ma_i = int(np.argmin(ma))
+                ax.scatter([ma_sbs[best_ma_i]], [ma[best_ma_i]], color="#dc2626", zorder=5,
+                           label=f"Min MA {ma[best_ma_i]:.5f} @ SB {ma_sbs[best_ma_i]}")
+            ax.set_ylabel("Zoomed WDL Loss", color="#1d4ed8")
+            ax.legend(fontsize=8, loc="upper right")
+        drift_ckpts = [c for c in ckpts if c.rms_delta is not None]
+        if drift_ckpts:
+            ax_r = ax.twinx() if len(points) >= 10 else ax
+            d_sbs = [c.superbatch for c in drift_ckpts]
+            d_vals = [c.rms_delta for c in drift_ckpts]
+            ax_r.plot(d_sbs, d_vals, marker="s", markersize=4, linestyle="--", color="#dc2626", alpha=0.85, label="Ckpt RMS Δw (i16)")
+            ax_r.set_ylabel("Weight Drift RMS Δw (i16)", color="#dc2626")
+            if len(points) < 10:
+                ax_r.legend(fontsize=8)
+        ax.set_title("Zoomed Convergence (Moving Avg) & Weight Drift")
         ax.set_xlabel("Superbatch")
-        ax.set_ylabel("Max |i16|")
-        ax.legend(fontsize=8)
         ax.grid(True, alpha=0.3)
 
     for extra_ax in flat_axes[idx:]:
