@@ -69,12 +69,12 @@ python tune_search/summarize_run.py tune_search/logs/lmr_l1.jsonl --tail 0.5 --o
 ```
 * **判讀門檻**：`observed_sd / expected_sd < 1.3` 代表結果仍在純隨機游走噪聲內（需加局數或 iter）；關注 `|drift_z| >= 2.0` 的參數。
 
-4. **L2 獨立高節點 SPRT 驗證與回寫**：
+4. **L2 獨立高節點 SPRT 驗證與回寫**（統一透過 `tools/tournament.py`）：
 
 ```bash
-python -u cpp_engine/tools/sprt_match_cpp.py \
-  --mode search --cand-json tune_search/candidate_l1.json \
-  --nodes 200000 --games 2000 --concurrency 8 --tt-mb 32 --sprt 0,5
+python -u tools/tournament.py --cpp \
+  --param-mode search --cand-json tune_search/candidate_l1.json \
+  --nodes 200000 --games 2000 -c 8 --tt-mb 32 --sprt 0,5
 
 # Numba 對照路徑（若未編譯 C++ 執行檔）
 python tools/run_search_param_match.py \

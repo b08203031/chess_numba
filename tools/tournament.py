@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import inspect
+import json
 import math
 import os
 import random
@@ -42,12 +43,91 @@ from tools.match_core import (
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ENGINE1 = ROOT / "main.py"
 DEFAULT_ENGINE2 = ROOT / "main_old.py"
+DEFAULT_CPP_EXE = ROOT / "cpp_engine" / ("chess_cpp.exe" if os.name == "nt" else "chess_cpp")
 DEFAULT_NODES = 50_000
 DEFAULT_TT_MB = 128
 DEFAULT_COMPILE_WORKERS = 8
 
 # Backwards-compatible name for scripts that imported the old UCI wrapper.
 Engine = UciEngine
+
+
+def _compute_pcore_masks(concurrency: int) -> list[int]:
+    """Return per-worker P-core affinity masks (both engines in worker w share one mask)."""
+    physical_pcores = [0x01, 0x04, 0x10, 0x40]
+    logical_pcores = [0x01, 0x04, 0x10, 0x40, 0x02, 0x08, 0x20, 0x80]
+    pool = physical_pcores if concurrency <= len(physical_pcores) else logical_pcores
+    return [pool[i % len(pool)] for i in range(max(1, int(concurrency)))]
+
+
+def _load_param_dict(path_str: Optional[str]) -> dict[str, float]:
+    if not path_str:
+        return {}
+    obj = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    for key in ("theta_int", "best_theta_int", "current_params", "theta"):
+        if isinstance(obj, dict) and isinstance(obj.get(key), dict):
+            return {k: float(v) for k, v in obj[key].items()}
+    if isinstance(obj, dict):
+        return {k: float(v) for k, v in obj.items() if isinstance(v, (int, float))}
+    raise ValueError(f"Unsupported param JSON structure in {path_str}")
+
+
+def _format_param_uci_option(mode: str, params: Mapping[str, float]) -> tuple[str, str]:
+    if mode == "eval":
+        from tune_eval_match.eval_weights import EVAL_PARAM_INDEX
+
+        index_map: Mapping[str, int] = EVAL_PARAM_INDEX
+        opt_name = "EvalWeights"
+    elif mode == "search":
+        from tune_search.search_param_registry import get_spec
+
+        search_map: dict[str, int] = {}
+        for k in params:
+            spec = get_spec(k)
+            if not spec.is_runtime or spec.runtime_index is None:
+                raise ValueError(f"Search parameter {k!r} is compile-time, not runtime.")
+            search_map[k] = int(spec.runtime_index)
+        index_map = search_map
+        opt_name = "SearchTune"
+    else:
+        raise ValueError(f"Unsupported --param-mode: {mode!r}")
+
+    if not params:
+        return opt_name, "default"
+    parts = []
+    for name, val in params.items():
+        if name not in index_map:
+            raise KeyError(f"Unknown {mode} parameter name: {name!r}")
+        parts.append(f"{int(index_map[name])}={int(round(val))}")
+    return opt_name, ",".join(parts)
+
+
+def _resolve_nnue_uci_options(raw: Optional[str]) -> dict[str, object]:
+    if raw is None:
+        return {}
+    s = raw.strip()
+    low = s.lower()
+    if low in ("", "off", "none", "<empty>"):
+        return {"UseNNUE": False, "EvalFile": "<empty>"}
+    if low == "fallback":
+        return {"EvalFile": "fallback", "UseNNUE": True}
+    p = Path(s)
+    if p.is_file():
+        return {"EvalFile": str(p.resolve()), "UseNNUE": True}
+    cand = ROOT / p
+    if cand.is_file():
+        return {"EvalFile": str(cand.resolve()), "UseNNUE": True}
+    raise FileNotFoundError(f"NNUE weights file not found: {raw}")
+
+
+def _parse_sprt_pair(raw: str) -> tuple[float, float]:
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 2:
+        raise ValueError(f"--sprt must be ELO0,ELO1, got {raw!r}")
+    e0, e1 = float(parts[0]), float(parts[1])
+    if e1 <= e0:
+        raise ValueError("--sprt requires ELO1 > ELO0")
+    return e0, e1
 
 
 def _parse_env(items: Sequence[str], option: str) -> dict[str, str]:
@@ -298,6 +378,7 @@ def run_tournament(
     adjudicate_draw_score: int = 8,
     adjudicate_draw_min_move: int = 40,
     adjudicate_draw_plies: int = 12,
+    pin_pcores: bool = False,
 ) -> list[StageResult]:
     """Run one or more stages while keeping the same worker pool alive."""
     del early_trash_max_elo  # Kept in the public signature for compatibility.
@@ -433,12 +514,14 @@ def run_tournament(
         options2: dict[str, object] = {"OwnBook": own_book2, "Hash": tt_mb, "Threads": threads2}
         if engine2_options:
             options2.update(engine2_options)
+        pcore_masks = _compute_pcore_masks(concurrency) if pin_pcores else None
         factory1 = UciEngineFactory(
             engine1_name,
             engine1_path,
             options=options1,
             env_extra=engine1_env,
             search_timeout_s=search_timeout_s,
+            affinity_masks=pcore_masks,
         )
         factory2 = UciEngineFactory(
             engine2_name,
@@ -446,6 +529,7 @@ def run_tournament(
             options=options2,
             env_extra=engine2_env,
             search_timeout_s=search_timeout_s,
+            affinity_masks=pcore_masks,
         )
 
     epd = str(ROOT / "data" / "openings.epd")
@@ -657,6 +741,42 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME=VALUE",
         help="UCI setoption override for engine 2 (UCI backend only)",
     )
+    parser.add_argument(
+        "--cpp",
+        action="store_true",
+        help="use C++ engine (cpp_engine/chess_cpp) with UCI backend unless --engine1/--engine2 override",
+    )
+    parser.add_argument(
+        "--nnue1",
+        default=None,
+        help="NNUE spec for engine 1 (candidate): off, fallback, or .nnue path (UCI backend)",
+    )
+    parser.add_argument(
+        "--nnue2",
+        default=None,
+        help="NNUE spec for engine 2 (baseline): off, fallback, or .nnue path (UCI backend)",
+    )
+    parser.add_argument(
+        "--param-mode",
+        choices=("eval", "search"),
+        default="search",
+        help="JSON parameter type for --cand-json/--base-json (default: search)",
+    )
+    parser.add_argument(
+        "--cand-json",
+        default=None,
+        help="candidate param JSON applied to engine 1 (New) via UCI EvalWeights/SearchTune",
+    )
+    parser.add_argument(
+        "--base-json",
+        default=None,
+        help="baseline param JSON applied to engine 2 (Old) via UCI EvalWeights/SearchTune",
+    )
+    parser.add_argument(
+        "--pin-pcores",
+        action="store_true",
+        help="pin both engines in each UCI worker to the same physical P-core mask (reduces timing noise)",
+    )
     parser.add_argument("--own-book1", action="store_true", help="UCI backend only")
     parser.add_argument("--own-book2", action="store_true", help="UCI backend only")
     parser.add_argument("--no-openings", action="store_true")
@@ -664,6 +784,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--opening-moves", type=int, default=8)
     parser.add_argument("--seed", type=int, default=time.time_ns(), help="deterministic opening shuffle seed")
     parser.add_argument("--no-sprt", action="store_true")
+    parser.add_argument("--sprt", metavar="ELO0,ELO1", default=None, help="shorthand for --sprt-elo0 ELO0 --sprt-elo1 ELO1")
     parser.add_argument("--sprt-elo0", type=float, default=0.0)
     parser.add_argument("--sprt-elo1", type=float, default=10.0)
     parser.add_argument("--no-early-trash", action="store_true")
@@ -747,8 +868,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             raise ValueError("--threads2 must be >= 1")
         engine1_env = _parse_env(args.engine1_env, "--engine1-env")
         engine2_env = _parse_env(args.engine2_env, "--engine2-env")
-        engine1_options = _parse_env(args.engine1_opt, "--engine1-opt")
-        engine2_options = _parse_env(args.engine2_opt, "--engine2-opt")
+        engine1_options: dict[str, object] = {}
+        engine2_options: dict[str, object] = {}
+        engine1_options.update(_resolve_nnue_uci_options(args.nnue1))
+        engine2_options.update(_resolve_nnue_uci_options(args.nnue2))
+        if args.cand_json:
+            opt_name, opt_val = _format_param_uci_option(args.param_mode, _load_param_dict(args.cand_json))
+            engine1_options[opt_name] = opt_val
+        if args.base_json:
+            opt_name, opt_val = _format_param_uci_option(args.param_mode, _load_param_dict(args.base_json))
+            engine2_options[opt_name] = opt_val
+        engine1_options.update(_parse_env(args.engine1_opt, "--engine1-opt"))
+        engine2_options.update(_parse_env(args.engine2_opt, "--engine2-opt"))
+
+        engine1_path = args.engine1
+        engine2_path = args.engine2
+        backend = args.backend
+        if args.cpp:
+            if engine1_path == str(DEFAULT_ENGINE1):
+                engine1_path = str(DEFAULT_CPP_EXE)
+            if engine2_path == str(DEFAULT_ENGINE2):
+                engine2_path = str(DEFAULT_CPP_EXE)
+            if backend == "auto":
+                backend = "uci"
+        sprt_elo0, sprt_elo1 = args.sprt_elo0, args.sprt_elo1
+        if args.sprt is not None:
+            sprt_elo0, sprt_elo1 = _parse_sprt_pair(args.sprt)
         stages = parse_stages(args.stages) if args.stages else None
         if args.nodes is not None:
             nodes, depth, time_ms = args.nodes, None, None
@@ -764,8 +909,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             nodes, depth, time_ms = DEFAULT_NODES, None, None
         run_tournament(
-            args.engine1,
-            args.engine2,
+            engine1_path,
+            engine2_path,
             args.games,
             time_ms,
             args.name1,
@@ -788,7 +933,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             openings_pgn=args.openings_pgn,
             opening_plies=args.opening_moves * 2,
             stages=stages,
-            backend=args.backend,
+            backend=backend,
             engine1_module=args.engine1_module,
             engine2_module=args.engine2_module,
             tt_mb=args.tt_mb,
@@ -802,8 +947,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             time2_ms=args.time2,
             max_plies=args.max_plies,
             search_timeout_s=args.search_timeout,
-            sprt_elo0=args.sprt_elo0,
-            sprt_elo1=args.sprt_elo1,
+            sprt_elo0=sprt_elo0,
+            sprt_elo1=sprt_elo1,
             seed=args.seed,
             compile_workers=args.compile_workers,
             adjudicate=args.adjudicate,
@@ -812,6 +957,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             adjudicate_draw_score=args.adjudicate_draw_score,
             adjudicate_draw_min_move=args.adjudicate_draw_min_move,
             adjudicate_draw_plies=args.adjudicate_draw_moves * 2,
+            pin_pcores=args.pin_pcores,
         )
         return 0
     except (OSError, RuntimeError, ValueError) as exc:

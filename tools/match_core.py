@@ -214,6 +214,62 @@ def _extract_uci_threads(options: Mapping[str, object]) -> Optional[int]:
     return None
 
 
+def _format_mingw_safe_path(path_str: str, cwd_dir: Optional[str]) -> str:
+    """Return an ASCII-safe path for MinGW C++ binaries when non-ASCII chars exist on Windows."""
+    raw = str(path_str).strip()
+    low = raw.lower()
+    if low in ("", "off", "none", "<empty>", "fallback"):
+        return raw
+    if os.name != "nt":
+        return raw
+    p = Path(raw)
+    if not p.is_file():
+        return raw
+    resolved = p.resolve()
+    if cwd_dir:
+        try:
+            rel = os.path.relpath(str(resolved), os.path.abspath(cwd_dir)).replace("\\", "/")
+            if rel.isascii():
+                return rel
+        except ValueError:
+            pass
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(resolved), buf, len(buf))
+        if n > 0 and buf.value.isascii():
+            return buf.value.replace("\\", "/")
+    except Exception:
+        pass
+    return str(resolved)
+
+
+def _set_process_affinity(proc: subprocess.Popen[str], mask: Optional[int]) -> None:
+    """Pin a spawned engine subprocess to a CPU affinity mask (Windows / POSIX)."""
+    if not mask or mask <= 0:
+        return
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            handle = getattr(proc, "_handle", None)
+            if handle:
+                ctypes.windll.kernel32.SetProcessAffinityMask(
+                    ctypes.c_void_p(int(handle)),
+                    ctypes.c_size_t(int(mask)),
+                )
+        except Exception:
+            pass
+    elif hasattr(os, "sched_setaffinity"):
+        try:
+            cpus = {i for i in range(64) if (int(mask) >> i) & 1}
+            if cpus:
+                os.sched_setaffinity(proc.pid, cpus)
+        except Exception:
+            pass
+
+
 class UciEngine:
     """Long-lived UCI subprocess with a non-blocking stdout reader."""
 
@@ -228,6 +284,7 @@ class UciEngine:
         search_timeout_s: float = 300.0,
         threads: Optional[int] = None,
         hash_mb: Optional[int] = None,
+        affinity_mask: Optional[int] = None,
     ) -> None:
         self.name = name
         self.path = os.path.abspath(path)
@@ -236,6 +293,7 @@ class UciEngine:
         self.env_extra = dict(env_extra or {})
         self.verbose = verbose
         self.search_timeout_s = float(search_timeout_s)
+        self.affinity_mask = int(affinity_mask) if affinity_mask else None
         self.process: Optional[subprocess.Popen[str]] = None
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._reader: Optional[threading.Thread] = None
@@ -263,16 +321,18 @@ class UciEngine:
         *,
         is_python: bool,
     ) -> None:
+        cwd_dir = os.path.dirname(self.path) or None
         self.process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            cwd=os.path.dirname(self.path) or None,
+            cwd=cwd_dir,
             text=True,
             bufsize=1,
             env=env,
         )
+        _set_process_affinity(self.process, self.affinity_mask)
         self._reader = threading.Thread(target=self._reader_loop, daemon=True)
         self._reader.start()
         self.advertised_options.clear()
@@ -295,20 +355,29 @@ class UciEngine:
                 f"requested Threads={self.threads} may be ignored.",
                 flush=True,
             )
-        # Apply Hash/OwnBook/other options before Threads so engines resize TT once
-        # before allocating SMP helper state.
-        non_thread_opts = [
-            (option, value)
-            for option, value in self.options.items()
-            if value is not None and str(option).strip().lower() != "threads"
-        ]
-        thread_opts = [
-            (option, value)
-            for option, value in self.options.items()
-            if value is not None and str(option).strip().lower() == "threads"
-        ]
-        for option, value in non_thread_opts + thread_opts:
-            formatted = str(value).lower() if isinstance(value, bool) else value
+        # Apply Hash/OwnBook/EvalFile before UseNNUE and Threads so engines load nets
+        # and resize TT once before allocating SMP helper state.
+        def _opt_priority(item: tuple[str, object]) -> int:
+            low = str(item[0]).strip().lower()
+            if low == "threads":
+                return 3
+            if low == "usennue":
+                return 2
+            if low == "evalfile":
+                return 1
+            return 0
+
+        ordered_opts = sorted(
+            ((option, value) for option, value in self.options.items() if value is not None),
+            key=_opt_priority,
+        )
+        for option, value in ordered_opts:
+            if isinstance(value, bool):
+                formatted: object = str(value).lower()
+            elif not is_python and str(option).strip().lower() == "evalfile":
+                formatted = _format_mingw_safe_path(str(value), cwd_dir)
+            else:
+                formatted = value
             self._send(f"setoption name {option} value {formatted}")
         self._ready(timeout_s=max(30.0, self.search_timeout_s))
 
@@ -518,6 +587,10 @@ class UciEngineFactory:
         self.name = name
         self.path = path
         normalized_kwargs = dict(kwargs)
+        raw_masks = normalized_kwargs.pop("affinity_masks", None)
+        self.affinity_masks: Optional[list[int]] = (
+            [int(m) for m in raw_masks] if raw_masks else None  # type: ignore[union-attr]
+        )
         options = _normalize_uci_options(
             normalized_kwargs.get("options"),  # type: ignore[arg-type]
             threads=normalized_kwargs.pop("threads", None),  # type: ignore[arg-type]
@@ -534,6 +607,11 @@ class UciEngineFactory:
             "verbose",
             worker_id == 0 and str(self.path).lower().endswith(".py"),
         )
+        if self.affinity_masks:
+            kwargs.setdefault(
+                "affinity_mask",
+                self.affinity_masks[worker_id % len(self.affinity_masks)],
+            )
         return UciEngine(self.name, self.path, **kwargs)
 
     def prepare(self, engine: UciEngine, worker_id: int) -> None:

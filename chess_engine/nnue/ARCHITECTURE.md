@@ -106,7 +106,7 @@ Payload 順序：`l0w[KB*768, H]`、`l0b[H]`、`l1w[OB, 2*H]`、`l1b[OB]`（全�
 | 執行期 | 位置 | 向量化與累加器 | 啟動 / 介面 |
 | :--- | :--- | :--- | :--- |
 | **Python / Numba** | `chess_engine/nnue/` | Zero-NRT raw-pointer 懶累加器 + `llvmlite.ir` `<16 x i16>/<8 x i32>` SIMD | `python main_nn.py`、UCI `EvalFile`、`assistant.py`（`Python/Numba NNUE (main_nn.py)`） |
-| **原生 C++17** | `cpp_engine/src/nnue.{h,cpp}` | 64B 對齊懶累加器 `NnueState` + AVX2（`_mm256_mullo_epi16`/`_mm256_madd_epi16`）與純量回退 | `cpp_engine/chess_cpp` UCI `UseNNUE`（預設 `false`）/ `EvalFile`、CLI `nnue-eval`/`nnue-parity`/`nnue-bench`、`match-worker` `set-nnue`、`sprt_match_cpp.py --nnue-a/--nnue-b`、`assistant.py`（`C++ NNUE (cpp_engine)`） |
+| **原生 C++17** | `cpp_engine/src/nnue.{h,cpp}` | 64B 對齊懶累加器 `NnueState` + AVX2（`_mm256_mullo_epi16`/`_mm256_madd_epi16`）與純量回退 | `cpp_engine/chess_cpp` UCI `UseNNUE`（預設 `false`）/ `EvalFile`、CLI `nnue-eval`/`nnue-parity`/`nnue-bench`、`match-worker` `set-nnue`、`tools/tournament.py --cpp --nnue1/--nnue2`、`assistant.py`（`C++ NNUE (cpp_engine)`） |
 
 - **完全等價保證**：兩端均實作相同特徵索引、輸出桶、雙段向零截斷量化算術（`QA=255, QB=64, SCALE=400`）、專用殘局短路、`rule50` 衰減、內建 `fallback` 網路與 SHA-256 校驗；透過 `python cpp_engine/tools/gen_nnue_reference.py --run-parity` 與 `python -m unittest tests.test_cpp_nnue_parity -v` 驗證 Stage 1、Stage 2 及 `fallback` 在靜態與多步懶更新（含王切桶／鏡像、易位、吃過路兵、升變、空步）下均為 `max_diff = 0`。
 - **維持 `cpp_engine/` 獨立可拆分邊界**：所有 C++ NNUE 實作（含自包含 FIPS 180-4 SHA-256）集中於 `cpp_engine/src/nnue.{h,cpp}`，零外部依賴、零硬編碼父目錄路徑，不影響 `cpp_engine/` 預設 HCE 等價性與隨時獨立拆出成獨立倉庫的能力（詳見 [`cpp_engine/README.md`](../../cpp_engine/README.md) 與 [`.agents/rules/cpp-engine.md`](../../.agents/rules/cpp-engine.md)）。

@@ -39,7 +39,7 @@ Implemented and verified:
   - Polyglot `.bin` opening book reader (`src/book.{h,cpp}`) + UCI options `OwnBook`, `BookFile`, `Move Overhead`, `EvalWeights`, `SearchTune` (`src/uci.cpp`)
   - Persistent `match-worker` stdin/stdout protocol (`src/match_worker.{h,cpp}`, `src/main.cpp`) supporting fixed-nodes and fixed-movetime paired games with 3-fold/50-move/score adjudication
   - Linux/Colab non-static `-pthread` link support & auto `*.gcda` cleanup after `pgo` (`Makefile`, `build.bat`)
-  - Drop-in C++ Async SPSA & SPRT runners (`tools/cpp_match_backend.py`, `tools/spsa_match_cpp.py`, `tools/sprt_match_cpp.py`) emitting logs 100% compatible with `chess_numba`'s `tools/analyze_spsa_log.py`
+  - Drop-in C++ Async SPSA runner (`tools/cpp_match_backend.py`, `tools/spsa_match_cpp.py`) emitting logs 100% compatible with `chess_numba`'s `tools/analyze_spsa_log.py` (standalone SPRT matches run through `tools/tournament.py --cpp`)
   - Standalone `assistant.py` integration: `chess_numba/assistant.py` includes an engine-backend combobox supporting `C++ (cpp_engine)`, `C++ NNUE (cpp_engine)`, `Python/Numba (main.py)`, and `Python/Numba NNUE (main_nn.py)`, launching `cpp_engine/chess_cpp` directly (with `setoption name EvalFile value <net.nnue|fallback>` in C++ NNUE mode) and auto-loading `../chess_engine/polyglot.bin`
   - **Self-contained & extractable**: all C++ sources (including `src/nnue.{h,cpp}`), Makefiles, parity references, and C++ helper scripts live strictly under `cpp_engine/` with dual-layout auto-detection (no duplicate assets when embedded; rules in `.agents/rules/cpp-engine.md`)
 - **Tooling & Verification**:
@@ -70,7 +70,7 @@ cpp_engine/
 │   ├── endgame.{h,cpp}     # KPK bitbase, 10 special EGs, 12 scale factors
 │   ├── eval.{h,cpp}        # Full tapered HCE evaluation (compile-time SWAR tables + cached PieceSwar)
 │   ├── nnue.{h,cpp}        # Self-contained CNNNUE01 SHA-256 loader, lazy ply accumulator, AVX2/Scalar SCReLU NNUE
-│   ├── tt.{h,cpp}          # 64B-aligned 4-way atomic Transposition Table (16-byte XOR-checksum entries)
+│   ├── tt.{h,cpp}          # 64B-aligned 6-way SIMD SOA Transposition Table (10B/entry +50% capacity)
 │   ├── search_context.h    # SharedSearchState + thread-private alignas(64) SearchContext (+ optional NnueState ptr)
 │   ├── heuristics.{h,cpp}  # Ordering, templated gravity, LMR stats, repetition/Cuckoo checks
 │   ├── time_manager.h      # UCI time allocation
@@ -87,9 +87,8 @@ cpp_engine/
 │   ├── see_reference.txt
 │   └── search_reference.txt
 └── tools/
-    ├── cpp_match_backend.py# Persistent C++ match-worker pool (HCE + per-side set-nnue)
+    ├── cpp_match_backend.py# Persistent C++ match-worker pool for SPSA (HCE + per-side set-nnue)
     ├── spsa_match_cpp.py   # Standalone C++ Async HCE SPSA tuner (fixed nodes / fixed movetime)
-    ├── sprt_match_cpp.py   # Parallel paired-opening SPRT / fixed-games matcher (incl. --nnue-a / --nnue-b)
     ├── export_tables.py    # Dual-layout auto-detecting constant exporter
     ├── gen_reference.py
     ├── gen_eval_reference.py
@@ -164,9 +163,11 @@ make -C cpp_engine ARCH=x86-64-v3 pgo
 python -u -m tune_eval_match.spsa_match --async-spsa --block pawn_advance_v1 --iters 20000 --schedule-iterations 20000 --nodes 100000 -c 8 --tt-mb 16
 python -u -m tune_eval_match.spsa_match --async-spsa --block pawn_advance_v1 --iters 2000 --nodes 0 --movetime-ms 20 -c 8 --tt-mb 16
 
-# Standalone scripts inside cpp_engine/tools/ (also work when extracted)
+# Standalone SPSA script inside cpp_engine/tools/ (also works when extracted)
 python -u cpp_engine\tools\spsa_match_cpp.py --block pawn_advance_v1 --iters 20000 --schedule-iterations 20000 --nodes 100000 -c 8 --tt-mb 16
-python -u cpp_engine\tools\sprt_match_cpp.py --mode eval --cand-json path\to\latest_params.json --games 2000 --nodes 100000 -c 8 --tt-mb 16 --sprt 0,10
+
+# Unified SPRT verification via tools/tournament.py (supports --cpp, --param-mode, --cand-json, --nnue1/--nnue2, --pin-pcores)
+python -u tools\tournament.py --cpp --param-mode eval --cand-json path\to\latest_params.json --games 2000 --nodes 100000 -c 8 --tt-mb 16 --sprt 0,10
 
 # Extract to an independent repo anytime (zero C++ edits required)
 # Copy cpp_engine/ to a new folder, run `mingw32-make pgo` (or `make`), and pass `--repo <chess_numba>` if running Python SPSA helpers.
@@ -363,10 +364,10 @@ python cpp_engine/tools/gen_nnue_reference.py --run-parity
 ### `match-worker` & SPRT Support
 - `match-worker` supports `set-nnue <a|b> <off|fallback|path>` (replying `ok <summary>` or `err <msg>`) without changing the existing 6-field `pair` protocol.
 - `cpp_engine/tools/cpp_match_backend.py` exposes optional `nnue_a` / `nnue_b` arguments on `CppMatchWorker`, `CppWorkerPool`, and `run_match_cpp`.
-- `cpp_engine/tools/sprt_match_cpp.py` adds `--nnue-a` / `--nnue-b` (and `--mode nnue`) for direct NNUE vs HCE or Net A vs Net B SPRT matches:
+- `tools/tournament.py --cpp` supports `--nnue1` / `--nnue2` (plus `--param-mode`, `--cand-json`, `--base-json`, `--pin-pcores`) for direct NNUE vs HCE, Net A vs Net B, or binary A vs binary B SPRT matches:
   ```bash
-  # NNUE vs Classical HCE SPRT (no JSON weight files required)
-  python cpp_engine/tools/sprt_match_cpp.py --nnue-a off --nnue-b chess_engine/nnue/weights/net.nnue --nodes 20000 --games 200 --sprt 0,10 -c 8
+  # NNUE (engine 1) vs Classical HCE (engine 2) SPRT via unified tools/tournament.py
+  python -u tools/tournament.py --cpp --nnue1 chess_engine/nnue/weights/net.nnue --nnue2 off --nodes 20000 --games 200 --sprt 0,10 -c 8
   ```
 
 ### Zero Impact on HCE Default Parity & Standalone Extractability
@@ -440,5 +441,5 @@ Applied across 8 source files under `cpp_engine/src/` (`tt.{h,cpp}`, `nnue.cpp`,
 
 ## Next Steps
 
-- Run formal longer SPRT matches via `tools/tournament.py` (and consolidate `sprt_match_cpp.py` / SPSA verification cells onto `tools/tournament.py`).
+- Run formal longer SPRT matches via `tools/tournament.py --cpp` (including `--nnue1`/`--nnue2`, `--cand-json`, and `--pin-pcores`).
 - Continue Stage 2 NNUE training and benchmark updates via `tools/tournament.py`.
