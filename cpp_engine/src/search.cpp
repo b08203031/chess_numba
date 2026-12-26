@@ -2988,7 +2988,7 @@ void SearchPool::reset_eval_weights() {
     set_eval_weights(gen::DEFAULT_EVAL_WEIGHTS);
 }
 
-void SearchPool::set_search_tune(const int32_t tune[TUNE_SIZE]) {
+void SearchPool::apply_search_tune_array(const int32_t tune[TUNE_SIZE]) {
     std::memcpy(active_tune_, tune, sizeof(active_tune_));
     std::memcpy(main_ctx_->tune, active_tune_, sizeof(active_tune_));
     main_ctx_->rebuild_fast_divs();
@@ -2998,8 +2998,14 @@ void SearchPool::set_search_tune(const int32_t tune[TUNE_SIZE]) {
     }
 }
 
+void SearchPool::set_search_tune(const int32_t tune[TUNE_SIZE]) {
+    custom_search_tune_ = true;
+    apply_search_tune_array(tune);
+}
+
 void SearchPool::reset_search_tune() {
-    set_search_tune(gen::DEFAULT_SEARCH_TUNE);
+    custom_search_tune_ = false;
+    apply_search_tune_array(default_search_tune());
 }
 
 void SearchPool::sync_nnue_contexts() {
@@ -3007,6 +3013,9 @@ void SearchPool::sync_nnue_contexts() {
     main_ctx_->set_nnue(active ? nnue_net_ : nullptr, active);
     for (auto& w : workers_) {
         w->ctx->set_nnue(active ? nnue_net_ : nullptr, active);
+    }
+    if (!custom_search_tune_) {
+        apply_search_tune_array(default_search_tune());
     }
 }
 

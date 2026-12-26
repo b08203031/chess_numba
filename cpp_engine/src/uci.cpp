@@ -320,11 +320,17 @@ void uci_loop() {
             } else if (opt_low == "searchtune") {
                 stop_and_join(search_thread, pool);
                 int32_t tune[TUNE_SIZE];
-                std::memcpy(tune, gen::DEFAULT_SEARCH_TUNE, sizeof(tune));
+                std::memcpy(tune, pool.default_search_tune(), sizeof(tune));
                 int overrides = 0;
                 if (parse_int_overrides(opt_val, tune, TUNE_SIZE, overrides)) {
-                    pool.set_search_tune(tune);
-                    std::printf("info string SearchTune updated (%d overrides)\n", overrides);
+                    if (overrides == 0) {
+                        pool.reset_search_tune();
+                        std::printf("info string SearchTune reset to %s defaults\n",
+                                    pool.nnue_enabled() ? "NNUE" : "HCE");
+                    } else {
+                        pool.set_search_tune(tune);
+                        std::printf("info string SearchTune updated (%d overrides)\n", overrides);
+                    }
                 } else {
                     std::printf("info string Invalid SearchTune spec: %s\n", opt_val.c_str());
                 }

@@ -61,7 +61,7 @@ def normalize_nnue_spec(
     spec: str | Path,
     base_dir: Optional[Path] = None,
 ) -> str:
-    """Normalize an NNUE specifier (`off`, `fallback`, or absolute `.nnue` path)."""
+    """Normalize an NNUE specifier (`off`, `fallback`, or MinGW-safe `.nnue` path)."""
     s = str(spec).strip()
     low = s.lower()
     if low in ("", "off", "none", "<empty>"):
@@ -69,13 +69,31 @@ def normalize_nnue_spec(
     if low == "fallback":
         return "fallback"
     p = Path(s)
-    if p.is_absolute():
-        return str(p)
-    if p.exists():
-        return str(p.resolve())
-    if base_dir is not None and (base_dir / p).exists():
-        return str((base_dir / p).resolve())
-    return s
+    resolved: Optional[Path] = None
+    if p.is_file():
+        resolved = p.resolve()
+    elif base_dir is not None and (base_dir / p).is_file():
+        resolved = (base_dir / p).resolve()
+    if resolved is None:
+        return s
+    if os.name == "nt":
+        if base_dir is not None:
+            try:
+                rel = os.path.relpath(str(resolved), str(Path(base_dir).resolve())).replace("\\", "/")
+                if rel.isascii():
+                    return rel
+            except ValueError:
+                pass
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(1024)
+            n = ctypes.windll.kernel32.GetShortPathNameW(str(resolved), buf, len(buf))
+            if n > 0 and buf.value.isascii():
+                return buf.value.replace("\\", "/")
+        except Exception:
+            pass
+    return str(resolved)
 
 
 class CppMatchWorker:

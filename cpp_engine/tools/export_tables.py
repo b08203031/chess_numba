@@ -89,7 +89,16 @@ def main():
 
     see_vals = [int(C.MG_MATERIAL_VALUES[i]) for i in range(5)] + [20000]
     def_ew = default_eval_weights(C).tolist()
-    def_tune = C.default_search_tune_array().tolist()
+    def_tune_hce = C.default_search_tune_array().tolist()
+    def_tune_nnue = list(def_tune_hce)
+    nnue_overrides = getattr(C, "NNUE_SEARCH_TUNE_OVERRIDES", None)
+    if isinstance(nnue_overrides, dict) and nnue_overrides:
+        from tune_search.search_param_registry import get_spec
+
+        for k, v in nnue_overrides.items():
+            spec = get_spec(k)
+            if spec.is_runtime and spec.runtime_index is not None:
+                def_tune_nnue[int(spec.runtime_index)] = int(round(v))
 
     search_i32_names = [
         "STAGE_TT_MOVE", "STAGE_GEN_CAPTURES", "STAGE_GOOD_CAPTURES", "STAGE_GEN_QUIETS",
@@ -266,7 +275,9 @@ def main():
         "\n// Search tables\n",
         _fmt_i32_array("REDUCTIONS", C.REDUCTIONS.tolist(), per_line=16),
         _fmt_i32_array("LMP_MOVE_COUNT", C.LMP_MOVE_COUNT.tolist(), per_line=16),
-        _fmt_i32_array("DEFAULT_SEARCH_TUNE", def_tune, per_line=10),
+        _fmt_i32_array("DEFAULT_SEARCH_TUNE_HCE", def_tune_hce, per_line=10),
+        _fmt_i32_array("DEFAULT_SEARCH_TUNE_NNUE", def_tune_nnue, per_line=10),
+        _fmt_i32_array("DEFAULT_SEARCH_TUNE", def_tune_hce, per_line=10),
         "\n// Search scalars (INFINITY_SCORE avoids <cmath> INFINITY macro)\n",
         _fmt_i32_scalar("INFINITY_SCORE", C.INFINITY),
     ]
@@ -279,7 +290,10 @@ def main():
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
     with open(OUT_PATH, "w", encoding="utf-8", newline="\n") as f:
         f.write("".join(parts))
-    print(f"Wrote {OUT_PATH} ({len(def_ew)} eval_weights, {len(def_tune)} search_tune)")
+    print(
+        f"Wrote {OUT_PATH} ({len(def_ew)} eval_weights, "
+        f"{len(def_tune_hce)} search_tune_hce, {len(def_tune_nnue)} search_tune_nnue)"
+    )
 
 
 if __name__ == "__main__":

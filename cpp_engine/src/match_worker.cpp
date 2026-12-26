@@ -276,8 +276,8 @@ int run_match_worker(int tt_mb, int threads) {
             adj.enabled = (adj_en != 0);
             if (!apply_overrides(fields[1], gen::DEFAULT_EVAL_WEIGHTS, ew_a, EW_SIZE) ||
                 !apply_overrides(fields[2], gen::DEFAULT_EVAL_WEIGHTS, ew_b, EW_SIZE) ||
-                !apply_overrides(fields[3], gen::DEFAULT_SEARCH_TUNE, tune_a, TUNE_SIZE) ||
-                !apply_overrides(fields[4], gen::DEFAULT_SEARCH_TUNE, tune_b, TUNE_SIZE)) {
+                !apply_overrides(fields[3], pool_a.default_search_tune(), tune_a, TUNE_SIZE) ||
+                !apply_overrides(fields[4], pool_b.default_search_tune(), tune_b, TUNE_SIZE)) {
                 std::printf("err invalid weight/tune overrides\n");
                 std::fflush(stdout);
                 continue;

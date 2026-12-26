@@ -927,6 +927,7 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
     if backend in ("cpp", "uci"):
         from tools.match_core import TournamentSpsaPool
 
+        nnue_spec = getattr(args, "nnue", None)
         slot_map = {n: int(get_spec(n).runtime_index) for n in param_names}
         spsa_pool = TournamentSpsaPool(
             mode="search",
@@ -936,12 +937,14 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
             tt_mb=int(args.tt_mb),
             threads=1,
             exe_path=cpp_exe or None,
+            nnue_spec=nnue_spec,
         )
         log_backend = spsa_pool.backend_label
         print(
             f"[async-spsa] backend={log_backend} exe={spsa_pool.exe_path.name} "
-            f"openings={len(openings)} nodes={args.nodes} movetime_ms={movetime_ms} "
-            f"concurrency={concurrency} tt={args.tt_mb}MB pair_mode=2_games_per_update",
+            f"nnue={nnue_spec or 'off'} openings={len(openings)} nodes={args.nodes} "
+            f"movetime_ms={movetime_ms} concurrency={concurrency} tt={args.tt_mb}MB "
+            f"pair_mode=2_games_per_update",
             flush=True,
         )
     else:
@@ -1271,6 +1274,12 @@ def main():
         "--list-params",
         action="store_true",
         help="print the selected registry entries and exit",
+    )
+    parser.add_argument(
+        "--nnue",
+        type=str,
+        default=None,
+        help="optional NNUE spec for C++/UCI search SPSA: off, fallback, or .nnue path (default: HCE)",
     )
     parser.add_argument("--seed", type=int, default=None, help="random seed for SPSA deltas/openings")
     parser.add_argument(

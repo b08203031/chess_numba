@@ -83,6 +83,9 @@ public:
     void reset_search_tune();
     const int32_t* eval_weights() const { return active_ew_; }
     const int32_t* search_tune() const { return active_tune_; }
+    const int32_t* default_search_tune() const {
+        return nnue_enabled() ? gen::DEFAULT_SEARCH_TUNE_NNUE : gen::DEFAULT_SEARCH_TUNE_HCE;
+    }
 
     bool load_nnue(const std::string& path, std::string& err_out, bool enable = true);
     void set_nnue_network(std::shared_ptr<const NnueNetwork> net, bool enable = true);
@@ -97,6 +100,7 @@ public:
 
 private:
     struct HelperWorker;
+    void apply_search_tune_array(const int32_t tune[TUNE_SIZE]);
     void sync_nnue_contexts();
 
     TranspositionTable tt_;
@@ -107,5 +111,6 @@ private:
     int32_t active_tune_[TUNE_SIZE];
     std::shared_ptr<const NnueNetwork> nnue_net_;
     bool use_nnue_ = false;
+    bool custom_search_tune_ = false;
     int num_threads_ = 1;
 };
