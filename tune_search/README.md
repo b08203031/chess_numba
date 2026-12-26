@@ -84,3 +84,19 @@ python tools/run_search_param_match.py \
 * **開局庫**：預設讀取 `tune_search/polyglot.bin` 或 `tuner/data/pgn/twic1613.pgn`；長 campaign 請傳 `--openings-limit >= iter * games / 2` 並在 `--resume` 時維持不變，防止開局序號重複或重洗牌。
 * **`--nodes` vs `--tc`**：`inprocess` 用 `--nodes`（L1 建議 `30000`，L2 `200000`）；`uci` compile-time 僅適合少量 `--iter 3 --games 18 --tc "0.1"` 短對比。
 * **為何啟動要等 1–2 分鐘？** Numba 初次 JIT warmup 時間；`inprocess` 整個 campaign 只編譯一次，勿在 iteration 之間清空 cache。按 `Ctrl+C` 會優雅關閉 worker pool。
+
+---
+
+## 5. 實戰教訓：`fishtest_slim14` 25k 過剪偏誤紀錄（E155，2026-12-26）
+
+`fishtest_slim14`（14 軸、`24,915/25,000 pairs @ 120k nodes, r_scale=0.30`）在訓練端出現強訊號（`χ²/dof=2.17, p=0.0067, H1/H2 r=+0.548, 11/14 同向`），但經 0-Bug 稽核與 C++ 實戰驗證後**全面退步並否決棄用**：
+
+* `Colab 200k`（2,040g）：`48.41%`，**`-11.07 ± 9.41 Elo`**，`LLR[0,5] = -2.95`（**H0 ❌**）
+* `Local 120k`（600g，同訓練設定）：`48.92%`，**`-7.53 ± 17.83 Elo`**，`penta=[16, 74, 125, 77, 8]`（`LL=16` vs `WW=8`）
+* `Pooled`（2,640g）：`48.52%`，**`-10.27 ± 8.32 Elo`**，`LLR[0,5] = -3.55`（**H0 ❌**）、`LLR[-3,3] = -3.42`（**H0 ❌**）
+
+**未來搜尋 SPSA（特別是 Bullet NNUE 上線後重調）的 3 條強制規範**（完整分析見 [`tournament_analysis/SEARCH_EXP_LOG.md`](../tournament_analysis/SEARCH_EXP_LOG.md) **E155**）：
+
+1. **縮小剪枝類 `c_end`（基準值的 `2%–4%`）**：避免固定節點寬鬆端掉深度引發 $O(c_k^2 f'''(\theta))$ 非對稱有限差分偏誤（本次 `FP_MULTIPLIER` `2c_k/def=28.8%`、`RFP_NO_TT_PENALTY` `69.2%` 過寬，把 8 條剪枝軸一起推過戰術懸崖）。
+2. **嚴禁將高度耦合的 `LMR` 與 `FP/RFP/NMP` 混進同一個 SPSA 向量**：拆成 4–6 軸小群組分開調，消除跨軸曲率偏誤與乘數雪崩（`lmr_d × FP_MULTIPLIER`）。
+3. **訓練深度直接對齊驗證時控**：建議使用 `300k–400k nodes` 或 `movetime`，並優先等待 NNUE 就緒後再執行搜尋常數重調。

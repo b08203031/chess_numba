@@ -1,6 +1,8 @@
 """Numba StructRef definitions, stable type signatures, and zero-copy LLVM symbol dispatch."""
+from collections import OrderedDict
 import os
 import sys
+import weakref
 import llvmlite.binding as _llvm_binding
 from llvmlite import ir as _llvm_ir
 import numba
@@ -443,7 +445,10 @@ def as_ctx_ptr(typingctx, ctx_t):
 
 EVAL_CACHE_SIZE = 16384
 EVAL_CACHE_MASK = EVAL_CACHE_SIZE - 1
-RAW_PTRS_LEN = 49
+MAX_NNUE_HL = 1024
+NNUE_ACC_LEN = (MAX_PLY + 4) * 2 * MAX_NNUE_HL
+NNUE_DIRTY_NULL_FLAG = 4
+RAW_PTRS_LEN = 65
 RP_TT, RP_TT_LEN, RP_TT_MASK, RP_KILLER, RP_PV, RP_HIST = 0, 1, 2, 3, 4, 5
 RP_NODES_ARR, RP_STOP, RP_GHIST, RP_COUNTER, RP_SS, RP_UNDO = 6, 7, 8, 9, 10, 11
 RP_SCORES, RP_MOVES, RP_QM_TRIED, RP_QP_TRIED, RP_BAD_CAPS, RP_CONT_HIST = 12, 13, 14, 15, 16, 17
@@ -453,6 +458,12 @@ RP_CT_TRIED, RP_LIPV, RP_PAWN_TBL, RP_MAT_TBL, RP_EW = 30, 31, 32, 33, 34
 RP_NODES_SEARCHED, RP_GHIST_COUNT, RP_TT_GEN, RP_NMP_MIN_PLY, RP_LIPV_LEN, RP_EW_LEN = 35, 36, 37, 38, 39, 40
 RP_ZERO_CONT, RP_FN_TABLE, RP_EVAL_SCRATCH, RP_NODE_STATE, RP_EVAL_CACHE = 41, 42, 43, 44, 45
 RP_PAWN_DIRTY, RP_PAWN_BG, RP_TUNE = 46, 47, 48
+RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP = 49, 50, 51, 52, 53
+RP_NNUE_ACC, RP_NNUE_VALID, RP_NNUE_DIRTY = 54, 55, 56
+RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS = 57, 58, 59, 60
+RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE = 61, 62, 63, 64
+ROOT_EXCL_COUNT_IDX = 140
+ROOT_EXCL_MOVES_BYTE_OFF = 141 * 8
 PAWN_HIST_UNINIT = np.int16(-32768)
 FN_EVAL, FN_EVAL_AMT_KS, FN_EVAL_PASSED, FN_QS, FN_NEXT_MOVE, FN_POST_HEUR = 0, 1, 2, 3, 4, 5
 FN_PRUNE_QUIET, FN_PRUNE_CAP, FN_TT_FH, FN_TT_VERIFY, FN_PROBCUT_PREP, FN_SEARCH, FN_SCORE_QUIETS = 6, 7, 8, 9, 10, 11, 12
@@ -547,6 +558,9 @@ search_context_spec = [
     ('eval_cache', numba.uint64[:, ::1]),
     ('pawn_dirty', numba.uint8[::1]),
     ('tune', numba.int32[::1]),
+    ('nnue_acc', numba.int16[::1]),
+    ('nnue_acc_valid', numba.uint8[::1]),
+    ('nnue_dirty', numba.int16[:, ::1]),
 ]
 _SEARCH_CONTEXT_FIELD_NAMES = [name for name, _ in search_context_spec]
 
@@ -582,6 +596,7 @@ def _construct_search_context_proxy(
     capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
     last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
     raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache, pawn_dirty, tune,
+    nnue_acc, nnue_acc_valid, nnue_dirty,
 ):
     """Disk-cached StructRef constructor matching search_context_spec field order."""
     return SearchContextProxy(
@@ -594,6 +609,7 @@ def _construct_search_context_proxy(
         capture_aggressor_tried, capture_victim_tried, capture_tosq_tried, nmp_min_ply,
         last_iteration_pv, last_iteration_pv_len, pawn_table, material_table, eval_weights,
         raw_ptrs, raw_ptrs_addr, zero_cont, eval_scratch, node_state, eval_cache, pawn_dirty, tune,
+        nnue_acc, nnue_acc_valid, nnue_dirty,
     )
 
 
@@ -650,9 +666,10 @@ def _sc_get_i16_1d(self, idx):
     if idx == 0: return self.pawn_correction_history
     if idx == 1: return self.minor_correction_history
     if idx == 2: return self.non_pawn_correction_history_white
-    return self.non_pawn_correction_history_black if idx == 3 else self.zero_cont
+    if idx == 3: return self.non_pawn_correction_history_black
+    return self.zero_cont if idx == 4 else self.nnue_acc
 @numba.njit(cache=True, nogil=True)
-def _sc_get_i16_2d(self): return self.low_ply_history
+def _sc_get_i16_2d(self, idx): return self.low_ply_history if idx == 0 else self.nnue_dirty
 @numba.njit(cache=True, nogil=True)
 def _sc_get_i16_3d(self): return self.pawn_history
 @numba.njit(cache=True, nogil=True)
@@ -677,7 +694,7 @@ def _sc_get_raw_ptrs(self): return self.raw_ptrs
 @numba.njit(cache=True, nogil=True)
 def _sc_get_raw_ptrs_addr(self): return self.raw_ptrs_addr
 @numba.njit(cache=True, nogil=True)
-def _sc_get_u8_1d(self): return self.pawn_dirty
+def _sc_get_u8_1d(self, idx): return self.pawn_dirty if idx == 0 else self.nnue_acc_valid
 @numba.njit(cache=True, nogil=True)
 def _sc_get_bool_1d(self): return self.stop_flag
 
@@ -725,8 +742,8 @@ _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_i8_2d, ("quiet_pieces_tried", "capture_aggressor_tried", "capture_victim_tried", "capture_tosq_tried")),
     (_sc_get_u16_1d, ("killer_moves", "last_iteration_pv")),
     (_sc_get_u16_2d, ("pv_table", "counter_moves", "moves_buffer", "quiet_moves_tried", "bad_captures", "capture_moves_tried")),
-    (_sc_get_i16_1d, ("pawn_correction_history", "minor_correction_history", "non_pawn_correction_history_white", "non_pawn_correction_history_black", "zero_cont")),
-    (_sc_get_i16_2d, ("low_ply_history",)),
+    (_sc_get_i16_1d, ("pawn_correction_history", "minor_correction_history", "non_pawn_correction_history_white", "non_pawn_correction_history_black", "zero_cont", "nnue_acc")),
+    (_sc_get_i16_2d, ("low_ply_history", "nnue_dirty")),
     (_sc_get_i16_3d, ("pawn_history",)),
     (_sc_get_i16_4d, ("continuation_correction_history",)),
     (_sc_get_i16_5d, ("continuation_history",)),
@@ -738,7 +755,7 @@ _ARRAY_ACCESSOR_GROUPS = (
     (_sc_get_bool_1d, ("stop_flag",)),
     (_sc_get_raw_ptrs, ("raw_ptrs",)),
     (_sc_get_raw_ptrs_addr, ("raw_ptrs_addr",)),
-    (_sc_get_u8_1d, ("pawn_dirty",)),
+    (_sc_get_u8_1d, ("pawn_dirty", "nnue_acc_valid")),
 )
 
 
@@ -794,7 +811,69 @@ def _pad_1d(arr, target_len):
     return np.ascontiguousarray(arr)
 
 
-def SearchContext(transposition_table, killer_moves, pv_table, history_table, butterfly_history, continuation_history, capture_history, pawn_history, pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black, continuation_correction_history=None, stop_flag=None, pawn_dirty=None, pawn_bg=None):
+_CTX_NET_REFS = {}
+_CTX_NET_LRU = OrderedDict()
+_CTX_NET_LRU_MAX = 256
+
+
+def _remember_ctx_net(ctx, net):
+    """Pin net weights alive for the lifetime of ctx without leaking unbounded test contexts."""
+    addr = int(ctx.raw_ptrs_addr)
+    try:
+        weakref.finalize(ctx, _CTX_NET_REFS.pop, addr, None)
+        _CTX_NET_REFS[addr] = net
+    except TypeError:
+        _CTX_NET_LRU[addr] = net
+        _CTX_NET_LRU.move_to_end(addr)
+        while len(_CTX_NET_LRU) > _CTX_NET_LRU_MAX:
+            _CTX_NET_LRU.popitem(last=False)
+
+
+def get_context_network(ctx):
+    """Return the Python NNUENetwork currently bound to ctx, if tracked."""
+    addr = int(ctx.raw_ptrs_addr)
+    net = _CTX_NET_REFS.get(addr)
+    if net is None:
+        net = _CTX_NET_LRU.get(addr)
+    return net
+
+
+def bind_network_to_context(ctx, net, use_simd=True, enable=True):
+    """Bind an NNUENetwork's contiguous weight buffers into ctx.raw_ptrs in-place (zero recompile)."""
+    if net.hidden_size > MAX_NNUE_HL or (net.hidden_size % 16) != 0:
+        raise ValueError(f"Unsupported hidden_size={net.hidden_size} (must be multiple of 16 and <= {MAX_NNUE_HL})")
+    raw_ptrs = ctx.raw_ptrs
+    raw_ptrs[RP_NNUE_L0W] = np.int64(net.l0w.ctypes.data)
+    raw_ptrs[RP_NNUE_L0B] = np.int64(net.l0b.ctypes.data)
+    raw_ptrs[RP_NNUE_L1W] = np.int64(net.l1w.ctypes.data)
+    raw_ptrs[RP_NNUE_L1B] = np.int64(net.l1b.ctypes.data)
+    raw_ptrs[RP_NNUE_KBMAP] = np.int64(net.kb_map64.ctypes.data)
+    raw_ptrs[RP_NNUE_HL] = np.int64(net.hidden_size)
+    raw_ptrs[RP_NNUE_OB] = np.int64(net.output_buckets)
+    raw_ptrs[RP_NNUE_KB] = np.int64(net.input_buckets)
+    flags = (int(net.flags) & 1) | (2 if use_simd else 0)
+    raw_ptrs[RP_NNUE_FLAGS] = np.int64(flags)
+    raw_ptrs[RP_NNUE_QA] = np.int64(net.qa)
+    raw_ptrs[RP_NNUE_QB] = np.int64(net.qb)
+    raw_ptrs[RP_NNUE_SCALE] = np.int64(net.scale)
+    raw_ptrs[RP_NNUE_ACTIVE] = np.int64(1 if enable else 0)
+    ctx.nnue_acc_valid.fill(0)
+    ctx.nnue_dirty.fill(0)
+    _remember_ctx_net(ctx, net)
+    return ctx
+
+
+def set_context_use_nnue(ctx, enable: bool):
+    """Toggle NNUE evaluation on ctx without reallocating buffers."""
+    if enable and int(ctx.raw_ptrs[RP_NNUE_L0W]) == 0:
+        raise ValueError("Cannot enable NNUE on a SearchContext with no network bound")
+    ctx.raw_ptrs[RP_NNUE_ACTIVE] = np.int64(1 if enable else 0)
+    ctx.nnue_acc_valid.fill(0)
+    ctx.nnue_dirty.fill(0)
+    return ctx
+
+
+def SearchContext(transposition_table, killer_moves, pv_table, history_table, butterfly_history, continuation_history, capture_history, pawn_history, pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black, continuation_correction_history=None, stop_flag=None, pawn_dirty=None, pawn_bg=None, net=None, use_simd=True):
     """Allocate C-contiguous buffers and construct a SearchContext StructRef."""
     if continuation_history.shape[0] < 5:
         out = np.zeros((5,) + continuation_history.shape[1:], dtype=np.int16)
@@ -853,9 +932,12 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
     ctt_c = np.zeros((MAX_PLY, 64), dtype=np.int8)
     lipv_c = np.zeros(MAX_PLY, dtype=np.uint16)
     zero_cont = np.zeros(12 * 64, dtype=np.int16)
-    eval_scratch = np.zeros(140, dtype=np.uint64)
+    eval_scratch = np.zeros(208, dtype=np.uint64)
     node_state = np.zeros((MAX_PLY + 4, 32), dtype=np.uint64)
     eval_cache = np.zeros((EVAL_CACHE_SIZE, 4), dtype=np.uint64)
+    nnue_acc = np.zeros(NNUE_ACC_LEN, dtype=np.int16)
+    nnue_acc_valid = np.zeros(MAX_PLY + 4, dtype=np.uint8)
+    nnue_dirty = np.zeros((MAX_PLY + 4, 8), dtype=np.int16)
     if pawn_dirty is not None:
         pd_c = np.ascontiguousarray(pawn_dirty)
         bg_init = np.int64(-1238 if pawn_bg is None else int(pawn_bg))
@@ -877,19 +959,28 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
         material_table.ctypes.data, eval_weights.ctypes.data, 0, 0, 0, 0, 0, len(eval_weights), zero_cont.ctypes.data,
         _GLOBAL_FN_PTRS.ctypes.data, eval_scratch.ctypes.data, node_state.ctypes.data, eval_cache.ctypes.data, pd_c.ctypes.data, bg_init,
         tune_c.ctypes.data,
+        0, 0, 0, 0, 0,
+        nnue_acc.ctypes.data, nnue_acc_valid.ctypes.data, nnue_dirty.ctypes.data,
+        0, 0, 0, 0, 0, 0, 0, 0,
     ], dtype=np.int64)
-    return SearchContextProxy(
+    ctx = SearchContextProxy(
         tt_c, km_c, pv_c, hi_c, np.uint64(0), nodes_searched_array, 0.0, stop_flag, gh_c, np.int32(0), np.uint8(0),
         cm_c, search_stack, un_c, ms_c, mb_c, qm_c, qp_c, bc_c, ch_c, lph_c, ph_c, pawn_correction_history,
         minor_correction_history, npw_c, npb_c, cch_c, bf_c, caph_c, cmt_c, cat_c, cvt_c, ctt_c, np.int32(0),
         lipv_c, np.int32(0), pawn_table, material_table, eval_weights, raw_ptrs, np.int64(raw_ptrs.ctypes.data),
         zero_cont, eval_scratch, node_state, eval_cache, pd_c, tune_c,
+        nnue_acc, nnue_acc_valid, nnue_dirty,
     )
+    if net is not None:
+        bind_network_to_context(ctx, net, use_simd=use_simd, enable=True)
+    return ctx
 
 
 def create_smp_helper_context(main_context):
-    """Create a thread-private SearchContext sharing TT, stop_flag, and SF19 SharedHistories."""
+    """Create a thread-private SearchContext sharing TT, stop_flag, SharedHistories, and read-only NNUE weights."""
     def _alias(arr): return np.frombuffer(arr.data, dtype=arr.dtype).reshape(arr.shape)
+    bound_net = get_context_network(main_context)
+    main_use_simd = bool(int(main_context.raw_ptrs[RP_NNUE_FLAGS]) & 2)
     helper_ctx = SearchContext(
         np.frombuffer(main_context.transposition_table.data, dtype=tt_entry_dtype),
         np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
@@ -903,15 +994,19 @@ def create_smp_helper_context(main_context):
         stop_flag=np.frombuffer(main_context.stop_flag.data, dtype=np.bool_),
         pawn_dirty=_alias(main_context.pawn_dirty),
         pawn_bg=int(main_context.raw_ptrs[RP_PAWN_BG]),
+        net=bound_net,
+        use_simd=main_use_simd,
     )
     helper_ctx.eval_weights[:] = main_context.eval_weights[:]
     helper_ctx.tune[:] = main_context.tune[:]
+    for slot in (RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP, RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS, RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE):
+        helper_ctx.raw_ptrs[slot] = main_context.raw_ptrs[slot]
     return helper_ctx
 
 
 def reset_search_context(ctx, reset_shared=True):
-    """Reset per-game/thread histories, stacks, and hash tables on ctx (ucinewgame)."""
-    for arr in (ctx.killer_moves, ctx.pv_table, ctx.history_table, ctx.butterfly_history, ctx.capture_history, ctx.continuation_correction_history, ctx.counter_moves, ctx.low_ply_history, ctx.last_iteration_pv, ctx.nodes_searched_array, ctx.game_history, ctx.eval_scratch, ctx.node_state, ctx.eval_cache):
+    """Reset per-game/thread histories, stacks, NNUE dirty flags, and hash tables on ctx (ucinewgame)."""
+    for arr in (ctx.killer_moves, ctx.pv_table, ctx.history_table, ctx.butterfly_history, ctx.capture_history, ctx.continuation_correction_history, ctx.counter_moves, ctx.low_ply_history, ctx.last_iteration_pv, ctx.nodes_searched_array, ctx.game_history, ctx.eval_scratch, ctx.node_state, ctx.eval_cache, ctx.nnue_acc_valid, ctx.nnue_dirty):
         arr.fill(0)
     if reset_shared:
         for arr in (ctx.continuation_history, ctx.pawn_correction_history, ctx.minor_correction_history, ctx.non_pawn_correction_history_white, ctx.non_pawn_correction_history_black):
@@ -938,7 +1033,7 @@ def reset_search_context(ctx, reset_shared=True):
         search_mod._reset_cached_helper_contexts(ctx)
 
 
-def create_default_search_context(tt_mb: int = 1):
+def create_default_search_context(tt_mb: int = 1, net=None, use_simd: bool = True):
     """Allocate default buffers and build a SearchContext for tests/eval."""
     from chess_engine.classical_old.transposition_table import create_transposition_table
     return SearchContext(
@@ -949,4 +1044,6 @@ def create_default_search_context(tt_mb: int = 1):
         np.full((8192, 12, 64), PAWN_HIST_UNINIT, dtype=np.int16),
         np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
+        net=net,
+        use_simd=use_simd,
     )

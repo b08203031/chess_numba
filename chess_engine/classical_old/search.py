@@ -46,12 +46,16 @@ from chess_engine.classical_old.engine_types import (
     RP_BAD_CAPS, RP_BFLY, RP_CAP_HIST, RP_CA_TRIED, RP_CCORR, RP_CM_TRIED, RP_CONT_HIST, RP_COUNTER, RP_CT_TRIED, RP_CV_TRIED,
     RP_EVAL_SCRATCH, RP_GHIST_COUNT, RP_HIST, RP_KILLER, RP_LIPV, RP_LIPV_LEN, RP_LPH, RP_MCORR, RP_MOVES, RP_NMP_MIN_PLY, RP_NODE_STATE, RP_NODES_ARR,
     RP_NODES_SEARCHED, RP_NPCORR_B, RP_NPCORR_W, RP_PAWN_HIST, RP_PAWN_DIRTY, RP_PAWN_BG, PAWN_HIST_UNINIT, RP_PCORR, RP_PV, RP_QM_TRIED, RP_QP_TRIED, RP_SCORES,
-    RP_STOP, RP_TT, RP_TT_GEN, RP_TT_LEN, RP_UNDO, SearchContext, _ctx_ss, _ctx_tune, _fn_addr, _gs, _ob, _pb, _ptrs, array_data_ptr,
+    RP_STOP, RP_TT, RP_TT_GEN, RP_TT_LEN, RP_UNDO, ROOT_EXCL_COUNT_IDX, ROOT_EXCL_MOVES_BYTE_OFF, SearchContext, _ctx_ss, _ctx_tune, _fn_addr, _gs, _ob, _pb, _ptrs, array_data_ptr,
+    RP_NNUE_ACTIVE, RP_NNUE_FLAGS, RP_NNUE_HL, RP_NNUE_KB, RP_NNUE_KBMAP, RP_NNUE_L0B, RP_NNUE_L0W, RP_NNUE_L1B, RP_NNUE_L1W, RP_NNUE_OB, RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE,
+    _remember_ctx_net, get_context_network,
     as_ctx_ptr, carray_from_addr, compile_explicit, create_smp_helper_context, game_state_signature, int_to_ptr,
     make_indirect_caller, make_direct_sym_caller, njit_sig, occupancy_bbs_signature, piece_bbs_signature, search_context_type,
     _call_penalize_tt_sym, _call_store_tt_sym, _ld_lmp_cnt, _ld_mg_mat,
 )
 from chess_engine.classical_old.evaluation import _call_eval_pos, _call_eval_pos_sym, _evaluate_position_jit, _evaluate_position_raw
+from chess_engine.nnue.evaluation import _call_eval_nnue_sym
+from chess_engine.nnue.nnue_net import _call_init_root_sym, nnue_init_root_raw, nnue_record_move_dirty_raw, nnue_record_null_dirty_raw
 from chess_engine.classical_old.material import _trunc_div_pow2
 from chess_engine.classical_old.move import (PROMO_KNIGHT, SPECIAL_MOVE_FLAG_CASTLING, SPECIAL_MOVE_FLAG_EN_PASSANT, SPECIAL_MOVE_FLAG_NORMAL, SPECIAL_MOVE_FLAG_PROMOTION, get_from_square, get_promotion_piece, get_special_move_flag, get_to_square, move_to_uci)
 from chess_engine.classical_old.move_generator import (
@@ -157,11 +161,19 @@ def _apply_correction_history_raw(gs_ptr, ctx_ptr, raw_static_eval, ply):
 full_static_eval_return_type = numba.types.Tuple((numba.int32, numba.int32, numba.boolean, numba.uint64, numba.uint64))
 
 
+@numba.njit(cache=True, inline='always')
+def _eval_for_search_raw(pb_ptr, ob_ptr, gs_ptr, ply, lazy, ctx_ptr):
+    """Dispatch static evaluation to SCReLU NNUE when RP_NNUE_ACTIVE != 0, else Classical HCE."""
+    if _ptrs(ctx_ptr)[RP_NNUE_ACTIVE] != 0:
+        return _call_eval_nnue_sym(pb_ptr, ob_ptr, gs_ptr, np.int32(ply), ctx_ptr)
+    return _call_eval_pos_sym(pb_ptr, ob_ptr, gs_ptr, lazy, ctx_ptr)
+
+
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def compute_full_corrected_static_eval(piece_bbs, occupancy_bbs, game_state, search_context, ply):
     """Evaluate position statically with correction history and return improving/pin metadata."""
     pb_ptr, ob_ptr, gs_ptr, ctx_ptr = array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), as_ctx_ptr(search_context)
-    raw_eval, pinned_white, pinned_black = _call_eval_pos_sym(pb_ptr, ob_ptr, gs_ptr, False, ctx_ptr)
+    raw_eval, pinned_white, pinned_black = _eval_for_search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(ply), False, ctx_ptr)
     if pinned_white == PINNED_UNCOMPUTED_SENTINEL:
         pinned_white, pinned_black = _call_get_pinned_sym(pb_ptr, ob_ptr, WHITE), _call_get_pinned_sym(pb_ptr, ob_ptr, BLACK)
     ss = _ctx_ss(_ptrs(ctx_ptr))
@@ -461,7 +473,7 @@ def _qs_in_check_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_context, q
     stop_ptr, ss_qs = int_to_ptr(ptrs[RP_STOP], np.uint8), _ctx_ss(ptrs)
     q_nodes, best_move, best_eval = np.uint64(1), NO_MOVE, np.int32(-32767)
     if q_ply >= MAX_QUIESCENCE_DEPTH * 2:
-        eval_score, _, _ = _call_eval_pos_sym(pb_ptr, ob_ptr, gs_ptr, False, search_context)
+        eval_score, _, _ = _eval_for_search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(ply), False, search_context)
         return np.int32(eval_score), q_nodes
     moves_row_ptr = ptrs[RP_MOVES] + np.int64(ply) * np.int64(512)
     scores_row_ptr = ptrs[RP_SCORES] + np.int64(ply) * np.int64(1024)
@@ -531,7 +543,9 @@ def _qs_in_check_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_context, q
                 pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
                 if not qs_see_ok:
                     continue
-        qs_moved_raw, _ = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+        qs_moved_raw, qs_cap_raw = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+        if ptrs[RP_NNUE_ACTIVE] != 0:
+            nnue_record_move_dirty_raw(gs_ptr, move, qs_moved_raw, qs_cap_raw, ply, search_context)
         prefetch_tt_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], get_tt_key(game_state[4], int(game_state[3])))
         saved_qs_stack_move, saved_qs_stack_piece = ss_qs[ply]['move'], ss_qs[ply]['piece']
         qs_moved_piece_type = qs_moved_raw + (6 if (qs_moved_raw != -1 and side_to_move_qs == BLACK) else 0)
@@ -579,7 +593,7 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
             stop_ptr[0] = np.uint8(1)
         if stop_ptr[0] != 0: return np.int32(0), q_nodes
     if ply >= MAX_PLY:
-        eval_score, _, _ = _call_eval_pos_sym(pb_ptr, ob_ptr, gs_ptr, False, search_context)
+        eval_score, _, _ = _eval_for_search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(ply), False, search_context)
         return np.int32(eval_score), q_nodes
     zobrist_key = game_state[4]
     side_to_move_qs = game_state[0]
@@ -611,12 +625,12 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
     moves_row_ptr = ptrs[RP_MOVES] + np.int64(ply) * np.int64(512)
     scores_row_ptr = ptrs[RP_SCORES] + np.int64(ply) * np.int64(1024)
     if q_ply >= MAX_QUIESCENCE_DEPTH:
-        eval_score, _, _ = _call_eval_pos_sym(pb_ptr, ob_ptr, gs_ptr, False, search_context)
+        eval_score, _, _ = _eval_for_search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(ply), False, search_context)
         return np.int32(eval_score), q_nodes
     if qs_tt_flag != TT_FLAG_NONE and qs_tt_static_eval != 32767:
         stand_pat = np.int32(qs_tt_static_eval)
     else:
-        stand_pat_val, p_w, p_b = _call_eval_pos_sym(pb_ptr, ob_ptr, gs_ptr, False, search_context)
+        stand_pat_val, p_w, p_b = _eval_for_search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(ply), False, search_context)
         stand_pat = np.int32(stand_pat_val)
         if p_w != PINNED_UNCOMPUTED_SENTINEL:
             pinned_white, pinned_black = p_w, p_b
@@ -741,7 +755,9 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
                 qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, t_qs[TUNE_QS_SEE], not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
                 pinned_us_qs = pinned_white if side_to_move_qs == WHITE else pinned_black
                 if not qs_see_ok: continue
-        qs_moved_raw, _ = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+        qs_moved_raw, qs_cap_raw = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr_qs, np.int64(ply))
+        if ptrs[RP_NNUE_ACTIVE] != 0:
+            nnue_record_move_dirty_raw(gs_ptr, move, qs_moved_raw, qs_cap_raw, ply, search_context)
         prefetch_tt_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], get_tt_key(game_state[4], int(game_state[3])))
         saved_qs_stack_move, saved_qs_stack_piece = ss_qs[ply]['move'], ss_qs[ply]['piece']
         qs_moved_piece_type = qs_moved_raw + (6 if (qs_moved_raw != -1 and qs_side == BLACK) else 0)
@@ -1043,7 +1059,7 @@ def _update_post_search_heuristics(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply, best_mo
             to_sq, move_flag, enemy_side = get_to_square(best_move), get_special_move_flag(best_move), 1 - side
             is_capture_or_promo = ((occupancy_bbs[enemy_side] & (np.uint64(1) << np.uint64(to_sq))) != 0) or (move_flag == SPECIAL_MOVE_FLAG_EN_PASSANT) or (move_flag == SPECIAL_MOVE_FLAG_PROMOTION)
         if not is_capture_or_promo and not static_eval_is_full:
-            raw_static_eval, _, _ = _call_eval_pos_sym(pb_ptr, ob_ptr, gs_ptr, False, ctx_ptr)
+            raw_static_eval, _, _ = _eval_for_search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(ply), False, ctx_ptr)
             static_score = _call_apply_corr_sym(gs_ptr, ctx_ptr, np.int32(raw_static_eval), np.int32(ply))
             static_eval_is_full = True
         if not is_capture_or_promo and (max_eval > static_score) == has_best_move:
@@ -1451,6 +1467,8 @@ def _try_nmp_raw(pb_ptr, ob_ptr, gs_ptr, search_context, depth, beta, ply, stati
     nmp_s_side, nmp_s_ep, nmp_s_hmc, nmp_s_key = game_state[0], game_state[2], game_state[3], game_state[4]
     ss[ply]['move'], ss[ply]['piece'], ss[ply]['captured_piece'] = NO_MOVE, -1, -1
     make_null_move_raw(gs_ptr)
+    if ptrs[RP_NNUE_ACTIVE] != 0:
+        nnue_record_null_dirty_raw(ply, search_context)
     prefetch_tt_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], get_tt_key(game_state[4], int(game_state[3])))
     t = _ctx_tune(ptrs)
     nmp_reduction = int(t[TUNE_NMP_R_BASE]) + depth // int(t[TUNE_NMP_R_DIV]) + min(NMP_EVAL_MARGIN_MAX, max(0, (static_score - beta) // int(t[TUNE_NMP_EVAL_DIV])))
@@ -1502,10 +1520,12 @@ def _try_probcut_raw(pb_ptr, ob_ptr, gs_ptr, search_context, depth, beta, ply, e
     for i in range(pc_move_count):
         pc_move = pc_moves[i]
         pc_orig_side = game_state[0]
-        pc_moved_raw, _ = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, pc_move, undo_ptr, np.int64(ply))
+        pc_moved_raw, pc_cap_raw = _call_make_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, pc_move, undo_ptr, np.int64(ply))
         pc_kbb = piece_bbs[5] if (1 - game_state[0]) == 0 else piece_bbs[11]
         pc_score, pc_ran_search = np.int32(-INFINITY), False
         if not _call_is_sq_attacked_occ_sym(pb_ptr, np.int64(get_lsb_index(pc_kbb) if pc_kbb else 0), occupancy_bbs[2], np.int64(game_state[0])):
+            if ptrs[RP_NNUE_ACTIVE] != 0:
+                nnue_record_move_dirty_raw(gs_ptr, pc_move, pc_moved_raw, pc_cap_raw, ply, search_context)
             pc_q_score, pc_q_nodes = _call_qs_sym(pb_ptr, ob_ptr, gs_ptr, _i32(-probcut_beta), _i32(-probcut_beta + 1), _i32(ply + 1), search_context, _i32(0), _b_false())
             add_qn += pc_q_nodes
             if stop_ptr[0] == 0 and (-pc_q_score) >= probcut_beta:
@@ -1574,6 +1594,19 @@ def _try_singular_ext_raw(pb_ptr, ob_ptr, gs_ptr, search_context, depth, beta, p
     return False, np.int32(0), np.int32(ext), add_n, add_qn, add_th
 
 
+@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
+def _is_root_excluded_raw(ptrs, move):
+    cnt = int(int_to_ptr(ptrs[RP_EVAL_SCRATCH], np.uint64)[ROOT_EXCL_COUNT_IDX])
+    if cnt <= 0:
+        return False
+    excl_p = int_to_ptr(ptrs[RP_EVAL_SCRATCH] + np.int64(ROOT_EXCL_MOVES_BYTE_OFF), np.uint16)
+    m_u16 = np.uint16(move)
+    for i in range(cnt):
+        if excl_p[i] == m_u16:
+            return True
+    return False
+
+
 _PRELOOP_ARG_TYS = (numba.int64, numba.int64, numba.int64, numba.int32, numba.int32, numba.int32, numba.int64, numba.int32, numba.uint16, numba.boolean, numba.boolean)
 _call_preloop_prune_sym = make_direct_sym_caller("chess_old_fn_preloop_prune", numba.int32, _PRELOOP_ARG_TYS)
 
@@ -1591,7 +1624,7 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
     ptrs[RP_NODES_SEARCHED] = np.int64(nodes_u64)
     is_exclusion_search = excluded_move != NO_MOVE
     if ply >= MAX_PLY - 1:
-        eval_score, _, _ = _call_eval_pos_sym(pb_ptr, ob_ptr, gs_ptr, False, search_context)
+        eval_score, _, _ = _eval_for_search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(ply), False, search_context)
         return _preloop_ret(ns, eval_score, NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
     if ply == 0:
         ss[0]['cutoff_cnt'] = 0
@@ -1633,8 +1666,13 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
     tt_score_raw = np.int32(min(max(tt_score_raw, -MATE_SCORE), MATE_SCORE))
     tt_is_pv = bool(tt_is_pv) if tt_hit else False
     tt_move = tt_move_raw if tt_hit else NO_MOVE
+    is_root_partial = (ply == 0) and (int(int_to_ptr(ptrs[RP_EVAL_SCRATCH], np.uint64)[ROOT_EXCL_COUNT_IDX]) > 0)
+    if is_root_partial and tt_move != NO_MOVE and _is_root_excluded_raw(ptrs, tt_move):
+        tt_move = NO_MOVE
     if ply == 0 and tt_move == NO_MOVE and ptrs[RP_LIPV_LEN] > 0:
-        tt_move = int_to_ptr(ptrs[RP_LIPV], np.uint16)[0]
+        lipv0 = int_to_ptr(ptrs[RP_LIPV], np.uint16)[0]
+        if (not is_root_partial) or (not _is_root_excluded_raw(ptrs, lipv0)):
+            tt_move = lipv0
     ss[ply]['tt_hit'] = tt_hit
     tt_pv = ss[ply]['tt_pv'] if is_exclusion_search else (is_pv or (tt_hit and tt_is_pv))
     ss[ply]['tt_pv'] = tt_pv
@@ -1667,8 +1705,8 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
             raw_static_eval = np.int32(tt_static_eval_raw)
             static_eval_is_full = True
         else:
-            raw_static_eval, cached_pinned_white, cached_pinned_black = _call_eval_pos_sym(
-                pb_ptr, ob_ptr, gs_ptr, False, search_context
+            raw_static_eval, cached_pinned_white, cached_pinned_black = _eval_for_search_raw(
+                pb_ptr, ob_ptr, gs_ptr, np.int32(ply), False, search_context
             )
             static_eval_is_full = True
         static_score = tt_refined_eval = _apply_corr_inline_raw(gs_ptr, search_context, np.int32(raw_static_eval), np.int32(ply))
@@ -1729,7 +1767,7 @@ def _search_preloop_prune_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search
                 return _preloop_ret(ns, nmp_val, NO_MOVE, nodes_searched, quiescence_nodes, tt_hits)
     if not is_currently_in_check and static_score != -INFINITY and static_score >= beta:
         improving = True
-    if tt_move == NO_MOVE and ENABLE_IIR and not is_exclusion_search and not is_currently_in_check and depth >= IIR_MIN_DEPTH:
+    if tt_move == NO_MOVE and ENABLE_IIR and not is_exclusion_search and not is_root_partial and not is_currently_in_check and depth >= IIR_MIN_DEPTH:
         depth -= 1
     # Step 12. ProbCut
     probcut_r = PROBCUT_R_IMPROVING if improving else PROBCUT_R_NOT_IMPROVING
@@ -1874,6 +1912,8 @@ def _search_finalize_node_raw(
     tt_pv = (flags & _NSF_TT_PV) != np.uint64(0)
     static_eval_is_full = (flags & _NSF_STATIC_FULL) != np.uint64(0)
     is_exclusion_search = (flags & _NSF_EXCLUSION) != np.uint64(0)
+    if (ply == 0) and (int(int_to_ptr(ptrs[RP_EVAL_SCRATCH], np.uint64)[ROOT_EXCL_COUNT_IDX]) > 0):
+        is_exclusion_search = True
     raw_static_eval = _unpack_hi_i32(ns[16])
     depth = _unpack_hi_i32(ns[18])
     original_alpha = _unpack_lo_i32(ns[19])
@@ -1980,6 +2020,7 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
     lmp_base = lmp_raw if improving else (lmp_raw >> 1)
     lmp_limit = max((lmp_base * int(t_search[TUNE_LMP_SCALE])) // 100, LMP_MIN_LIMIT)
     skip_quiets = False
+    is_root_partial = (ply == 0) and (int(int_to_ptr(ptrs[RP_EVAL_SCRATCH], np.uint64)[ROOT_EXCL_COUNT_IDX]) > 0)
     while True:
         move, mp_st = NO_MOVE, ss[ply]['mp_stage']
         if mp_st == STAGE_TT_MOVE:
@@ -2034,6 +2075,8 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
                 their_king_sq_s, their_check_ready = np.int8(np.uint8(ns[13] >> np.uint64(24))), True
             move = _call_next_move_sym(pb_ptr, ob_ptr, gs_ptr, search_context, np.int32(ply))
         if move == NO_MOVE: break
+        if is_root_partial and _is_root_excluded_raw(ptrs, move):
+            continue
         # --- Pre-move checks for extensions and move type ---
         original_side, from_sq, to_sq, flag = side_to_move_s, get_from_square(move), get_to_square(move), get_special_move_flag(move)
         to_bb, from_bb = (np.uint64(1) << np.uint64(to_sq)), (np.uint64(1) << np.uint64(from_sq))
@@ -2119,6 +2162,8 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
                 _call_unmake_move_undo_sym(pb_ptr, ob_ptr, gs_ptr, move, undo_ptr, np.int64(ply))
                 continue
         legal_moves_tried += 1
+        if ptrs[RP_NNUE_ACTIVE] != 0:
+            nnue_record_move_dirty_raw(gs_ptr, move, moved_raw, cap_raw, ply, search_context)
         ss[ply]['move'], ss[ply]['piece'] = move, moved_piece_type
         ss[ply]['captured_piece'] = (cap_raw - 6 if cap_raw >= 6 else cap_raw) if (is_capture and cap_raw >= 0) else -1
         is_quiet_move = is_pseudo_quiet
@@ -2306,6 +2351,7 @@ def _prepare_search_context_jit(search_context, game_history_arr, game_history_c
     ptrs[RP_NMP_MIN_PLY] = ptrs[RP_LIPV_LEN] = ptrs[RP_NODES_SEARCHED] = np.int64(0)
     ss = search_context.search_stack
     for _ss_i in range(len(ss)): ss[_ss_i]['move'], ss[_ss_i]['piece'] = NO_MOVE, -1
+    search_context.eval_scratch[ROOT_EXCL_COUNT_IDX] = np.uint64(0)
     search_context.nodes_searched_array[0] = search_context.nodes_searched_array[1] = np.uint64(0)
 
 
@@ -2324,6 +2370,8 @@ def _copy_pv_buf_jit(src, n, dst):
 def _lazy_smp_helper_loop_jit(piece_bbs, occupancy_bbs, game_state, max_depth, search_context, thread_idx, game_history_arr, game_history_count, tt_generation):
     _prepare_search_context_jit(search_context, game_history_arr, game_history_count, tt_generation)
     pb_ptr, ob_ptr, gs_ptr, ctx_ptr = array_data_ptr(piece_bbs), array_data_ptr(occupancy_bbs), array_data_ptr(game_state), search_context.raw_ptrs_addr
+    if search_context.raw_ptrs[RP_NNUE_ACTIVE] != 0:
+        _call_init_root_sym(pb_ptr, ctx_ptr)
     last_score = average_score = last_completed_depth = cand_depth = cand_pv_len = last_best_depth = last_best_pv_len = np.int32(0)
     avg_effort = np.int64(0)
     has_average_score = cand_valid = cand_inexact_lower = cand_inexact_upper = last_best_valid = False
@@ -2541,22 +2589,39 @@ def _get_or_create_helper_contexts(search_context, needed_count, provided_helper
         if not _helper_shares_main_buffers(pool[idx], search_context): pool[idx] = create_smp_helper_context(search_context)
     while len(pool) < needed_count: pool.append(create_smp_helper_context(search_context))
     active_helpers = pool[:needed_count]
+    bound_net = get_context_network(search_context)
+    nnue_slots = (RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP, RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS, RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE)
     for hc in active_helpers:
         hc.eval_weights[:] = search_context.eval_weights[:]
+        hc.tune[:] = search_context.tune[:]
+        for slot in nnue_slots:
+            hc.raw_ptrs[slot] = search_context.raw_ptrs[slot]
+        hc.nnue_acc_valid.fill(0)
+        hc.nnue_dirty.fill(0)
+        if bound_net is not None:
+            _remember_ctx_net(hc, bound_net)
         hc.nodes_searched = hc.nodes_searched_array[0] = hc.nodes_searched_array[1] = np.uint64(0)
     return active_helpers
 
 
 def warmup_search_jit(search_context=None):
-    """Warm up search/QS/Lazy SMP wrappers on a tiny position."""
+    """Warm up search/QS/Lazy SMP wrappers on a tiny position (both HCE and NNUE)."""
     from chess_engine.classical_old.fen_parser import parse_fen
+    from chess_engine.classical_old.engine_types import bind_network_to_context, set_context_use_nnue
     from chess_engine.classical_old.transposition_table import create_transposition_table
+    from chess_engine.nnue.nnue_net import create_fallback_network
     p_bbs, o_bbs, g_state = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-    if search_context is None:
+    created_default = search_context is None
+    if created_default:
         max_p = 128
         search_context = SearchContext(create_transposition_table(1), np.zeros(max_p * 2, dtype=np.uint16), np.zeros((max_p, max_p), dtype=np.uint16), np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32), np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32), np.full((8192, 12, 64), PAWN_HIST_UNINIT, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros((12, 64, 12, 64), dtype=np.int16))
     iterative_deepening_search(p_bbs, o_bbs, g_state, 1, {"optimum_time": 0, "maximum_time": 0}, search_context, verbose=False)
     _lazy_smp_helper_loop_jit(p_bbs.copy(), o_bbs.copy(), g_state.copy(), np.int32(1), search_context, np.int32(1), search_context.game_history, np.int32(0), np.uint8(0))
+    if created_default:
+        bind_network_to_context(search_context, create_fallback_network(), enable=True)
+        iterative_deepening_search(p_bbs, o_bbs, g_state, 1, {"optimum_time": 0, "maximum_time": 0}, search_context, verbose=False)
+        _lazy_smp_helper_loop_jit(p_bbs.copy(), o_bbs.copy(), g_state.copy(), np.int32(1), search_context, np.int32(1), search_context.game_history, np.int32(0), np.uint8(0))
+        set_context_use_nnue(search_context, False)
     return True
 
 
@@ -2620,15 +2685,371 @@ def _update_aspiration_average_score(score, avg_score, avg_effort, has_avg, step
     return (num // ASPIRATION_EMA_SCALE if num >= 0 else -((-num) // ASPIRATION_EMA_SCALE)), prev_e + n_eff, True
 
 
-def _print_uci_info(depth, score_str, bound_suffix, nodes, elapsed_ms, tt, tt_gen, pv_moves):
+def _print_uci_info(depth, score_str, bound_suffix, nodes, elapsed_ms, tt, tt_gen, pv_moves, multipv_idx=0):
     nps = int(nodes / (elapsed_ms / 1000)) if elapsed_ms > 0 else 0
     hf = hashfull(tt, tt_gen)
     pv_str = " ".join(move_to_uci(np.uint16(m)) for m in pv_moves)
-    print(f"info depth {depth} score {score_str}{bound_suffix} nodes {nodes} nps {nps} hashfull {hf / 10:.1f}% time {int(elapsed_ms)} pv {pv_str}")
+    if multipv_idx > 0:
+        print(f"info depth {depth} multipv {multipv_idx} score {score_str}{bound_suffix} nodes {nodes} nps {nps} hashfull {hf / 10:.1f}% time {int(elapsed_ms)} pv {pv_str}", flush=True)
+    else:
+        print(f"info depth {depth} score {score_str}{bound_suffix} nodes {nodes} nps {nps} hashfull {hf / 10:.1f}% time {int(elapsed_ms)} pv {pv_str}", flush=True)
 
 
-def iterative_deepening_search(piece_bbs, occupancy_bbs, game_state, max_depth, time_config, search_context, game_history_list=None, tt_generation=0, verbose=True, num_threads=1, helper_contexts=None):
-    """Run iterative-deepening aspiration search with optional Lazy SMP helper threads."""
+def _set_root_excluded(eval_scratch, excluded_moves):
+    cnt = min(len(excluded_moves), 256)
+    if cnt > 0:
+        excl_u16 = eval_scratch[141:205].view(np.uint16)
+        for i in range(cnt):
+            excl_u16[i] = np.uint16(excluded_moves[i])
+    eval_scratch[ROOT_EXCL_COUNT_IDX] = np.uint64(cnt)
+
+
+def _iterative_deepening_multipv(piece_bbs, occupancy_bbs, game_state, max_depth, time_config, search_context, game_history_list, tt_generation, verbose, num_threads, helper_contexts, multi_pv, multi_pv_out):
+    """MultiPV iterative deepening (Stockfish-style root exclusion loop with per-move aspiration & TT reuse)."""
+    start_time = time.perf_counter()
+    _age_history_tables_jit(search_context)
+    raw_ptrs, stop_flag, pv_table, last_iter_pv, ss0, gh_buf = (
+        search_context.raw_ptrs, search_context.stop_flag, search_context.pv_table,
+        search_context.last_iteration_pv, search_context.search_stack, search_context.game_history,
+    )
+    eval_scratch = search_context.eval_scratch
+    eval_scratch[ROOT_EXCL_COUNT_IDX] = np.uint64(0)
+    if game_history_list is not None:
+        count = len(game_history_list)
+        limit = min(count, 1024)
+        start_offset = count - limit
+        for i in range(limit):
+            gh_buf[i] = game_history_list[start_offset + i]
+        raw_ptrs[RP_GHIST_COUNT] = np.int64(limit)
+    else:
+        raw_ptrs[RP_GHIST_COUNT] = np.int64(0)
+    raw_ptrs[RP_TT_GEN] = np.int64(int(tt_generation) & 0xFF)
+    maximum_time_ms, optimum_time_ms, nodes_limit = time_config.get('maximum_time', 0), time_config.get('optimum_time', 0), time_config.get('nodes_limit', 0)
+    transposition_table = search_context.transposition_table
+    end_time_val = start_time + (maximum_time_ms / 1000.0) if maximum_time_ms > 0 else 0.0
+    search_context.end_time = end_time_val
+    stop_flag[0] = False
+    raw_ptrs[RP_LIPV_LEN] = np.int64(0)
+    raw_ptrs[RP_NMP_MIN_PLY] = np.int64(0)
+    nodes_searched_array = search_context.nodes_searched_array
+    nodes_searched_array[0] = nodes_searched_array[1] = np.uint64(0)
+    search_context.move_stack.fill(NO_MOVE)
+    search_context.piece_stack.fill(-1)
+    pb_ptr, ob_ptr, gs_ptr, ctx_ptr = (
+        np.int64(piece_bbs.ctypes.data), np.int64(occupancy_bbs.ctypes.data),
+        np.int64(game_state.ctypes.data), np.int64(search_context.raw_ptrs_addr),
+    )
+    if int(raw_ptrs[RP_NNUE_ACTIVE]) != 0:
+        nnue_init_root_raw(pb_ptr, ctx_ptr)
+
+    root_legal = [int(m) for m in generate_legal_moves(piece_bbs, occupancy_bbs, game_state)]
+    if not root_legal:
+        term_sc = -MATE_SCORE if _is_in_check_raw(pb_ptr, ob_ptr, gs_ptr) else 0
+        if multi_pv_out is not None:
+            multi_pv_out.clear()
+        return (NO_MOVE, term_sc, np.uint64(0), np.uint64(0), np.uint64(0), 0)
+
+    eff_multipv = max(1, min(int(multi_pv), len(root_legal)))
+    total_nodes = total_search_nodes = total_q_nodes = total_tt_hits = np.uint64(0)
+    last_completed_depth = 0
+    last_best_valid = False
+    last_best_move, last_best_score, last_best_depth, last_best_pv = int(NO_MOVE), -INFINITY, 0, []
+    committed_lines = []  # list of dicts: move, score, uci_score, depth, pv, inexact_lower, inexact_upper
+    asp_stats = {}  # move -> (avg_score, avg_effort, has_avg)
+
+    active_helpers, helper_workers, helper_results = [], [], []
+    helpers_started = False
+    if num_threads > 1 and max_depth >= 2:
+        active_helpers = _get_or_create_helper_contexts(search_context, int(num_threads) - 1, helper_contexts)
+        helper_node_cap = np.uint64(max(1, int(nodes_limit))) if nodes_limit > 0 else np.uint64(0)
+        bg_i64 = raw_ptrs[RP_PAWN_BG]
+        for hc in active_helpers:
+            hc.nodes_searched_array[1] = helper_node_cap
+            hc.raw_ptrs[RP_PAWN_BG] = bg_i64
+    monitor_state = [0, False, 0]
+    timer_thread, timer_stop_event = None, None
+
+    def _start_timer_if_needed(check_helper_nodes):
+        nonlocal timer_thread, timer_stop_event
+        if timer_thread is not None:
+            return
+        if end_time_val > 0.0 or (check_helper_nodes and nodes_limit > 0 and active_helpers):
+            timer_stop_event = threading.Event()
+            ev = timer_stop_event
+            def timer_worker():
+                end_time, check_nodes = end_time_val, nodes_limit > 0 and len(active_helpers) > 0
+                while not stop_flag[0]:
+                    if end_time > 0.0 and time.perf_counter() >= end_time:
+                        stop_flag[0] = True
+                        return
+                    if check_nodes and (monitor_state[1] or monitor_state[2] > 0) and monitor_state[0] + int(nodes_searched_array[0]) + sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) >= nodes_limit:
+                        stop_flag[0] = True
+                        return
+                    if ev.wait(0.002):
+                        return
+            timer_thread = threading.Thread(target=timer_worker, daemon=True)
+            timer_thread.start()
+
+    def _apply_forgotten_mate(lines, depth_tag, stopped_now):
+        if (not last_best_valid) or abs(int(last_best_score)) < MATE_IN_MAX_PLY:
+            return
+        lost_mate = (not lines) or abs(int(lines[0]["score"])) < abs(int(last_best_score)) or lines[0]["inexact_lower"] or lines[0]["inexact_upper"]
+        if not lost_mate:
+            return
+        restored = {
+            "move": int(last_best_move),
+            "score": int(last_best_score),
+            "uci_score": int(last_best_score),
+            "depth": int(last_best_depth if stopped_now else depth_tag),
+            "pv": list(last_best_pv),
+            "inexact_lower": False,
+            "inexact_upper": False,
+        }
+        lines[:] = [ln for ln in lines if ln["move"] != restored["move"]]
+        lines.insert(0, restored)
+        if len(lines) > eff_multipv:
+            del lines[eff_multipv:]
+
+    def _emit_lines(lines, node_count):
+        if (not verbose) or (not lines):
+            return
+        elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+        tt_gen_u8 = np.uint8(raw_ptrs[RP_TT_GEN])
+        for rank_idx, ln in enumerate(lines, start=1):
+            bs = " lowerbound" if ln["inexact_lower"] else (" upperbound" if ln["inexact_upper"] else "")
+            pv_out = ln["pv"] if ln["pv"] else [ln["move"]]
+            _print_uci_info(max(1, int(ln["depth"])), format_score_for_uci(int(ln["uci_score"])), bs, int(node_count), elapsed_ms, transposition_table, tt_gen_u8, pv_out, multipv_idx=rank_idx)
+
+    if end_time_val > 0.0:
+        _start_timer_if_needed(False)
+    try:
+        for current_depth in range(1, max_depth + 1):
+            if stop_flag[0]:
+                break
+            cur_lines = []
+            excluded_moves = []
+            excluded_set = set()
+            _set_root_excluded(eval_scratch, excluded_moves)
+            depth_aborted = False
+
+            for pv_idx in range(eff_multipv):
+                if stop_flag[0]:
+                    depth_aborted = True
+                    break
+                raw_ptrs[RP_NODES_SEARCHED] = np.int64(0)
+                nodes_searched_array[0] = np.uint64(0)
+                if nodes_limit > 0:
+                    helper_nodes_so_far = sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) if (helpers_started and active_helpers) else 0
+                    remaining_nodes = int(nodes_limit) - (int(total_nodes) + helper_nodes_so_far)
+                    have_any = bool(committed_lines) or bool(cur_lines) or last_completed_depth > 0
+                    if remaining_nodes <= 0 and have_any:
+                        stop_flag[0] = True
+                        depth_aborted = True
+                        break
+                    nodes_searched_array[1] = np.uint64(max(1, remaining_nodes))
+                else:
+                    nodes_searched_array[1] = np.uint64(0)
+
+                hint = None
+                for pl in committed_lines:
+                    if pl["move"] not in excluded_set:
+                        hint = pl
+                        break
+                if hint is not None:
+                    lpv = hint["pv"]
+                    lpv_len = min(len(lpv), MAX_PLY)
+                    for i in range(lpv_len):
+                        last_iter_pv[i] = np.uint16(lpv[i])
+                    raw_ptrs[RP_LIPV_LEN] = np.int64(lpv_len)
+                else:
+                    raw_ptrs[RP_LIPV_LEN] = np.int64(0)
+
+                alpha, beta, delta = -INFINITY, INFINITY, ASPIRATION_WINDOW_MIN
+                if current_depth > 1 and hint is not None:
+                    avg_sc, _, has_avg = asp_stats.get(hint["move"], (0, 0, False))
+                    center_score = avg_sc if has_avg else int(hint["score"])
+                    delta = max(ASPIRATION_WINDOW_MIN, ASPIRATION_WINDOW_BASE + abs(int(center_score)) // ASPIRATION_WINDOW_SCALE_DIV)
+                    alpha, beta = max(-INFINITY, int(center_score) - delta), min(INFINITY, int(center_score) + delta)
+
+                failed_high_cnt = score = last_step_nodes = 0
+                pv_cand_valid = pv_cand_il = pv_cand_iu = False
+                pv_cand_move = int(NO_MOVE)
+                pv_cand_score = pv_cand_uci_score = -INFINITY
+                pv_cand_pv = []
+                while True:
+                    if stop_flag[0]:
+                        depth_aborted = True
+                        break
+                    ss0[0]['reduction'] = 0
+                    res = _search_raw(pb_ptr, ob_ptr, gs_ptr, np.int32(max(1, current_depth - failed_high_cnt)), np.int32(alpha), np.int32(beta), ctx_ptr, np.int32(0), np.uint16(NO_MOVE), True, False)
+                    score, best_move_iter = int(res[0]), int(res[1])
+                    last_step_nodes = int(res[2]) + int(res[3])
+                    total_search_nodes += res[2]
+                    total_q_nodes += res[3]
+                    total_tt_hits += res[4]
+                    iter_stopped = bool(stop_flag[0])
+                    if best_move_iter != int(NO_MOVE) and best_move_iter not in excluded_set:
+                        pv_cand_valid = monitor_state[1] = True
+                        pv_cand_move, pv_cand_score = best_move_iter, score
+                        if score >= beta:
+                            pv_cand_il, pv_cand_iu, pv_cand_uci_score = True, False, int(beta)
+                        elif score <= alpha:
+                            pv_cand_il, pv_cand_iu, pv_cand_uci_score = False, True, int(alpha)
+                        else:
+                            pv_cand_il, pv_cand_iu, pv_cand_uci_score = False, False, score
+                        extracted_pv, pv_row0 = [], pv_table[0]
+                        for i in range(MAX_PLY):
+                            m = int(pv_row0[i])
+                            if m == int(NO_MOVE):
+                                break
+                            extracted_pv.append(m)
+                        pv_cand_pv = extracted_pv if extracted_pv else [best_move_iter]
+                    if iter_stopped:
+                        depth_aborted = True
+                        break
+                    if score <= alpha:
+                        beta, alpha, failed_high_cnt = alpha, max(-INFINITY, score - delta), 0
+                        delta += max(1, ASPIRATION_WINDOW_GROW_NUM * delta // 128)
+                    elif score >= beta:
+                        alpha, beta, failed_high_cnt = max(beta - delta, alpha), min(INFINITY, score + delta), failed_high_cnt + 1
+                        delta += max(1, ASPIRATION_WINDOW_GROW_NUM * delta // 128)
+                    else:
+                        break
+
+                total_nodes += np.uint64(raw_ptrs[RP_NODES_SEARCHED])
+                raw_ptrs[RP_NODES_SEARCHED] = np.int64(0)
+                nodes_searched_array[0] = np.uint64(0)
+                monitor_state[0] = int(total_nodes)
+
+                if depth_aborted:
+                    if current_depth == 1 and not cur_lines and pv_cand_valid:
+                        ab_loss = pv_cand_score <= -VALUE_KNOWN_WIN and not pv_cand_il and not pv_cand_iu
+                        cur_lines.append({
+                            "move": pv_cand_move, "score": pv_cand_score, "uci_score": pv_cand_uci_score,
+                            "depth": current_depth, "pv": pv_cand_pv,
+                            "inexact_lower": pv_cand_il or ab_loss, "inexact_upper": pv_cand_iu,
+                        })
+                    break
+
+                if (not pv_cand_valid) or pv_cand_move == int(NO_MOVE):
+                    for lm in root_legal:
+                        if lm not in excluded_set:
+                            pv_cand_move, pv_cand_score, pv_cand_uci_score, pv_cand_pv, pv_cand_valid = lm, score, score, [lm], True
+                            break
+
+                if pv_cand_valid and pv_cand_move != int(NO_MOVE):
+                    prev_avg, prev_eff, prev_has = asp_stats.get(pv_cand_move, (0, 0, False))
+                    asp_stats[pv_cand_move] = _update_aspiration_average_score(pv_cand_score, prev_avg, prev_eff, prev_has, last_step_nodes)
+                    cur_lines.append({
+                        "move": pv_cand_move, "score": pv_cand_score, "uci_score": pv_cand_uci_score,
+                        "depth": current_depth, "pv": pv_cand_pv, "inexact_lower": False, "inexact_upper": False,
+                    })
+                    excluded_moves.append(pv_cand_move)
+                    excluded_set.add(pv_cand_move)
+                    _set_root_excluded(eval_scratch, excluded_moves)
+
+            eval_scratch[ROOT_EXCL_COUNT_IDX] = np.uint64(0)
+            helper_nodes_now = sum(int(hc.nodes_searched_array[0]) for hc in active_helpers) if (helpers_started and active_helpers) else 0
+
+            if not depth_aborted:
+                cur_lines.sort(key=lambda ln: ln["score"], reverse=True)
+                _apply_forgotten_mate(cur_lines, current_depth, False)
+                if cur_lines:
+                    lost_mate = last_best_valid and abs(int(last_best_score)) >= MATE_IN_MAX_PLY and (abs(int(cur_lines[0]["score"])) < abs(int(last_best_score)) or cur_lines[0]["inexact_lower"] or cur_lines[0]["inexact_upper"])
+                    if not lost_mate:
+                        last_best_valid = True
+                        last_best_move, last_best_score, last_best_depth, last_best_pv = cur_lines[0]["move"], cur_lines[0]["score"], current_depth, list(cur_lines[0]["pv"])
+                committed_lines = cur_lines
+                last_completed_depth = monitor_state[2] = current_depth
+                _emit_lines(committed_lines, int(total_nodes) + helper_nodes_now)
+            else:
+                if cur_lines:
+                    cur_lines.sort(key=lambda ln: ln["score"], reverse=True)
+                    _apply_forgotten_mate(cur_lines, current_depth, True)
+                    merged = list(cur_lines)
+                    seen_moves = {ln["move"] for ln in merged}
+                    for prev_ln in committed_lines:
+                        if len(merged) >= eff_multipv:
+                            break
+                        if prev_ln["move"] not in seen_moves:
+                            merged.append(prev_ln)
+                            seen_moves.add(prev_ln["move"])
+                    committed_lines = merged
+                    _emit_lines(committed_lines, int(total_nodes) + helper_nodes_now)
+                break
+
+            if nodes_limit > 0 and (int(total_nodes) + helper_nodes_now) >= nodes_limit:
+                stop_flag[0] = True
+                break
+            if maximum_time_ms > 0:
+                elapsed_time_ms = (time.perf_counter() - start_time) * 1000.0
+                is_fixed_movetime = optimum_time_ms <= 0 or optimum_time_ms >= maximum_time_ms
+                if optimum_time_ms > 0 and elapsed_time_ms > optimum_time_ms:
+                    break
+                if not is_fixed_movetime and elapsed_time_ms * 2.0 > maximum_time_ms:
+                    break
+                if elapsed_time_ms >= maximum_time_ms:
+                    break
+            if not helpers_started and active_helpers and current_depth < max_depth and not stop_flag[0]:
+                helpers_started = True
+                gh_cnt, tt_gen_u8, max_d_i32 = np.int32(raw_ptrs[RP_GHIST_COUNT]), np.uint8(tt_generation), np.int32(max_depth)
+                helper_workers = _acquire_smp_workers(len(active_helpers))
+                for idx, (w, hc) in enumerate(zip(helper_workers, active_helpers)):
+                    w.submit(piece_bbs, occupancy_bbs, game_state, max_d_i32, hc, np.int32(idx + 1), gh_buf, gh_cnt, tt_gen_u8)
+                _start_timer_if_needed(True)
+    finally:
+        stop_flag[0] = True
+        eval_scratch[ROOT_EXCL_COUNT_IDX] = np.uint64(0)
+        if timer_stop_event is not None:
+            timer_stop_event.set()
+        nodes_searched_array[1] = np.uint64(0)
+        if timer_thread is not None:
+            timer_thread.join()
+        if helper_workers:
+            try:
+                helper_results = [w.wait() for w in helper_workers]
+            finally:
+                _release_smp_workers(helper_workers)
+        for hc in active_helpers:
+            hc.nodes_searched_array[1] = np.uint64(0)
+
+    for h_res in helper_results:
+        if h_res is not None:
+            total_search_nodes += h_res[2]
+            total_q_nodes += h_res[3]
+            total_tt_hits += h_res[4]
+
+    if not committed_lines:
+        fb = root_legal[0]
+        committed_lines = [{"move": fb, "score": 0, "uci_score": 0, "depth": max(1, last_completed_depth), "pv": [fb], "inexact_lower": False, "inexact_upper": False}]
+        _emit_lines(committed_lines, int(total_search_nodes) + int(total_q_nodes))
+
+    if multi_pv_out is not None:
+        multi_pv_out.clear()
+        for rank_idx, ln in enumerate(committed_lines, start=1):
+            multi_pv_out.append({
+                "multipv": rank_idx, "depth": int(ln["depth"]), "score": int(ln["score"]),
+                "uci_score": int(ln["uci_score"]), "move": np.uint16(ln["move"]),
+                "pv": [np.uint16(m) for m in ln["pv"]],
+                "inexact_lower": bool(ln["inexact_lower"]), "inexact_upper": bool(ln["inexact_upper"]),
+            })
+
+    best_ln = committed_lines[0]
+    final_best_move = np.uint16(best_ln["move"])
+    if max_depth >= 1 and int(final_best_move) not in root_legal:
+        final_best_move = np.uint16(root_legal[0])
+    return (final_best_move, int(best_ln["score"]), total_search_nodes, total_q_nodes, total_tt_hits, max(last_completed_depth, int(best_ln["depth"])))
+
+
+def iterative_deepening_search(piece_bbs, occupancy_bbs, game_state, max_depth, time_config, search_context, game_history_list=None, tt_generation=0, verbose=True, num_threads=1, helper_contexts=None, multi_pv=1, multi_pv_out=None):
+    """Run iterative-deepening aspiration search with optional Lazy SMP helper threads and MultiPV."""
+    if int(multi_pv) > 1:
+        return _iterative_deepening_multipv(
+            piece_bbs, occupancy_bbs, game_state, max_depth, time_config, search_context,
+            game_history_list, tt_generation, verbose, num_threads, helper_contexts,
+            int(multi_pv), multi_pv_out,
+        )
+    search_context.eval_scratch[ROOT_EXCL_COUNT_IDX] = np.uint64(0)
     start_time = time.perf_counter()
     _age_history_tables_jit(search_context)
     raw_ptrs, stop_flag, pv_table, last_iter_pv, ss0, gh_buf = search_context.raw_ptrs, search_context.stop_flag, search_context.pv_table, search_context.last_iteration_pv, search_context.search_stack, search_context.game_history
@@ -2659,6 +3080,8 @@ def iterative_deepening_search(piece_bbs, occupancy_bbs, game_state, max_depth, 
     search_context.piece_stack.fill(-1)
     raw_ptrs[RP_NMP_MIN_PLY] = np.int64(0)
     pb_ptr, ob_ptr, gs_ptr, ctx_ptr = np.int64(piece_bbs.ctypes.data), np.int64(occupancy_bbs.ctypes.data), np.int64(game_state.ctypes.data), np.int64(search_context.raw_ptrs_addr)
+    if int(raw_ptrs[RP_NNUE_ACTIVE]) != 0:
+        nnue_init_root_raw(pb_ptr, ctx_ptr)
     active_helpers, helper_workers, helper_results = [], [], []
     helpers_started = False
     if num_threads > 1 and max_depth >= 2:
