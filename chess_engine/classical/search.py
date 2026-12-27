@@ -830,18 +830,18 @@ _call_next_move = make_indirect_caller(get_next_move_return_type, _NEXT_MOVE_ARG
 _call_next_move_sym = make_direct_sym_caller("chess_fn_next_move", get_next_move_return_type, _NEXT_MOVE_ARG_TYS)
 
 
-@njit_sig(get_next_move_return_type(*_NEXT_MOVE_ARG_TYS), fn_slot=FN_NEXT_MOVE, fn_sym="chess_fn_next_move", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
+@njit_sig(get_next_move_return_type(*_NEXT_MOVE_ARG_TYS), fn_slot=FN_NEXT_MOVE, fn_sym="chess_fn_next_move", defer=True, cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
 def _get_next_move_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply):
-    game_state, ptrs = int_to_ptr(gs_ptr, np.uint64), _ptrs(ctx_ptr)
+    occupancy_bbs, game_state, ptrs = int_to_ptr(ob_ptr, np.uint64), int_to_ptr(gs_ptr, np.uint64), _ptrs(ctx_ptr)
     ss, ns = _ctx_ss(ptrs), _ns_ptr(ptrs, ply)
     w12, w13 = ns[12], ns[13]
     tt_move, excluded_move = np.uint16(w12), np.uint16(w12 >> np.uint64(16))
     killer_1, killer_2 = np.uint16(w12 >> np.uint64(32)), np.uint16(w12 >> np.uint64(48))
     counter_move = np.uint16(w13)
+    side_to_move = np.uint64(np.uint8(w13 >> np.uint64(16)))
     in_check_checker_count = np.int32(np.uint16(w13 >> np.uint64(32)))
     is_in_check = (w13 & (_NSF_IN_CHECK << np.uint64(48))) != np.uint64(0)
-    pinned_white, pinned_black, pawn_key_idx, in_check_evasion_targets = ns[0], ns[1], ns[2], ns[3]
-    check_sq_pawn, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen = ns[6], ns[7], ns[8], ns[9], ns[10]
+    pawn_key_idx, in_check_evasion_targets = ns[2], ns[3]
     moves_row_ptr = ptrs[RP_MOVES] + np.int64(ply) * np.int64(512)
     scores_row_ptr = ptrs[RP_SCORES] + np.int64(ply) * np.int64(1024)
     moves_row, scores_row = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
@@ -854,10 +854,14 @@ def _get_next_move_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply):
             ss[ply]['mp_stage'] = STAGE_GEN_CAPTURES
             if move != NO_MOVE: return move
         elif mp_stage == STAGE_GEN_CAPTURES:
-            ss[ply]['mp_captures_end'] = (_call_gen_evasion_caps_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, np.int64(in_check_checker_count), in_check_evasion_targets) if is_in_check else _call_gen_caps_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr))
-            score_captures_lazy_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, 0, ss[ply]['mp_captures_end'], ctx_ptr)
-            partial_insertion_sort_moves_raw(moves_row_ptr, scores_row_ptr, 0, ss[ply]['mp_captures_end'], -1000000)
-            ss[ply]['mp_current_idx'], ss[ply]['mp_stage'] = 0, STAGE_GOOD_CAPTURES
+            c_end = (_call_gen_evasion_caps_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, np.int64(in_check_checker_count), in_check_evasion_targets) if is_in_check else _call_gen_caps_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr))
+            ss[ply]['mp_captures_end'] = c_end
+            if c_end == 0:
+                ss[ply]['mp_current_idx'], ss[ply]['mp_stage'] = 0, STAGE_GEN_QUIETS
+            else:
+                score_captures_lazy_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, 0, c_end, ctx_ptr)
+                partial_insertion_sort_moves_raw(moves_row_ptr, scores_row_ptr, 0, c_end, -1000000)
+                ss[ply]['mp_current_idx'], ss[ply]['mp_stage'] = 0, STAGE_GOOD_CAPTURES
         elif mp_stage == STAGE_GOOD_CAPTURES:
             captures_end, current_idx = ss[ply]['mp_captures_end'], ss[ply]['mp_current_idx']
             if current_idx < captures_end:
@@ -868,11 +872,19 @@ def _get_next_move_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply):
                 att_type = mb_get_ptr(gs_ptr, c_from)
                 vic_type = np.int8(-2) if sp_flag == SPECIAL_MOVE_FLAG_EN_PASSANT else mb_get_ptr(gs_ptr, c_to)
                 see_thr = np.int32(-trunc_div(np.int32(candidate_score), CAPTURE_GOOD_SEE_DIV))
-                if (see_thr <= 0 and sp_flag != SPECIAL_MOVE_FLAG_PROMOTION and att_type != -1 and vic_type >= 0
-                        and _ld_see_val(vic_type - 6 if vic_type >= 6 else vic_type) >= _ld_see_val(att_type - 6 if att_type >= 6 else att_type)):
-                    is_good = True
+                if sp_flag != SPECIAL_MOVE_FLAG_EN_PASSANT and sp_flag != SPECIAL_MOVE_FLAG_PROMOTION and att_type != -1 and vic_type >= 0:
+                    v_see = _ld_see_val(vic_type - 6 if vic_type >= 6 else vic_type)
+                    a_see = _ld_see_val(att_type - 6 if att_type >= 6 else att_type)
+                    if see_thr <= 0 and (v_see >= a_see or (8 <= c_to < 56 and v_see - a_see >= see_thr)):
+                        is_good = True
+                    elif 8 <= c_to < 56 and v_see < see_thr:
+                        is_good = False
+                    else:
+                        _ensure_their_pin_ns(pb_ptr, ob_ptr, side_to_move, ns)
+                        is_good = _see_ge_ptr(pb_ptr, ob_ptr, int(game_state[0]), int(c_from), int(c_to), int(_i32(see_thr)), ns[0], ns[1], int(_i32(att_type)), int(_i32(vic_type)), int(_i32(get_promotion_piece(candidate_move) + 1)))
                 else:
-                    is_good = _see_ge_ptr(pb_ptr, ob_ptr, int(game_state[0]), int(c_from), int(c_to), int(_i32(see_thr)), pinned_white, pinned_black, int(_i32(att_type)), int(_i32(vic_type)), int(_i32(get_promotion_piece(candidate_move) + 1)))
+                    _ensure_their_pin_ns(pb_ptr, ob_ptr, side_to_move, ns)
+                    is_good = _see_ge_ptr(pb_ptr, ob_ptr, int(game_state[0]), int(c_from), int(c_to), int(_i32(see_thr)), ns[0], ns[1], int(_i32(att_type)), int(_i32(vic_type)), int(_i32(get_promotion_piece(candidate_move) + 1)))
                 if is_good: return candidate_move
                 bad_caps_row[ss[ply]['mp_bad_captures_count']] = candidate_move
                 ss[ply]['mp_bad_captures_count'] += 1
@@ -880,11 +892,16 @@ def _get_next_move_jit(pb_ptr, ob_ptr, gs_ptr, ctx_ptr, ply):
                 ss[ply]['mp_stage'] = STAGE_GEN_QUIETS
         elif mp_stage == STAGE_GEN_QUIETS:
             captures_end = ss[ply]['mp_captures_end']
-            ss[ply]['mp_quiets_end'] = (_call_gen_evasion_quiets_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, np.int64(captures_end), np.int64(in_check_checker_count), in_check_evasion_targets) if is_in_check else _call_gen_quiets_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, np.int64(captures_end)))
-            # _score_quiets_raw(
-            _call_score_quiets_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, np.int64(captures_end), np.int64(ss[ply]['mp_quiets_end']), ctx_ptr, np.int64(ply), np.uint16(killer_1), np.uint16(killer_2), np.uint16(counter_move), np.uint64(pawn_key_idx), np.uint64(pinned_white), np.uint64(pinned_black), np.uint64(check_sq_knight), np.uint64(check_sq_bishop), np.uint64(check_sq_rook), np.uint64(check_sq_queen), np.uint64(check_sq_pawn))
-            partial_insertion_sort_moves_raw(moves_row_ptr, scores_row_ptr, captures_end, ss[ply]['mp_quiets_end'], GOOD_QUIET_THRESHOLD)
-            ss[ply]['mp_current_idx'], ss[ply]['mp_stage'] = captures_end, STAGE_GOOD_QUIETS
+            q_end = (_call_gen_evasion_quiets_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, np.int64(captures_end), np.int64(in_check_checker_count), in_check_evasion_targets) if is_in_check else _call_gen_quiets_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, np.int64(captures_end)))
+            ss[ply]['mp_quiets_end'] = q_end
+            if q_end <= captures_end:
+                ss[ply]['mp_current_idx'], ss[ply]['mp_stage'] = captures_end, STAGE_BAD_CAPTURES
+            else:
+                _ensure_their_pin_ns(pb_ptr, ob_ptr, side_to_move, ns)
+                _ensure_their_check_ns(pb_ptr, ob_ptr, side_to_move, np.uint8(1 - side_to_move), occupancy_bbs[2], ns)
+                _call_score_quiets_sym(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, np.int64(captures_end), np.int64(q_end), ctx_ptr, np.int64(ply), np.uint16(killer_1), np.uint16(killer_2), np.uint16(counter_move), np.uint64(pawn_key_idx), np.uint64(ns[0]), np.uint64(ns[1]), np.uint64(ns[7]), np.uint64(ns[8]), np.uint64(ns[9]), np.uint64(ns[10]), np.uint64(ns[6]))
+                partial_insertion_sort_moves_raw(moves_row_ptr, scores_row_ptr, captures_end, q_end, GOOD_QUIET_THRESHOLD)
+                ss[ply]['mp_current_idx'], ss[ply]['mp_stage'] = captures_end, STAGE_GOOD_QUIETS
         elif mp_stage == STAGE_GOOD_QUIETS:
             quiets_end, current_idx = ss[ply]['mp_quiets_end'], ss[ply]['mp_current_idx']
             if current_idx < quiets_end and scores_row[current_idx] >= GOOD_QUIET_THRESHOLD:
@@ -2027,7 +2044,10 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
             if tt_move != NO_MOVE and tt_move != excluded_move and _call_is_pseudo_legal_sym(pb_ptr, ob_ptr, gs_ptr, tt_move):
                 move = tt_move
             ss[ply]['mp_stage'] = STAGE_GEN_CAPTURES
-        elif mp_st >= STAGE_GOOD_QUIETS:
+        elif mp_st == STAGE_GEN_QUIETS and skip_quiets:
+            mp_st = STAGE_BAD_CAPTURES
+            ss[ply]['mp_stage'] = mp_st
+        elif STAGE_GOOD_QUIETS <= mp_st <= STAGE_BAD_QUIETS:
             if mp_st == STAGE_GOOD_QUIETS:
                 if not skip_quiets:
                     cur_q, end_q = ss[ply]['mp_current_idx'], ss[ply]['mp_quiets_end']
@@ -2065,15 +2085,16 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
                     ss[ply]['mp_stage'] = STAGE_DONE
                     break
         if move == NO_MOVE:
-            if not their_pin_ready:
-                _ensure_their_pin_ns(pb_ptr, ob_ptr, side_to_move_s, ns)
-                pinned_white, pinned_black, their_pin_ready = ns[0], ns[1], True
-            if not their_check_ready:
-                _ensure_their_check_ns(pb_ptr, ob_ptr, side_to_move_s, opponent_side_s, all_occ_s, ns)
-                their_king_bb_s, blockers_for_their_king_s = ns[4], ns[5]
-                check_sq_pawn_s, check_sq_knight_s, check_sq_bishop_s, check_sq_rook_s, check_sq_queen_s = ns[6], ns[7], ns[8], ns[9], ns[10]
-                their_king_sq_s, their_check_ready = np.int8(np.uint8(ns[13] >> np.uint64(24))), True
-            move = _call_next_move_sym(pb_ptr, ob_ptr, gs_ptr, search_context, np.int32(ply))
+            if skip_quiets and ss[ply]['mp_stage'] == STAGE_BAD_CAPTURES:
+                bc_i, bc_n = ss[ply]['mp_bad_captures_idx'], ss[ply]['mp_bad_captures_count']
+                if bc_i < bc_n:
+                    move = int_to_ptr(ptrs[RP_BAD_CAPS] + np.int64(ply) * np.int64(512), np.uint16)[bc_i]
+                    ss[ply]['mp_bad_captures_idx'] = bc_i + 1
+                else:
+                    ss[ply]['mp_stage'] = STAGE_DONE
+                    break
+            else:
+                move = _call_next_move_sym(pb_ptr, ob_ptr, gs_ptr, search_context, np.int32(ply))
         if move == NO_MOVE: break
         if is_root_partial and _is_root_excluded_raw(ptrs, move):
             continue
@@ -2254,7 +2275,7 @@ def _search_raw(pb_ptr, ob_ptr, gs_ptr, depth, alpha, beta, search_context, ply,
 
 
 if not os.environ.get("CHESS_NUMBA_DEFER_EAGER"):
-    compile_explicit(_search_preloop_prune_raw, _search_lmr_research_raw, _search_finalize_node_raw, _search_raw)
+    compile_explicit(_get_next_move_jit, _search_preloop_prune_raw, _search_lmr_research_raw, _search_finalize_node_raw, _search_raw)
 
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)

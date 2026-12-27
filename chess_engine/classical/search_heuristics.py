@@ -32,7 +32,7 @@ from chess_engine.classical.move_generator import KNIGHT_ATTACKS, get_bishop_att
 from chess_engine.classical.engine_types import (
     piece_bbs_signature, occupancy_bbs_signature, game_state_signature, search_context_type,
     _pb, _ob, _gs, _ptrs, _ctx_ss, _ctx_tune, int_to_ptr, array_data_ptr, as_ctx_ptr, njit_sig,
-    make_direct_sym_caller, _ld_mg_mat, _ld_reduction, _ld_bb_sq,
+    make_direct_sym_caller, register_shared_table, make_sym_loader_1d, _ld_mg_mat, _ld_reduction, _ld_bb_sq,
     RP_HIST, RP_GHIST, RP_SS, RP_CONT_HIST, RP_LPH, RP_PAWN_HIST, RP_BFLY, RP_CAP_HIST,
     RP_GHIST_COUNT, RP_ZERO_CONT, RP_PAWN_DIRTY, RP_PAWN_BG, PAWN_HIST_UNINIT, FN_SCORE_QUIETS,
 )
@@ -574,11 +574,36 @@ def score_quiets(piece_bbs, occupancy_bbs, game_state, moves, scores, start_idx,
     )
 
 
-@numba.njit(cache=True, boundscheck=False, fastmath=True)
+def _build_lmr_table_flat() -> np.ndarray:
+    tbl = np.zeros(2 * 64 * 64, dtype=np.int16)
+    red = REDUCTIONS
+    for imp in (0, 1):
+        base = imp * 4096
+        for d in range(1, 64):
+            rd = int(red[d])
+            for mc in range(1, 64):
+                r_scale = rd * int(red[mc])
+                if LMR_TABLE_SCALE_PERCENT != 100:
+                    r_scale = r_scale * int(LMR_TABLE_SCALE_PERCENT) // 100
+                r = r_scale + int(LMR_REDUCTION_BASE_ADD)
+                if not imp:
+                    r += r_scale * int(LMR_NOT_IMP_NUM) // int(LMR_NOT_IMP_DEN)
+                tbl[base + (d << 6) + mc] = np.int16(max(-32768, min(32767, r)))
+    return tbl
+
+
+LMR_TABLE_FLAT = _build_lmr_table_flat()
+register_shared_table("chess_lmr_table_flat", LMR_TABLE_FLAT)
+_ld_lmr_tbl = make_sym_loader_1d("chess_lmr_table_flat", numba.int16)
+
+
+@numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def compute_lmr_reduction_1024(depth, move_count, improving, table_scale_pct=LMR_TABLE_SCALE_PERCENT, not_imp_num=LMR_NOT_IMP_NUM):
-    """Compute 1024-scale base LMR reduction."""
+    """Compute 1024-scale base LMR reduction via 16 KiB L1d LUT with formula fallback."""
+    if depth < 1 or move_count < 1: return 0
+    if depth < 64 and move_count < 64 and table_scale_pct == LMR_TABLE_SCALE_PERCENT and not_imp_num == LMR_NOT_IMP_NUM:
+        return np.int32(_ld_lmr_tbl(((1 if improving else 0) << 12) | (depth << 6) | move_count))
     d, mc = min(depth, 255), min(move_count, 255)
-    if d < 1 or mc < 1: return 0
     r_scale = _ld_reduction(d) * _ld_reduction(mc)
     if table_scale_pct != 100:
         r_scale = r_scale * table_scale_pct // 100

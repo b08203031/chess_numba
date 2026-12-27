@@ -147,6 +147,74 @@ _call_see_sym = make_direct_sym_caller("chess_fn_see_core", types.int32, _SEE_AR
 _call_see_ge_sym = make_direct_sym_caller("chess_fn_see_ge_core", types.boolean, _SEE_GE_ARGS)
 
 
+@numba.njit(numba.boolean(*_SEE_GE_ARGS), cache=True, boundscheck=False, fastmath=True, inline='never')
+def _see_ge_promo_slow_raw(pb_ptr, ob_ptr, side_to_move, from_sq, to_sq, threshold, pinned_white, pinned_black, attacker_type, victim_type, promo_type):
+    """Out-of-line promotion-rank SEE >= threshold slow path preserving exact promo-gain semantics."""
+    piece_bbs, occupancy_bbs = int_to_ptr(pb_ptr, np.uint64), int_to_ptr(ob_ptr, np.uint64)
+    value, attacker_val, is_promo_rank, occupied, initial_occ = _see_init_capture(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, attacker_type, victim_type, promo_type)
+    promo_gain = _ld_see_val(QUEEN) - _ld_see_val(PAWN)
+    has_promo_pawn = False
+    if is_promo_rank:
+        if to_sq >= 56:
+            has_promo_pawn = (piece_bbs[PAWN] & ~(np.uint64(1) << np.uint64(from_sq)) & _ld_pawn_att(WHITE, to_sq)) != 0
+        else:
+            has_promo_pawn = (piece_bbs[6 + PAWN] & ~(np.uint64(1) << np.uint64(from_sq)) & _ld_pawn_att(1, to_sq)) != 0
+
+    swap = value - threshold
+    if swap < 0: return False
+    swap = attacker_val - swap
+    if swap <= 0 and (not has_promo_pawn or swap + promo_gain <= 0): return True
+
+    opp = 1 - side_to_move
+    o_off = 0 if opp == WHITE else 6
+    opp_pawns = _ld_pawn_att(opp, to_sq) & piece_bbs[o_off + PAWN] & occupied
+    b_rays, r_rays = _ld_bishop_ray(to_sq), _ld_rook_ray(to_sq)
+    queens = piece_bbs[QUEEN] | piece_bbs[QUEEN + 6]
+    sliders_diag = queens | piece_bbs[BISHOP] | piece_bbs[BISHOP + 6]
+    sliders_orth = queens | piece_bbs[ROOK] | piece_bbs[ROOK + 6]
+    n_att = _ld_knight_att(to_sq) & (piece_bbs[KNIGHT] | piece_bbs[6 + KNIGHT])
+    k_att = _ld_king_att(to_sq) & (piece_bbs[KING] | piece_bbs[6 + KING])
+    opp_occ_now = occupancy_bbs[opp] & occupied
+    if (opp_pawns | ((n_att | k_att | (sliders_diag & b_rays) | (sliders_orth & r_rays)) & opp_occ_now)) == 0:
+        return True
+
+    us_off = 0 if side_to_move == WHITE else 6
+    attackers = opp_pawns | (_ld_pawn_att(side_to_move, to_sq) & piece_bbs[us_off + PAWN]) | n_att | k_att
+    if sliders_diag & b_rays:
+        attackers |= get_bishop_attacks(to_sq, occupied) & sliders_diag
+    if sliders_orth & r_rays:
+        attackers |= get_rook_attacks(to_sq, occupied) & sliders_orth
+    current_side = numba.int32(side_to_move)
+    res = 1
+
+    while True:
+        current_side = numba.int32(1 - current_side)
+        attackers &= occupied
+        stm_attackers = attackers & (occupancy_bbs[0] if current_side == WHITE else occupancy_bbs[1])
+        pinned_mask = np.uint64(pinned_white if current_side == WHITE else pinned_black)
+        if (stm_attackers & pinned_mask) != 0:
+            king_bb = piece_bbs[KING] if current_side == WHITE else piece_bbs[6 + KING]
+            stm_attackers = filter_pinned_attackers(stm_attackers, pinned_mask, king_bb, to_sq, occupied, initial_occ, occupancy_bbs, current_side, sliders_diag, sliders_orth)
+        if stm_attackers == 0: break
+
+        res ^= 1
+        val, bb, type_idx = get_lva_and_remove(stm_attackers, piece_bbs, current_side)
+        if has_promo_pawn:
+            if type_idx == PAWN:
+                swap += promo_gain
+                val = _ld_see_val(QUEEN)
+            if swap < (res ^ 1): return bool(res ^ 1)
+        if type_idx == KING: return bool(res ^ 1) if (attackers & occupancy_bbs[1 - current_side]) else bool(res)
+
+        swap = val - swap
+        if swap < res and (not has_promo_pawn or swap + promo_gain < res): break
+
+        occupied ^= bb
+        attackers = _see_discover_xray(type_idx, to_sq, occupied, attackers, sliders_diag, sliders_orth)
+
+    return bool(res)
+
+
 @njit_sig(numba.int32(*_SEE_ARGS), fn_sym="chess_fn_see_core", cache=True, boundscheck=False, fastmath=True, inline='never')
 def _see_core_raw(pb_ptr, ob_ptr, side_to_move, from_sq, to_sq, pinned_white, pinned_black, attacker_type, victim_type, promo_type):
     """Zero-NRT Full Static Exchange Evaluation returning exact centipawn gain/loss."""
@@ -205,56 +273,138 @@ def _see_jit(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, pinned_whit
 
 @njit_sig(numba.boolean(*_SEE_GE_ARGS), fn_sym="chess_fn_see_ge_core", cache=True, boundscheck=False, fastmath=True, inline='never')
 def _see_ge_core_raw(pb_ptr, ob_ptr, side_to_move, from_sq, to_sq, threshold, pinned_white, pinned_black, attacker_type, victim_type, promo_type):
-    """Zero-NRT Stockfish-style boolean SEE >= threshold with early fail-high/fail-low exit."""
+    """Zero-NRT unrolled SEE >= threshold with early unpinned pawn/knight exits and lazy X-ray lookups."""
     piece_bbs, occupancy_bbs = int_to_ptr(pb_ptr, np.uint64), int_to_ptr(ob_ptr, np.uint64)
     if attacker_type == -1:
         attacker_type = int(_find_pt_ptr(piece_bbs, from_sq, side_to_move))
     if attacker_type == -1: return False
     if attacker_type >= 6: attacker_type -= 6
 
-    value, attacker_val, is_promo_rank, occupied, initial_occ = _see_init_capture(piece_bbs, occupancy_bbs, side_to_move, from_sq, to_sq, attacker_type, victim_type, promo_type)
-    promo_gain = _ld_see_val(QUEEN) - _ld_see_val(PAWN)
-    has_promo_pawn = False
-    if is_promo_rank:
-        if to_sq >= 56:
-            has_promo_pawn = (piece_bbs[PAWN] & ~(np.uint64(1) << np.uint64(from_sq)) & _ld_pawn_att(WHITE, to_sq)) != 0
-        else:
-            has_promo_pawn = (piece_bbs[6 + PAWN] & ~(np.uint64(1) << np.uint64(from_sq)) & _ld_pawn_att(1, to_sq)) != 0
+    if to_sq >= 56 or to_sq < 8:
+        return _see_ge_promo_slow_raw(pb_ptr, ob_ptr, side_to_move, from_sq, to_sq, threshold, pinned_white, pinned_black, attacker_type, victim_type, promo_type)
 
-    swap = value - threshold
+    initial_occ = occupancy_bbs[2]
+    to_bb = np.uint64(1) << np.uint64(to_sq)
+    value = np.int32(0)
+    is_ep = False
+    if (initial_occ & to_bb) != np.uint64(0):
+        if victim_type >= 0:
+            value = _ld_see_val(victim_type - 6 if victim_type >= 6 else victim_type)
+        elif victim_type == -1:
+            v = int(_find_pt_ptr(piece_bbs, to_sq, 1 - side_to_move))
+            if v >= 0:
+                value = _ld_see_val(v - 6 if v >= 6 else v)
+    elif attacker_type == PAWN and abs((from_sq & 7) - (to_sq & 7)) == 1:
+        value = _ld_see_val(PAWN)
+        is_ep = True
+
+    attacker_val = _ld_see_val(attacker_type)
+    swap = value - np.int32(threshold)
     if swap < 0: return False
     swap = attacker_val - swap
-    if swap <= 0 and (not has_promo_pawn or swap + promo_gain <= 0): return True
+    if swap <= 0: return True
 
-    sliders_diag = piece_bbs[BISHOP] | piece_bbs[QUEEN] | piece_bbs[BISHOP + 6] | piece_bbs[QUEEN + 6]
-    sliders_orth = piece_bbs[ROOK] | piece_bbs[QUEEN] | piece_bbs[ROOK + 6] | piece_bbs[QUEEN + 6]
-    attackers = get_all_attackers_for_see(to_sq, occupied, piece_bbs, sliders_diag, sliders_orth)
-    current_side = side_to_move
+    occupied = initial_occ ^ (np.uint64(1) << np.uint64(from_sq))
+    if is_ep:
+        occupied ^= np.uint64(1) << np.uint64((from_sq & 56) | (to_sq & 7))
+
+    us = side_to_move
+    opp = 1 - us
+    o_off = 0 if opp == WHITE else 6
+    opp_pinned = np.uint64(pinned_white if opp == WHITE else pinned_black)
+    opp_pawns = _ld_pawn_att(opp, to_sq) & piece_bbs[o_off + PAWN] & occupied
+    if swap > _ld_see_val(PAWN) and (opp_pawns & ~opp_pinned) != np.uint64(0):
+        return False
+
+    opp_occ_now = occupancy_bbs[opp] & occupied
+    n_att = _ld_knight_att(to_sq) & (piece_bbs[KNIGHT] | piece_bbs[6 + KNIGHT])
+    if swap > _ld_see_val(KNIGHT) and (n_att & piece_bbs[o_off + KNIGHT] & opp_occ_now & ~opp_pinned) != np.uint64(0):
+        return False
+
+    b_rays, r_rays = _ld_bishop_ray(to_sq), _ld_rook_ray(to_sq)
+    queens = piece_bbs[QUEEN] | piece_bbs[6 + QUEEN]
+    sliders_diag = queens | piece_bbs[BISHOP] | piece_bbs[6 + BISHOP]
+    sliders_orth = queens | piece_bbs[ROOK] | piece_bbs[6 + ROOK]
+    diag_on_ray = sliders_diag & b_rays
+    orth_on_ray = sliders_orth & r_rays
+    k_att = _ld_king_att(to_sq) & (piece_bbs[KING] | piece_bbs[6 + KING])
+    if (opp_pawns | ((n_att | k_att | diag_on_ray | orth_on_ray) & opp_occ_now)) == np.uint64(0):
+        return True
+
+    us_off = 0 if us == WHITE else 6
+    attackers = opp_pawns | (_ld_pawn_att(us, to_sq) & piece_bbs[us_off + PAWN]) | n_att | k_att
+    diag_present = diag_on_ray != np.uint64(0)
+    orth_present = orth_on_ray != np.uint64(0)
+    if diag_present:
+        attackers |= get_bishop_attacks(to_sq, occupied) & diag_on_ray
+    if orth_present:
+        attackers |= get_rook_attacks(to_sq, occupied) & orth_on_ray
+
+    pinned_both = np.uint64(pinned_white | pinned_black)
+    pawn_val = _ld_see_val(PAWN)
+    knight_val = _ld_see_val(KNIGHT)
+    bishop_val = _ld_see_val(BISHOP)
+    rook_val = _ld_see_val(ROOK)
+    queen_val = _ld_see_val(QUEEN)
+    current_side = numba.int32(us)
     res = 1
 
     while True:
         current_side = numba.int32(1 - current_side)
         attackers &= occupied
         stm_attackers = attackers & (occupancy_bbs[0] if current_side == WHITE else occupancy_bbs[1])
-        king_bb = piece_bbs[KING] if current_side == WHITE else piece_bbs[6 + KING]
-        pinned_mask = np.uint64(pinned_white if current_side == WHITE else pinned_black)
-        stm_attackers = filter_pinned_attackers(stm_attackers, pinned_mask, king_bb, to_sq, occupied, initial_occ, occupancy_bbs, current_side, sliders_diag, sliders_orth)
-        if stm_attackers == 0: break
+        if (stm_attackers & pinned_both) != np.uint64(0):
+            pinned_mask = np.uint64(pinned_white if current_side == WHITE else pinned_black)
+            if (stm_attackers & pinned_mask) != np.uint64(0):
+                king_bb = piece_bbs[KING] if current_side == WHITE else piece_bbs[6 + KING]
+                stm_attackers = filter_pinned_attackers(stm_attackers, pinned_mask, king_bb, to_sq, occupied, initial_occ, occupancy_bbs, current_side, sliders_diag, sliders_orth)
+        if stm_attackers == np.uint64(0):
+            break
 
         res ^= 1
-        val, bb, type_idx = get_lva_and_remove(stm_attackers, piece_bbs, current_side)
-        if has_promo_pawn:
-            if type_idx == PAWN:
-                swap += promo_gain
-                val = _ld_see_val(QUEEN)
-            if swap < (res ^ 1): return bool(res ^ 1)
-        if type_idx == KING: return bool(res ^ 1) if (attackers & occupancy_bbs[1 - current_side]) else bool(res)
-
-        swap = val - swap
-        if swap < res and (not has_promo_pawn or swap + promo_gain < res): break
-
-        occupied ^= bb
-        attackers = _see_discover_xray(type_idx, to_sq, occupied, attackers, sliders_diag, sliders_orth)
+        off = 0 if current_side == WHITE else 6
+        bb = stm_attackers & piece_bbs[off + PAWN]
+        if bb != np.uint64(0):
+            swap = pawn_val - swap
+            if swap < res: break
+            occupied ^= np.uint64(bb & -bb)
+            if diag_present:
+                attackers |= get_bishop_attacks(to_sq, occupied) & diag_on_ray
+            continue
+        bb = stm_attackers & piece_bbs[off + KNIGHT]
+        if bb != np.uint64(0):
+            swap = knight_val - swap
+            if swap < res: break
+            occupied ^= np.uint64(bb & -bb)
+            continue
+        bb = stm_attackers & piece_bbs[off + BISHOP]
+        if bb != np.uint64(0):
+            swap = bishop_val - swap
+            if swap < res: break
+            occupied ^= np.uint64(bb & -bb)
+            if diag_present:
+                attackers |= get_bishop_attacks(to_sq, occupied) & diag_on_ray
+            continue
+        bb = stm_attackers & piece_bbs[off + ROOK]
+        if bb != np.uint64(0):
+            swap = rook_val - swap
+            if swap < res: break
+            occupied ^= np.uint64(bb & -bb)
+            if orth_present:
+                attackers |= get_rook_attacks(to_sq, occupied) & orth_on_ray
+            continue
+        bb = stm_attackers & piece_bbs[off + QUEEN]
+        if bb != np.uint64(0):
+            swap = queen_val - swap
+            if swap < res: break
+            rem = np.uint64(bb & -bb)
+            occupied ^= rem
+            if diag_present and (b_rays & rem) != np.uint64(0):
+                attackers |= get_bishop_attacks(to_sq, occupied) & diag_on_ray
+            if orth_present and (r_rays & rem) != np.uint64(0):
+                attackers |= get_rook_attacks(to_sq, occupied) & orth_on_ray
+            continue
+        return bool(res ^ 1) if (attackers & occupancy_bbs[1 - current_side]) != np.uint64(0) else bool(res)
 
     return bool(res)
 

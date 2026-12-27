@@ -99,12 +99,12 @@ class TestSearchCoreContracts(unittest.TestCase):
     def test_main_quiet_scorer_reuses_geometry(self):
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
         heuristics = (ROOT / 'chess_engine/classical/search_heuristics.py').read_text(encoding='utf-8')
-        call = search[search.index('_score_quiets_raw('):search.index('search_return_type =', search.index('_score_quiets_raw('))]
+        call = search[search.index('_call_score_quiets_sym('):search.index('partial_insertion_sort_moves_raw(', search.index('_call_score_quiets_sym('))]
         scorer_start = heuristics.index('def _score_quiets_raw(')
-        scorer_end = heuristics.index('def compute_lmr_reduction_1024(', scorer_start)
+        scorer_end = heuristics.index('def _build_lmr_table_flat(', scorer_start)
         scorer = heuristics[scorer_start:scorer_end]
 
-        self.assertIn('check_sq_knight', call)
+        self.assertIn('ns[7]', call)
         self.assertIn('check_sq_knight | check_sq_bishop | check_sq_rook | check_sq_queen | check_sq_pawn', scorer)
         self.assertIn('get_bishop_attacks(enemy_king_sq, all_occ)', scorer)
         self.assertIn('get_rook_attacks(enemy_king_sq, all_occ)', scorer)
