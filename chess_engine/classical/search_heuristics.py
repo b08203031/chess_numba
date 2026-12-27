@@ -89,40 +89,33 @@ def update_continuation_history(context, ply_offset, prev_move, prev_piece, curr
     context.continuation_history[ply_offset, prev_piece, prev_to, curr_piece, curr_to] = _apply_gravity(context.continuation_history[ply_offset, prev_piece, prev_to, curr_piece, curr_to], bonus, HISTORY_MAX_CONTINUATION)
 
 
+_ACTIVE_PAWN_HIST_MASK = np.int64(511)
+
+
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _cont_idx(slot, pp, pto, pt, to_sq):
-    return np.int64(slot) * np.int64(589824) + ((np.int64(pp) << 6) | np.int64(pto)) * np.int64(768) + ((np.int64(pt) << 6) | np.int64(to_sq))
+    return ((np.int64(pp) << 6) | np.int64(pto)) * np.int64(768) + ((np.int64(pt) << 6) | np.int64(to_sq))
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _pawn_hist_idx(pawn_key_idx, pt, to_sq):
-    return np.int64(pawn_key_idx) * np.int64(768) + ((np.int64(pt) << 6) | np.int64(to_sq))
+    return (np.int64(pawn_key_idx) & _ACTIVE_PAWN_HIST_MASK) * np.int64(768) + ((np.int64(pt) << 6) | np.int64(to_sq))
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def read_pawn_history_raw(ptrs, pawn_key_idx, piece_type, to_square):
-    dirty_u8 = int_to_ptr(ptrs[RP_PAWN_DIRTY], np.uint8)
-    bg = np.int32(ptrs[RP_PAWN_BG])
-    if dirty_u8[pawn_key_idx] == np.uint8(0):
-        return bg
     ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
-    raw = ph_p[_pawn_hist_idx(pawn_key_idx, piece_type, to_square)]
-    return bg if raw == PAWN_HIST_UNINIT else np.int32(raw)
+    return np.int32(ph_p[_pawn_hist_idx(pawn_key_idx, piece_type, to_square)])
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def update_pawn_history_raw(ptrs, pawn_key_idx, piece_type, to_square, bonus):
-    """Apply asymmetric SF-scaled gravity update to pawn_history with dirty-bucket tracking."""
+    """Apply asymmetric SF-scaled gravity update directly to compact 512-bucket pawn_history."""
     num = HISTORY_PAWN_BONUS_NUM if bonus > HISTORY_PAWN_MALUS_THRESHOLD else HISTORY_PAWN_MALUS_NUM
     scaled = trunc_div(bonus * num, HISTORY_PAWN_SCALE_DEN)
     ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
     idx = _pawn_hist_idx(pawn_key_idx, piece_type, to_square)
-    raw = ph_p[idx]
-    cur = np.int16(ptrs[RP_PAWN_BG]) if raw == PAWN_HIST_UNINIT else raw
-    ph_p[idx] = _apply_gravity(cur, scaled, HISTORY_MAX_PAWN)
-    dirty_u8 = int_to_ptr(ptrs[RP_PAWN_DIRTY], np.uint8)
-    if dirty_u8[pawn_key_idx] == np.uint8(0):
-        dirty_u8[pawn_key_idx] = np.uint8(1)
+    ph_p[idx] = _apply_gravity(ph_p[idx], scaled, HISTORY_MAX_PAWN)
 
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
@@ -136,22 +129,22 @@ def update_pawn_history_ptr(ph_p, pawn_key_idx, piece_type, to_square, bonus):
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def update_continuation_histories_all_raw(ctx_ptr, target_ply, move, piece_type, bonus):
-    """Zero-NRT update of all 5 continuation history slots (ply offsets 1, 2, 3, 4, 6)."""
+    """Zero-NRT update of compact shared continuation history across plies {1, 2, 4, 6}."""
     ptrs = _ptrs(ctx_ptr)
     ss = _ctx_ss(ptrs)
     ch_p = int_to_ptr(ptrs[RP_CONT_HIST], np.int16)
     curr_to = get_to_square(move)
-    for slot, back in ((0, 1), (1, 2), (2, 3), (3, 4), (4, 6)):
+    for back in numba.literal_unroll((1, 2, 4, 6)):
         if target_ply >= back:
             pm, pp = ss[target_ply - back]['move'], ss[target_ply - back]['piece']
             if pm != NO_MOVE and pp != -1:
-                idx = _cont_idx(slot, pp, get_to_square(pm), piece_type, curr_to)
+                idx = _cont_idx(0, pp, get_to_square(pm), piece_type, curr_to)
                 ch_p[idx] = _apply_gravity(ch_p[idx], bonus, HISTORY_MAX_CONTINUATION)
 
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='always')
 def update_continuation_histories_all(search_context, target_ply, move, piece_type, bonus):
-    """Update all 5 continuation history slots (ply offsets 1, 2, 3, 4, 6) for move."""
+    """Update all 4 shared continuation history plies (1, 2, 4, 6) for move."""
     update_continuation_histories_all_raw(as_ctx_ptr(search_context), target_ply, move, piece_type, bonus)
 
 
@@ -203,12 +196,11 @@ def _weighted_cont_sum_raw(ptrs, ply, aggressor_type, to_sq, w1, w2, w3, w4, w5,
         if pm != NO_MOVE and pp != -1:
             c1 = ch_p[_cont_idx(0, pp, get_to_square(pm), aggressor_type, to_sq)] * w1
             s += c1_floor if c1 < c1_floor else c1
-    for slot, min_p, w in ((1, 1, w2), (2, 2, w3), (3, 3, w4), (4, 5, w5)):
-        if ply > min_p:
-            back = slot + 1 if slot < 4 else 6
+    for back, w in ((2, w2), (4, w4), (6, w5)):
+        if ply >= back:
             pm, pp = ss[ply - back]['move'], ss[ply - back]['piece']
             if pm != NO_MOVE and pp != -1:
-                s += ch_p[_cont_idx(slot, pp, get_to_square(pm), aggressor_type, to_sq)] * w
+                s += ch_p[_cont_idx(0, pp, get_to_square(pm), aggressor_type, to_sq)] * w
     return s
 
 
@@ -242,7 +234,7 @@ def get_continuation_pruning_score_raw(ctx_ptr, ply, see_piece, to_sq, pawn_key_
     if ply > 1:
         pm, pp = ss[ply - 2]['move'], ss[ply - 2]['piece']
         if pm != NO_MOVE and pp != -1:
-            s += np.int32(ch_p[_cont_idx(1, pp, get_to_square(pm), see_piece, to_sq)])
+            s += np.int32(ch_p[_cont_idx(0, pp, get_to_square(pm), see_piece, to_sq)])
     return s
 
 
@@ -374,7 +366,7 @@ def _cont_ptr_at(ss, ch_base, zero_addr, ply, back, slot):
     if ply >= back:
         pm, pp = ss[ply - back]['move'], ss[ply - back]['piece']
         if pm != NO_MOVE and pp != -1:
-            off = np.int64(slot) * np.int64(1179648) + ((np.int64(pp) << 6) | np.int64(get_to_square(pm))) * np.int64(1536)
+            off = ((np.int64(pp) << 6) | np.int64(get_to_square(pm))) * np.int64(1536)
             return int_to_ptr(ch_base + off, np.int16)
     return int_to_ptr(zero_addr, np.int16)
 
@@ -429,29 +421,23 @@ _LPH_MUL_5, _LPH_BIAS_5 = _lph_magic(5)
 
 @numba.njit(cache=True, boundscheck=False, fastmath=True, inline='always')
 def _score_one_quiet_core(
-    move, gs_ptr, hist_p, ph_p, ph_bg, ph_is_dirty, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+    move, gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch3_p, ch4_p,
     lph_score, killer_1, killer_2, counter_move,
     pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
     checks, threat_pawn, threat_rook_lvl, threat_queen_lvl, has_threat, t,
 ):
-    """Score one quiet move with precomputed LPH bonus, inline check filter, and out-of-line check SEE."""
+    """Score one quiet move with branchless 512-bucket pawn_history, 4-ply shared cont_hist, and LPH bonus."""
     check_sq_all, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn = checks
     to_sq, from_sq = get_to_square(move), get_from_square(move)
     agg = mb_get_ptr(gs_ptr, from_sq)
     rel_pt = agg - 6 if agg >= 6 else agg
     agg_to = (np.int64(agg) << 6) | np.int64(to_sq)
-    if ph_is_dirty:
-        raw_ph = ph_p[agg_to]
-        ph_val = ph_bg if raw_ph == PAWN_HIST_UNINIT else np.int32(raw_ph)
-    else:
-        ph_val = ph_bg
     score = (
         hist_p[agg_to] * ORDERING_WEIGHT_MAIN
-        + ph_val * ORDERING_WEIGHT_PAWN
+        + np.int32(ph_p[agg_to]) * ORDERING_WEIGHT_PAWN
         + bfly_p[(np.int64(from_sq) << 6) | np.int64(to_sq)] * ORDERING_WEIGHT_BUTTERFLY
         + ch0_p[agg_to] * ORDERING_WEIGHT_CONT_1
         + ch1_p[agg_to] * ORDERING_WEIGHT_CONT_2
-        + ch2_p[agg_to] * ORDERING_WEIGHT_CONT_3
         + ch3_p[agg_to] * ORDERING_WEIGHT_CONT_4
         + ch4_p[agg_to] * ORDERING_WEIGHT_CONT_5
         + lph_score
@@ -495,7 +481,7 @@ _call_score_quiets_sym = make_direct_sym_caller("chess_fn_score_quiets", numba.v
 
 @njit_sig(numba.void(*_SCORE_QUIETS_ARGS), fn_slot=FN_SCORE_QUIETS, fn_sym="chess_fn_score_quiets", cache=True, boundscheck=False, fastmath=True, inline='never')
 def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, start_idx, end_idx, ctx_ptr, ply, killer_1, killer_2, counter_move, pawn_key_idx, pinned_white, pinned_black, check_sq_knight, check_sq_bishop, check_sq_rook, check_sq_queen, check_sq_pawn):
-    """Zero-NRT quiet move scorer with hoisted continuation/threat pointers and division-free LPH."""
+    """Zero-NRT quiet move scorer with hoisted 4-ply shared continuation/threat pointers and division-free LPH."""
     if start_idx >= end_idx: return
     piece_bbs, occupancy_bbs, game_state = int_to_ptr(pb_ptr, np.uint64), int_to_ptr(ob_ptr, np.uint64), int_to_ptr(gs_ptr, np.uint64)
     moves, scores = int_to_ptr(moves_row_ptr, np.uint16), int_to_ptr(scores_row_ptr, np.int32)
@@ -513,18 +499,15 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
 
     ss, ch_base, zero_addr = _ctx_ss(ptrs), ptrs[RP_CONT_HIST], ptrs[RP_ZERO_CONT]
     ch0_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 1, 0)
-    ch1_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 2, 1)
-    ch2_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 3, 2)
-    ch3_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 4, 3)
-    ch4_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 6, 4)
+    ch1_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 2, 0)
+    ch3_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 4, 0)
+    ch4_p = _cont_ptr_at(ss, ch_base, zero_addr, ply, 6, 0)
 
     threat_pawn, threat_rook_lvl, threat_queen_lvl = _compute_threat_by_lesser_masks(piece_bbs, side_to_move, all_occ)
     has_threat = (threat_pawn | threat_rook_lvl | threat_queen_lvl) != np.uint64(0)
     hist_p = int_to_ptr(ptrs[RP_HIST], np.int32)
     bfly_p = int_to_ptr(ptrs[RP_BFLY], np.int32)
-    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST] + np.int64(pawn_key_idx) * np.int64(1536), np.int16)
-    ph_is_dirty = int_to_ptr(ptrs[RP_PAWN_DIRTY], np.uint8)[pawn_key_idx] != np.uint8(0)
-    ph_bg = np.int32(ptrs[RP_PAWN_BG])
+    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST] + (np.int64(pawn_key_idx) & _ACTIVE_PAWN_HIST_MASK) * np.int64(1536), np.int16)
     t = _ctx_tune(ptrs)
     in_lph = 0 <= ply < LOW_PLY_HISTORY_SIZE
     lph_p = int_to_ptr(ptrs[RP_LPH] + (np.int64(ply) * np.int64(LOW_PLY_HISTORY_MOVE_SLOTS * 2) if in_lph else np.int64(0)), np.int16)
@@ -533,7 +516,7 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
     if not in_lph:
         for i in range(start_idx, end_idx):
             scores[i] = _score_one_quiet_core(
-                moves[i], gs_ptr, hist_p, ph_p, ph_bg, ph_is_dirty, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+                moves[i], gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch3_p, ch4_p,
                 np.int32(0), killer_1, killer_2, counter_move,
                 pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
                 checks, threat_pawn, threat_rook_lvl, threat_queen_lvl, has_threat, t,
@@ -553,7 +536,7 @@ def _score_quiets_raw(pb_ptr, ob_ptr, gs_ptr, moves_row_ptr, scores_row_ptr, sta
             move = moves[i]
             lph_t = np.int32((np.int64(lph_p[move & LOW_PLY_HISTORY_MASK]) * lph_mul + lph_bias) >> np.int64(_LPH_SHIFT))
             scores[i] = _score_one_quiet_core(
-                move, gs_ptr, hist_p, ph_p, ph_bg, ph_is_dirty, bfly_p, ch0_p, ch1_p, ch2_p, ch3_p, ch4_p,
+                move, gs_ptr, hist_p, ph_p, bfly_p, ch0_p, ch1_p, ch3_p, ch4_p,
                 lph_t, killer_1, killer_2, counter_move,
                 pb_ptr, ob_ptr, side_to_move, pinned_white, pinned_black,
                 checks, threat_pawn, threat_rook_lvl, threat_queen_lvl, has_threat, t,

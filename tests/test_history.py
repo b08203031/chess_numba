@@ -39,9 +39,9 @@ def make_context():
         np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
         np.zeros((12, 64), dtype=np.int32),
         np.zeros((64, 64), dtype=np.int32),
-        np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
+        np.zeros((1, 12, 64, 12, 64), dtype=np.int16),
         np.zeros((12, 64, 6), dtype=np.int32),
-        np.full((PAWN_HISTORY_SIZE, 12, 64), -1238, dtype=np.int16),
+        np.full((512, 12, 64), -1238, dtype=np.int16),
         np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
@@ -55,8 +55,8 @@ class TestHistoryTables(unittest.TestCase):
         self.assertEqual(ctx.history_table.shape, (12, 64))
         self.assertEqual(ctx.butterfly_history.shape, (64, 64))
         self.assertEqual(ctx.capture_history.shape, (12, 64, 6))
-        self.assertEqual(ctx.continuation_history.shape, (5, 12, 64, 12, 64))
-        self.assertEqual(ctx.pawn_history.shape, (PAWN_HISTORY_SIZE, 12, 64))
+        self.assertEqual(ctx.continuation_history.shape, (1, 12, 64, 12, 64))
+        self.assertEqual(ctx.pawn_history.shape, (512, 12, 64))
         self.assertEqual(ctx.counter_moves.shape, (12, 64))
         self.assertEqual(ctx.low_ply_history.shape, (LOW_PLY_HISTORY_SIZE, LOW_PLY_HISTORY_MOVE_SLOTS))
 
@@ -105,7 +105,7 @@ class TestHistoryTables(unittest.TestCase):
         ctx.butterfly_history[1, 18] = -50
         ctx.pawn_history[7, 1, 18] = 30
         ctx.continuation_history[0, 0, 16, 1, 18] = 40
-        ctx.continuation_history[1, 6, 40, 1, 18] = -20
+        ctx.continuation_history[0, 6, 40, 1, 18] = -20
 
         self.assertEqual(
             470, int(get_quiet_stat_score(ctx, 2, 1, 18, 1, 7))

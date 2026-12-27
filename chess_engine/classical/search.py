@@ -1205,17 +1205,17 @@ def _prune_shallow_quiet_noncheck_jit(pb_ptr, ob_ptr, ctx_ptr, ply, from_sq, to_
         if ply > 1:
             pm2, pp2 = ss[ply - 2]['move'], ss[ply - 2]['piece']
             if pm2 != NO_MOVE and pp2 != -1:
-                c2_raw = np.int32(ch_p[_cont_idx(1, pp2, get_to_square(pm2), see_piece, to_sq)])
+                c2_raw = np.int32(ch_p[_cont_idx(0, pp2, get_to_square(pm2), see_piece, to_sq)])
         if ENABLE_HISTORY_PRUNING:
             if ENABLE_CONTINUATION_HISTORY_PRUNING and (ph_val + c1_raw + c2_raw) < int(t[TUNE_CONT_PRUNE_THR]) * depth:
                 return True
             c1_w = c1_raw * HISTORY_WEIGHT_CONT_1
             w_sum = (HISTORY_PRUNE_CONT1_FLOOR if c1_w < HISTORY_PRUNE_CONT1_FLOOR else c1_w) + c2_raw * HISTORY_WEIGHT_CONT_2
-            for slot, min_p, w in ((2, 2, HISTORY_WEIGHT_CONT_3), (3, 3, HISTORY_WEIGHT_CONT_4), (4, 5, HISTORY_WEIGHT_CONT_5)):
-                if ply > min_p:
-                    pm, pp = ss[ply - (slot + 1 if slot < 4 else 6)]['move'], ss[ply - (slot + 1 if slot < 4 else 6)]['piece']
+            for back, w in ((4, HISTORY_WEIGHT_CONT_4), (6, HISTORY_WEIGHT_CONT_5)):
+                if ply >= back:
+                    pm, pp = ss[ply - back]['move'], ss[ply - back]['piece']
                     if pm != NO_MOVE and pp != -1:
-                        w_sum += np.int32(ch_p[_cont_idx(slot, pp, get_to_square(pm), see_piece, to_sq)]) * w
+                        w_sum += np.int32(ch_p[_cont_idx(0, pp, get_to_square(pm), see_piece, to_sq)]) * w
             history_score = hist_val * HISTORY_WEIGHT_MAIN + ph_val * 2 + bfly_p[(np.int64(from_sq) << 6) | np.int64(to_sq)] + w_sum
             if history_score < int(t[TUNE_HIST_PRUNE_THR]) * depth and hist_val < 0:
                 return True
@@ -2298,68 +2298,18 @@ def _age_helper_private_histories_jit(search_context):
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
 def _age_history_tables_jit(search_context):
-    """Age quiet, butterfly, low-ply, and dirty-bucket 4x int16 pawn histories."""
+    """Age quiet, butterfly, low-ply, and compact L2-resident 512-bucket int16 pawn histories."""
     _age_helper_private_histories_jit(search_context)
     ptrs = search_context.raw_ptrs
     bg = np.int32(ptrs[RP_PAWN_BG])
     if bg != 0:
         bg = (bg + np.int32(bg < 0)) >> np.int32(1)
         ptrs[RP_PAWN_BG] = np.int64(bg)
-    bg_i16 = np.int16(bg)
-    n_buckets = search_context.pawn_history.shape[0]
-    ph_addr = ptrs[RP_PAWN_HIST]
-    dirty_addr = ptrs[RP_PAWN_DIRTY]
-    dirty_u8 = int_to_ptr(dirty_addr, np.uint8)
-    dirty_u64 = int_to_ptr(dirty_addr, np.uint64)
-    ph_p = int_to_ptr(ph_addr, np.int16)
-    ph_u64 = int_to_ptr(ph_addr, np.uint64)
-    uninit_word = np.uint64(0x8000800080008000)
-    n_qwords = n_buckets >> 3
-    for q in range(n_qwords):
-        if dirty_u64[q] == np.uint64(0):
-            continue
-        base_pk = q << 3
-        for b in range(8):
-            pk = base_pk + b
-            if dirty_u8[pk] == np.uint8(0):
-                continue
-            slot_base = np.int64(pk) * np.int64(768)
-            any_diff = False
-            for i in range(768):
-                raw = ph_p[slot_base + i]
-                if raw == PAWN_HIST_UNINIT:
-                    continue
-                v = np.int32(raw)
-                nv = np.int16((v + np.int32(v < 0)) >> np.int32(1))
-                ph_p[slot_base + i] = nv
-                if nv != bg_i16:
-                    any_diff = True
-            if not any_diff:
-                if bg_i16 != 0:
-                    u64_base = slot_base >> 2
-                    for k in range(192):
-                        ph_u64[u64_base + k] = uninit_word
-                dirty_u8[pk] = np.uint8(0)
-    for pk in range(n_qwords << 3, n_buckets):
-        if dirty_u8[pk] == np.uint8(0):
-            continue
-        slot_base = np.int64(pk) * np.int64(768)
-        any_diff = False
-        for i in range(768):
-            raw = ph_p[slot_base + i]
-            if raw == PAWN_HIST_UNINIT:
-                continue
-            v = np.int32(raw)
-            nv = np.int16((v + np.int32(v < 0)) >> np.int32(1))
-            ph_p[slot_base + i] = nv
-            if nv != bg_i16:
-                any_diff = True
-        if not any_diff:
-            if bg_i16 != 0:
-                u64_base = slot_base >> 2
-                for k in range(192):
-                    ph_u64[u64_base + k] = uninit_word
-            dirty_u8[pk] = np.uint8(0)
+    ph_p = int_to_ptr(ptrs[RP_PAWN_HIST], np.int16)
+    total = np.int64(search_context.pawn_history.shape[0]) * np.int64(768)
+    for i in range(total):
+        v = np.int32(ph_p[i])
+        ph_p[i] = np.int16((v + np.int32(v < 0)) >> np.int32(1))
 
 
 @numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True)
@@ -2646,7 +2596,7 @@ def warmup_search_jit(search_context=None):
     created_default = search_context is None
     if created_default:
         max_p = 128
-        search_context = SearchContext(create_transposition_table(1), np.zeros(max_p * 2, dtype=np.uint16), np.zeros((max_p, max_p), dtype=np.uint16), np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32), np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32), np.full((8192, 12, 64), PAWN_HIST_UNINIT, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros((12, 64, 12, 64), dtype=np.int16))
+        search_context = SearchContext(create_transposition_table(1), np.zeros(max_p * 2, dtype=np.uint16), np.zeros((max_p, max_p), dtype=np.uint16), np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32), np.zeros((1, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32), np.full((512, 12, 64), -1238, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros((12, 64, 12, 64), dtype=np.int16))
     iterative_deepening_search(p_bbs, o_bbs, g_state, 1, {"optimum_time": 0, "maximum_time": 0}, search_context, verbose=False)
     _lazy_smp_helper_loop_jit(p_bbs.copy(), o_bbs.copy(), g_state.copy(), np.int32(1), search_context, np.int32(1), search_context.game_history, np.int32(0), np.uint8(0))
     if created_default:

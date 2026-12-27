@@ -958,10 +958,6 @@ def set_context_use_nnue(ctx, enable: bool):
 
 def SearchContext(transposition_table, killer_moves, pv_table, history_table, butterfly_history, continuation_history, capture_history, pawn_history, pawn_correction_history, minor_correction_history, non_pawn_correction_history_white, non_pawn_correction_history_black, continuation_correction_history=None, stop_flag=None, pawn_dirty=None, pawn_bg=None, net=None, use_simd=True):
     """Allocate C-contiguous buffers and construct a SearchContext StructRef."""
-    if continuation_history.shape[0] < 5:
-        out = np.zeros((5,) + continuation_history.shape[1:], dtype=np.int16)
-        out[0:continuation_history.shape[0]] = continuation_history
-        continuation_history = out
     pawn_correction_history = _pad_1d(pawn_correction_history, CORRECTION_COLOR_SIZE)
     minor_correction_history = _pad_1d(minor_correction_history, CORRECTION_COLOR_SIZE)
     if continuation_correction_history is None:
@@ -1029,7 +1025,7 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
         bg_init = np.int64(-1238)
     else:
         pd_c = np.ones(ph_c.shape[0], dtype=np.uint8)
-        bg_init = np.int64(0)
+        bg_init = np.int64(-1238 if (ph_c.size > 0 and int(ph_c.flat[0]) == -1238) else 0)
     tune_c = np.ascontiguousarray(default_search_tune_array(), dtype=np.int32)
     raw_ptrs = np.array([
         tt_c.ctypes.data, len(tt_c), len(tt_c) - 1, km_c.ctypes.data, pv_c.ctypes.data, hi_c.ctypes.data,
@@ -1103,7 +1099,7 @@ def reset_search_context(ctx, reset_shared=True):
     if reset_shared:
         for arr in (ctx.continuation_history, ctx.pawn_correction_history, ctx.minor_correction_history, ctx.non_pawn_correction_history_white, ctx.non_pawn_correction_history_black):
             arr.fill(0)
-        ctx.pawn_history.fill(PAWN_HIST_UNINIT)
+        ctx.pawn_history.fill(-1238)
         ctx.pawn_dirty.fill(0)
         ctx.raw_ptrs[RP_PAWN_BG] = np.int64(-1238)
     ss = ctx.search_stack
@@ -1132,8 +1128,8 @@ def create_default_search_context(tt_mb: int = 1, net=None, use_simd: bool = Tru
         create_transposition_table(tt_mb),
         np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
         np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32),
-        np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
-        np.full((8192, 12, 64), PAWN_HIST_UNINIT, dtype=np.int16),
+        np.zeros((1, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
+        np.full((512, 12, 64), -1238, dtype=np.int16),
         np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
         np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         net=net,

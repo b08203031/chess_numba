@@ -567,25 +567,27 @@ class TestSearchCoreContracts(unittest.TestCase):
         from chess_engine.classical.search import _age_history_tables_jit, iterative_deepening_search
         from chess_engine.classical.transposition_table import create_transposition_table
 
-        # 1. Clean dirty-bucket aging eviction back to clean sentinel
+        # 1. Compact 512-bucket eager pawn_history decays cleanly to 0
         ctx_clean = create_default_search_context(tt_mb=1)
-        self.assertEqual(int(ctx_clean.pawn_dirty.sum()), 0)
+        self.assertEqual(ctx_clean.pawn_history.shape, (512, 12, 64))
+        self.assertEqual(ctx_clean.continuation_history.shape, (1, 12, 64, 12, 64))
+        self.assertEqual(int(ctx_clean.pawn_history[0, 0, 0]), -1238)
         self.assertEqual(int(ctx_clean.raw_ptrs[RP_PAWN_BG]), -1238)
-        ctx_clean.pawn_history[42, 1, 18] = -2  # decays to -1, then 0; meanwhile bg decays toward 0
-        ctx_clean.pawn_dirty[42] = 1
+        ctx_clean.pawn_history[42, 1, 18] = -2
         for _ in range(12):
             _age_history_tables_jit(ctx_clean)
         self.assertEqual(int(ctx_clean.raw_ptrs[RP_PAWN_BG]), 0)
-        self.assertEqual(int(ctx_clean.pawn_dirty[42]), 0)
+        self.assertEqual(int(ctx_clean.pawn_history[42, 1, 18]), 0)
+        self.assertEqual(int(ctx_clean.pawn_history[0, 0, 0]), 0)
 
-        # 2. Strict bit-exactness across 15 consecutive searches (sentinel -32768 vs eager -1238)
+        # 2. Strict bit-exactness across 15 consecutive searches (default compact vs explicit compact)
         ctx_lazy = create_default_search_context(tt_mb=1)
         ctx_eager = SearchContext(
             create_transposition_table(1),
             np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
             np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32),
-            np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
-            np.full((8192, 12, 64), -1238, dtype=np.int16),
+            np.zeros((1, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
+            np.full((512, 12, 64), -1238, dtype=np.int16),
             np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
             np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         )
@@ -597,8 +599,8 @@ class TestSearchCoreContracts(unittest.TestCase):
             create_transposition_table(1),
             np.zeros(MAX_PLY * 2, dtype=np.uint16), np.zeros((MAX_PLY, MAX_PLY), dtype=np.uint16),
             np.zeros((12, 64), dtype=np.int32), np.zeros((64, 64), dtype=np.int32),
-            np.zeros((5, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
-            np.full((8192, 12, 64), -1238, dtype=np.int16),
+            np.zeros((1, 12, 64, 12, 64), dtype=np.int16), np.zeros((12, 64, 6), dtype=np.int32),
+            np.full((512, 12, 64), -1238, dtype=np.int16),
             np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16), np.zeros(CORRECTION_COLOR_SIZE, dtype=np.int16),
             np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16), np.zeros(CORRECTION_HISTORY_SIZE, dtype=np.int16),
         )
@@ -607,9 +609,7 @@ class TestSearchCoreContracts(unittest.TestCase):
             r_eager = iterative_deepening_search(pb, ob, gs, 5, {"optimum_time": 0, "maximum_time": 0}, ctx_eager, tt_generation=step, verbose=False)
             self.assertEqual((int(r_lazy[0]), int(r_lazy[1]), int(r_lazy[2]), int(r_lazy[3])), (int(r_eager[0]), int(r_eager[1]), int(r_eager[2]), int(r_eager[3])))
             self.assertEqual(int(PAWN_HIST_UNINIT), -32768)
-            pk = int(gs[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK)
-            self.assertLess(int(ctx_lazy.pawn_dirty.sum()), 8192)
-            _ = pk
+            _ = int(gs[PAWN_KEY_INDEX] & PAWN_HISTORY_MASK)
 
         # 3. Short timed search & depth=1 must exit without timer stall
         t0 = time.perf_counter()
