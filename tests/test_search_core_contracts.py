@@ -265,7 +265,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         loss_gate = search.index('if not is_loss(best_eval):')
         delta_gate = search.index('if ENABLE_DELTA_PRUNING and not is_loss(futility_base)', loss_gate)
         gives_check_call = search.index('gives_check = _qsearch_ordinary_move_gives_check_ptr(', delta_gate)
-        see_gate = search.index('if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:', gives_check_call)
+        see_gate = search.index('if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move', gives_check_call)
 
         self.assertIn('qs_att_type)', search[gives_check_call:see_gate])
         self.assertIn('if qs_att_type < 0:', search[see_gate:see_gate + 350])

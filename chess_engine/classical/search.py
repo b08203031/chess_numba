@@ -605,9 +605,6 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
     if halfmove_clock_qs >= FIFTY_MOVE_RULE_LIMIT or not has_sufficient_material_raw(pb_ptr):
         if not _is_in_check_raw(pb_ptr, ob_ptr, gs_ptr):
             return np.int32(0), q_nodes
-    if (ply > 0 and alpha < 0 and halfmove_clock_qs >= 3 and _call_has_up_rep_sym(ob_ptr, side_to_move_qs, zobrist_key, np.int32(halfmove_clock_qs), np.int32(ply), search_context)):
-        alpha = np.int32(0)
-        if alpha >= beta: return np.int32(0), q_nodes
     tt_key = get_tt_key(zobrist_key, int(game_state[3]))
     qs_tt_flag, _qs_tt_depth, qs_tt_score_raw, qs_tt_static_eval, qs_tt_is_pv, qs_tt_best_move = probe_tt_snapshot_raw(ptrs[RP_TT], ptrs[RP_TT_LEN], tt_key)
     qs_tt_score = np.int32(0)
@@ -706,6 +703,7 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
         is_capture_or_promo = is_capture or is_promotion
         if not is_loss(best_eval):
             need_delta_prune, delta_failsoft_val = False, np.int32(-INFINITY)
+            passed_qs_see = False
             if ENABLE_DELTA_PRUNING and not is_loss(futility_base) and qs_to_sq != prev_sq and not is_promotion:
                 if qs_legal_moves_seen > QS_MOVE_COUNT_LIMIT:
                     need_delta_prune = True
@@ -723,6 +721,8 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
                             if not delta_see_ok:
                                 need_delta_prune = True
                                 delta_failsoft_val = np.int32(alpha if alpha < futility_base else futility_base)
+                            else:
+                                passed_qs_see = True
             if need_delta_prune:
                 gives_check = False
                 if qs_special_flag == SPECIAL_MOVE_FLAG_EN_PASSANT or qs_special_flag == SPECIAL_MOVE_FLAG_PROMOTION:
@@ -749,7 +749,7 @@ def _quiescence_search_raw(pb_ptr, ob_ptr, gs_ptr, alpha, beta, ply, search_cont
                         best_eval = delta_failsoft_val
                     continue
             if not is_capture_or_promo: continue
-            if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move:
+            if ENABLE_SEE_IN_QUIESCENCE and move != qs_tt_move and not passed_qs_see:
                 if qs_att_type < 0:
                     qs_att_type = mb_get_ptr(gs_ptr, qs_from_sq)
                 qs_see_ok, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready = _qs_see_ge_fast_raw(pb_ptr, ob_ptr, qs_side, qs_from_sq, qs_to_sq, move, t_qs[TUNE_QS_SEE], not is_promotion, qs_att_type, qs_vic_type, pinned_white, pinned_black, pinned_us_ready, pinned_them_ready)
