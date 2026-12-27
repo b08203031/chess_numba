@@ -662,18 +662,21 @@ def _reset_context(
         if clear_tt is not None:
             clear_tt(tt)
         else:
-            try:
+            if hasattr(tt, "view") and getattr(getattr(tt, "dtype", None), "names", None) is not None and "data" in tt.dtype.names:
                 tt.view(np.uint8).fill(0)
-                tt["static_eval"] = np.int16(32767)
-            except Exception:
-                tt["key"] = np.uint32(0)
-                tt["score"] = np.int16(0)
-                tt["static_eval"] = np.int16(32767)
-                tt["depth"] = np.uint8(0)
-                tt["flag"] = np.uint8(0)
-                tt["generation"] = np.uint8(0)
-                tt["best_move"] = np.uint16(0)
-                tt["is_pv"] = False
+            else:
+                try:
+                    tt.view(np.uint8).fill(0)
+                    tt["static_eval"] = np.int16(32767)
+                except Exception:
+                    tt["key"] = np.uint32(0)
+                    tt["score"] = np.int16(0)
+                    tt["static_eval"] = np.int16(32767)
+                    tt["depth"] = np.uint8(0)
+                    tt["flag"] = np.uint8(0)
+                    tt["generation"] = np.uint8(0)
+                    tt["best_move"] = np.uint16(0)
+                    tt["is_pv"] = False
     for field in (
         "history_table", "butterfly_history", "continuation_history",
         "capture_history", "pawn_correction_history", "minor_correction_history",

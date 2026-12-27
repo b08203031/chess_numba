@@ -24,15 +24,15 @@ from chess_engine.classical.engine_types import (
 from chess_engine.classical.fen_parser import parse_fen
 from chess_engine.classical.move import move_to_uci
 from chess_engine.classical.transposition_table import (
+    TT_CLUSTER_SIZE,
     TT_FLAG_ALPHA,
     TT_FLAG_BETA,
     TT_FLAG_EXACT,
     TT_FLAG_NONE,
-    _compute_tt_checksum,
     clear_transposition_table,
     create_transposition_table,
+    hashfull,
     penalize_tt,
-    probe_tt,
     probe_tt_best_move,
     probe_tt_snapshot,
     store_tt,
@@ -65,9 +65,11 @@ def _make_main_context(tt_mb=4):
 class TestLazySMP(unittest.TestCase):
     def test_lockless_tt_xor_checksum_verification(self):
         tt = create_transposition_table(1)
+        self.assertEqual(tt.dtype.itemsize, 64)
+        self.assertEqual(TT_CLUSTER_SIZE, 6)
         zkey = np.uint64(0xCAFEBABE12345678)
 
-        # 1. Valid store_tt should pass checksum in probe_tt, probe_tt_snapshot, and probe_tt_best_move
+        # 1. Valid store_tt should round-trip in probe_tt_snapshot and probe_tt_best_move
         store_tt(tt, zkey, 8, 145, 120, TT_FLAG_EXACT, 1234, 3, True)
         flag_bm, bm = probe_tt_best_move(tt, zkey)
         self.assertEqual((int(flag_bm), int(bm)), (int(TT_FLAG_EXACT), 1234))
@@ -78,15 +80,14 @@ class TestLazySMP(unittest.TestCase):
             (int(TT_FLAG_EXACT), 8, 145, 120, True, 1234),
         )
 
-        # 2. penalize_tt updates depth and recomputes a valid checksum
+        # 2. penalize_tt updates depth in-place
         penalize_tt(tt, zkey, 3)
         snap_pen = probe_tt_snapshot(tt, zkey)
         self.assertEqual(int(snap_pen[0]), int(TT_FLAG_EXACT))
         self.assertEqual(int(snap_pen[1]), 5)
         self.assertEqual(int(snap_pen[5]), 1234)
 
-        # 3. Non-replace exact-key store_tt branch (shallower depth, same generation, non-EXACT)
-        #    updates static_eval when previously 32767 and keeps checksum valid
+        # 3. Non-replace exact-key store_tt branch fills static_eval and preserves best_move
         zkey2 = np.uint64(0xDEADBEEF87654321)
         store_tt(tt, zkey2, 10, 31500, 32767, TT_FLAG_BETA, 2222, 5, False)
         store_tt(tt, zkey2, 2, 50, 88, TT_FLAG_ALPHA, 0, 5, False)
@@ -96,44 +97,25 @@ class TestLazySMP(unittest.TestCase):
         self.assertEqual(int(snap2[3]), 88)  # static_eval filled in
         self.assertEqual(int(snap2[5]), 2222)  # previous best_move preserved
 
-        # 4. Simulated torn read / corrupted payload with flag != TT_FLAG_NONE must be rejected as miss
-        num_buckets_minus_1 = np.uint64((len(tt) >> 2) - 1)
-        base_idx = int(((zkey >> np.uint64(32)) & num_buckets_minus_1) << np.uint64(2))
-        tt[base_idx]['score'] = np.int16(9999)  # corrupt score without updating padding checksum
+        # 4. 6-way associativity: 6 distinct keys with identical upper 32 bits coexist in one cluster
+        clear_transposition_table(tt)
+        upper = np.uint64(0x0000004200000000)
+        for i in range(6):
+            k = upper | np.uint64(0x100 + i)
+            store_tt(tt, k, 4 + i, 10 + i, 20 + i, TT_FLAG_EXACT, 100 + i, 7, False)
+        for i in range(6):
+            k = upper | np.uint64(0x100 + i)
+            s = probe_tt_snapshot(tt, k)
+            self.assertEqual((int(s[0]), int(s[1]), int(s[5])), (int(TT_FLAG_EXACT), 4 + i, 100 + i))
+        self.assertGreater(int(hashfull(tt, np.uint8(7))), 0)
 
-        flag_corrupt, bm_corrupt = probe_tt_best_move(tt, zkey)
-        self.assertEqual((int(flag_corrupt), int(bm_corrupt)), (int(TT_FLAG_NONE), int(NO_MOVE)))
-        snap_corrupt = probe_tt_snapshot(tt, zkey)
-        self.assertEqual(
-            (int(snap_corrupt[0]), int(snap_corrupt[1]), int(snap_corrupt[2]), int(snap_corrupt[3]), bool(snap_corrupt[4]), int(snap_corrupt[5])),
-            (int(TT_FLAG_NONE), 0, 0, 32767, False, int(NO_MOVE)),
-        )
-
-        # Restore score and corrupt best_move instead
-        tt[base_idx]['score'] = np.int16(145)
-        tt[base_idx]['best_move'] = np.uint16(4321)
-        self.assertEqual(int(probe_tt_snapshot(tt, zkey)[0]), int(TT_FLAG_NONE))
-        self.assertEqual(int(probe_tt_best_move(tt, zkey)[0]), int(TT_FLAG_NONE))
-
-        # Restore best_move and corrupt flag to out-of-range value (> TT_FLAG_BETA)
-        tt[base_idx]['best_move'] = np.uint16(1234)
-        chk_invalid_flag = _compute_tt_checksum(
-            np.uint32(zkey), np.int16(145), np.int16(120), np.uint8(5), np.uint8(7), np.uint16(1234), True
-        )
-        tt[base_idx]['flag'] = np.uint8(7)
-        tt[base_idx]['padding'][0] = np.uint8(chk_invalid_flag & np.uint16(0xFF))
-        tt[base_idx]['padding'][1] = np.uint8(chk_invalid_flag >> np.uint16(8))
-        self.assertEqual(int(probe_tt_snapshot(tt, zkey)[0]), int(TT_FLAG_NONE))
-        self.assertEqual(int(probe_tt_best_move(tt, zkey)[0]), int(TT_FLAG_NONE))
-
-        # 5. Contract preservation: flag == TT_FLAG_NONE with matching key32 returns raw entry in probe_tt_best_move
+        # 5. Empty/cleared entry returns TT_FLAG_NONE and NO_MOVE
         clear_transposition_table(tt)
         zero_low_key = np.uint64(0x1234567800000000)
         store_tt(tt, zero_low_key, 4, 42, 40, TT_FLAG_EXACT, 777, 1, True)
-        tt['key'] = np.uint32(0)
-        tt['flag'] = np.uint8(TT_FLAG_NONE)
+        tt['data'] &= ~(np.uint64(0x03) << np.uint64(56))
         flag_none, bm_none = probe_tt_best_move(tt, zero_low_key)
-        self.assertEqual((int(flag_none), int(bm_none)), (int(TT_FLAG_NONE), 777))
+        self.assertEqual((int(flag_none), int(bm_none)), (int(TT_FLAG_NONE), int(NO_MOVE)))
 
     def test_create_smp_helper_context_shares_tt_and_stop_flag_via_frombuffer(self):
         main_ctx = _make_main_context(tt_mb=1)

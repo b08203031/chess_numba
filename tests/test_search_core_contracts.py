@@ -438,11 +438,10 @@ class TestSearchCoreContracts(unittest.TestCase):
         self.assertEqual((int(flag), int(bm)), (int(TT_FLAG_NONE), int(NO_MOVE)))
         zero_low_key = np.uint64(0x1234567800000000)
         store_tt(c_tt, zero_low_key, 4, 42, 40, TT_FLAG_EXACT, 777, 1, True)
-        c_tt['key'] = np.uint32(0)
-        c_tt['flag'] = np.uint8(TT_FLAG_NONE)
+        c_tt['data'] &= ~(np.uint64(0x03) << np.uint64(56))
         flag, bm = probe_tt_best_move(c_tt, zero_low_key)
         self.assertEqual(int(flag), int(TT_FLAG_NONE))
-        self.assertEqual(int(bm), 777)
+        self.assertEqual(int(bm), int(NO_MOVE))
 
         for filename in ('chess_engine/classical/search.py',):
             source = (ROOT / filename).read_text(encoding='utf-8')
