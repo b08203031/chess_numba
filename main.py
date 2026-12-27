@@ -21,7 +21,6 @@ from chess_engine.classical.transposition_table import (
 )
 from chess_engine.classical.opening_book import OpeningBook
 from chess_engine.classical.engine_types import (
-    PAWN_HIST_UNINIT,
     RP_NNUE_ACTIVE,
     RP_PAWN_BG,
     SearchContext,
@@ -267,8 +266,8 @@ def uci_loop():
                 butterfly_history.fill(0)
                 continuation_history.fill(0)
                 capture_history.fill(0)
-                pawn_history.fill(PAWN_HIST_UNINIT)
-                global_search_context.pawn_dirty.fill(0)
+                pawn_history.fill(-1238)
+                global_search_context.pawn_dirty.fill(1)
                 global_search_context.raw_ptrs[RP_PAWN_BG] = np.int64(-1238)
                 pawn_correction_history.fill(0)
                 minor_correction_history.fill(0)

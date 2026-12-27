@@ -925,7 +925,10 @@ class InProcessEngineFactory:
         self.constants = constants
         self.no_move = int(constants.NO_MOVE)
         self.SearchContext = engine_types.SearchContext
-        self.pawn_hist_init = int(getattr(engine_types, "PAWN_HIST_UNINIT", -1238))
+        is_legacy_old = self.namespace.endswith("classical_old")
+        self.pawn_hist_init = int(getattr(engine_types, "PAWN_HIST_UNINIT", -1238)) if is_legacy_old else -1238
+        self.pawn_hist_buckets = 8192 if is_legacy_old else 512
+        self.cont_hist_slots = 5 if is_legacy_old else 1
         self.create_smp_helper_context = getattr(engine_types, "create_smp_helper_context", None)
         self.reset_search_context = getattr(engine_types, "reset_search_context", None)
         self.parse_fen = fen_parser.parse_fen
@@ -995,9 +998,9 @@ class InProcessEngineFactory:
             np.zeros((max_ply, max_ply), dtype=np.uint16),
             np.zeros((12, 64), dtype=np.int32),
             np.zeros((64, 64), dtype=np.int32),
-            np.zeros((5, 12, 64, 12, 64), dtype=np.int16),
+            np.zeros((self.cont_hist_slots, 12, 64, 12, 64), dtype=np.int16),
             np.zeros((12, 64, 6), dtype=np.int32),
-            np.full((8192, 12, 64), self.pawn_hist_init, dtype=np.int16),
+            np.full((self.pawn_hist_buckets, 12, 64), self.pawn_hist_init, dtype=np.int16),
             np.zeros(corr_color_size, dtype=np.int16),
             np.zeros(corr_color_size, dtype=np.int16),
             np.zeros(corr_size, dtype=np.int16),
