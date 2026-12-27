@@ -760,3 +760,25 @@ Warm 剩餘 **~85 s** 當時幾乎全是 **每 process 重編 `_search` + `quies
 * **全清冷編譯實測（`python -u -m chess_engine.classical.parallel_warmup --clear-cache`，預設 `--workers 8`）**：
   * 清除 `345` 個舊檔後總計 **`46.26s`**（同碼 `--workers 4` 為 `57.52s`，縮短 **`-19.6%`**）：`DAG [eval_amt]=27.21s`、`DAG [_search_raw]=31.01s`、`DAG [_quiescence_search_raw]=21.66s`、`Verify (load_and_warmup)=6.90s`，產出 **`254`** 個 `.nb[ic]`（**`11.11 MiB`**）、**`warnings=0`**。
 * **`tournament.py` 端對端驗證**：2 局煙霧實測於暖快取載入 `classical` 費時 `6.48s`、重建同步後的 `classical_old` 費時 `34.44s`（`warnings=0`），並行 `Kiwipete d=14` 暖機總計 `2.6s`。
+
+---
+
+### 6.18 Stage 2 NNUE 分級 SIMD 與共用搜尋核心加速（Phase 1 + Phase 2 Waves A/B/C，2026-12-27）
+
+> [!NOTE]
+> 對齊 C++17 `b73a746` / `65e7011` 優化路線，在不更動 `SearchContext` StructRef schema 與 `constants.py` 的前提下完成：
+> - **Phase 1（`bf4027e`，嚴格 0-diff）**：`nnue_simd.py` 分級 CPUID LLVM 22 原生 intrinsics（`AVX-512VNNI` / `AVX-512` / `AVX-VNNI` / `AVX2` / `scalar`）、`nnue_net.py` Finny 快取與 8B `nnue_dirty`、零拷貝空步別名、精確魔數快速除法；保留 `nnue_forward_raw` 去內聯（避免 `nnue_eval` 冷編譯由 `0.36s` 暴增至 `176.18s`）。
+> - **Phase 2 Wave A（`10e8a4b`）**：`transposition_table.py` 升級 64B 6-way SOA + SSE2 `pmovmskb` SIMD `key16` 探測（容量 `+50%/MB`）。
+> - **Phase 2 Wave B（`d19807a`，嚴格 0-diff）**：`see.py` 展開式快路徑 `see_ge`（獨立 `_see_ge_promo_slow_raw` 避免外部符號依賴，直接同模組呼叫）、`search_heuristics.py` 16 KiB `LMR_TABLE_FLAT` L1d LUT、`search.py` `_get_next_move_jit` 加 `defer=True` 後移至 `compile_explicit`（修正 `chess_fn_opp_check_info` 匯入順序）、O(1) 吃子 SEE 邊界與真正的延遲計算 `their_pin`/`their_check`。（註：試作 staged killer/countermove 重排導致 `FD d=11` 節點膨脹 `+9.7%`，已回退。）
+> - **Phase 2 Wave C（`8c7055f`）**：緊湊 L2-resident 歷史表（`continuation_history` `5→1` 槽共用 `{1,2,4,6}`、`pawn_history` `8192→512` 桶預填 `-1238`，總體積 `17.6 MiB → 1.88 MiB`）。
+
+| 項目 | 實測結果（Linux Xeon Platinum 8581C, Python 3.10.22, Numba 0.68.1, LLVM 22.1.0） |
+| :--- | :--- |
+| **平行 Warmup / Verify** | Phase 1 `--workers 4`：`Verify 0.68s`、`340` 檔（`18.98 MiB`）、`warnings=0`；Wave A `--workers 2 --clear-cache`：`242.14s`、`310` 檔（`15.43 MiB`）、`Verify 2.25s`、`warnings=0`；Wave C 增量 `--workers 2`：`37.18s`、`523` 檔（`32.91 MiB`）、`Verify 1.23s`、`warnings=0`。 |
+| **`.nbc` 與記憶體稽核** | `ROOK_ATTACKS = 819,200 B`（`<= 1 MB`）；`289` 個 `.nbc` 檔 **`b".numba.unresolved$" = 0`**；`CRCRLF = 0`。 |
+| **Perft depth 5** | `5/5 PASSED`（`kiwipete=193,690,690`，`1.44s`，`134.7M NPS`）。 |
+| **Stage 2 `net.nnue` 搜尋速度** | `forward: 148.4 → 47.1 ns`（`3.15×`）；`FD d=11: 1,154,643 → 1,661,492 NPS`（**`1.439×`**）；`FT 500ms: 1,055,572 → 1,317,808 NPS`（**`1.248×`**）、`avgD: 19.62 → 20.25`（**`+0.63 ply`**）；`HCE d=11: 1,420,326 → 1,811,209 NPS`（**`1.275×`**）。 |
+| **200 局 `100ms` 對戰驗收** | Wave A vs P1：`102.0/200`（`+33 =138 -29`, `Elo +6.9 ± 26.8`, `Depth +0.11`, `NPS +3.0%`）；Wave B vs W-A：嚴格 0-diff（`d=15` `923,356/923,356` 節點一致、ABBA `+8.2%` NPS）；Wave C vs W-B：`99.5/200`（`+34 =131 -35`, `Elo -1.7 ± 28.3`, `Depth +0.15`, `NPS +4.1%`）。 |
+| **HCE 反回歸（60 局 `50ms` vs P0）** | `27.5/60`（`+11 =33 -16`, `Elo -29.0 ± 58.9`）、**Depth `15.58 vs 15.39`（`+0.19 ply`）**、**NPS `1,461,063 vs 1,390,160`（`1.051×` / `+5.1%`）**。 |
+| **單元測試批次** | `test_nnue_validation`、`test_history`、`test_search_core_contracts`、`test_tunable_eval_parity`：**`48/48 OK`**；`see_ge` 精確一致：**`2256/2256 OK`**。（`test_lazy_smp` 除既有 `test_root_partial_iteration_preservation_live` 在 Phase 1 基準亦失敗外其餘全過。） |
+

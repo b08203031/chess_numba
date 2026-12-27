@@ -79,23 +79,35 @@ Payload 順序：`l0w[KB*768, H]`、`l0b[H]`、`l1w[OB, 2*H]`、`l1b[OB]`（全�
 
 ---
 
-## 5. 懶更新累加器與純 Numba SIMD
+## 5. 懶更新累加器與分級原生 SIMD（Phase 1 嚴格 0-diff）
 
-- **Zero-NRT Raw Pointer & `cache=True`**：`SearchContext` 配置 `nnue_acc`（flat `int16[(MAX_PLY+4)*2*1024]`）、`nnue_acc_valid`（`uint8`）、`nnue_dirty`（`int16[(MAX_PLY+4, 8)]`），並以 `raw_ptrs[RP_NNUE_*]` 傳遞權重與緩衝位址；無任何大型模組級全域陣列，全鏈維持 `cache=True`。
-- **懶更新（Lazy Accumulator）**：`make_move` / `make_null_move` 不觸碰累加器向量，只在遞迴搜尋通過合法性後寫入精簡 `nnue_dirty[ply + 1]` 並清零 `nnue_acc_valid[ply + 1]`；真正進入評估時才從最近乾淨祖先 `clean_ply` 補齊至 `ply`（遇王桶/鏡像變化則自動觸發該視角全刷新）。
-- **雙核 SIMD（`nnue_simd.py`）**：
-  - 向量核採用 `llvmlite.ir` 可攜式 `<16 x i16>` / `<8 x i32>` 指令（x86-64 自動降為 AVX2、ARM 自動降為 NEON，零 C/C++ 編譯依賴）。
-  - 純量核 `_scalar_*_i16` 供單元測試進行 **0 cp 位元等價對拍**。
-- **Lazy SMP 支援**：每個執行緒持有獨立 `nnue_acc / nnue_acc_valid / nnue_dirty`，共享唯讀權重指標與 TT / SharedHistories。
+- **Zero-NRT Raw Pointer & `cache=True`**：`SearchContext` 擴充 `raw_ptrs[RP_NNUE_*]`（`RAW_PTRS_LEN=79`）並維持 StructRef schema 零變動；無大型模組級全域陣列，全鏈維持 `cache=True`。
+- **分級執行期 CPUID SIMD（`nnue_simd.py`）**：透過 LLVM 22 原生 intrinsics 自動選擇 `AVX-512VNNI` / `AVX-512` / `AVX-VNNI` / `AVX2` / `scalar`（支援 `CHESS_NNUE_FORCE_ISA` 覆寫），含 `HL=512` 特化展開迴圈、樹狀 `i32→i64` 水平歸約、融合 1-ply / Finny + SCReLU 核，以及零熱路徑 `idiv` 之精確魔數除法（`QA=255`、`(raw*5)/204` 與 `rule50=199`）；與純量核保持 **0 cp 位元等價**。
+- **Finny Table 與 8B Dirty（`nnue_net.py`）**：每執行緒維護 Finny 快取表（跨搜尋留存，以 `(persp, kb_hm)` 與完整 12-bitboard 狀態比對）、同 `(kb, hm)` 切桶略過、8-byte 打包 `nnue_dirty`、`acc_slot` 零拷貝空步別名與去內聯刷新路徑（避免熱路徑 stack `alloca`）。
+- **Lazy SMP 支援**：每個執行緒持有獨立 `nnue_acc / nnue_acc_valid / nnue_dirty / finny_acc / finny_pcs / acc_slot`，共享唯讀權重指標與 TT / SharedHistories。
 
 ---
 
-## 6. Stage 1 → Stage 2 升級路徑
+## 6. 共用搜尋核心加速（Phase 2）與 Stage 2 實測
 
-1. 在 `nnue_trainer/bullet_colab_runner.ipynb` 將 `STAGE = 2`（開啟 `ChessBucketsMirrored` 10 桶 + `l0f` factoriser + `HL=512`）。
-2. 用 `nnue_trainer/pack_bullet_to_nnue.py --stage 2 --verify-parity ...` 封裝為 `net_s2.nnue`。
-3. 直接以 `EvalFile` / `CHESS_NNUE_EVAL_FILE` 載入，**無須修改推論程式碼或重編譯 JIT**。
-4. （後續效能優化選項）於 `nnue_net.py` 加入每執行緒 Finny Table 快取以加速 Stage 2 國王切桶刷新。
+`chess_engine/classical/` 共用搜尋核心於 Phase 2 同步升級（NNUE 與 HCE 同時受惠）：
+- **Wave A (`10e8a4b`)**：64B 6-way associative SOA TT + SSE2 `pcmpeqw`/`pmovmskb` SIMD `key16` 探測與單字 64-bit 無校驗和讀寫（每 MB 容量 **`+50%`**）。200 局 `100ms` 對戰：`102.0/200`（`+33 =138 -29`, `Elo +6.9 ± 26.8`, `Depth +0.11 ply`, `NPS +3.0%`）。
+- **Wave B (`d19807a`)**：嚴格 0-diff 純加速 — 展開式快路徑 `see_ge`（獨立升變慢路徑、`2256/2256` 精確一致）、16 KiB `LMR_TABLE_FLAT` `[2][64][64] int16` L1d LUT、`STAGE_GOOD_CAPTURES` O(1) `see_thr` 邊界與真正的延遲計算 `their_pin`/`their_check`（`d=15` ABBA 平均 `+8.2%` NPS、`923,356/923,356` 節點完全一致）。
+- **Wave C (`8c7055f`)**：緊湊 L2-resident SF19 歷史表佈局（總體積 `17.6 MiB → 1.88 MiB`，縮小 `9.4×`）：`continuation_history` 由 5 槽縮為 1 槽共用 `{1,2,4,6}`、`pawn_history` 由 `8192` 桶縮為 `512` 桶並直接預填 `-1238`（移除熱路徑 `pawn_dirty` / `PAWN_HIST_UNINIT` 分支）。200 局 `100ms` 對戰：`99.5/200`（`+34 =131 -35`, `Depth +0.15 ply`, `NPS +4.1%`）。
+
+**Stage 2 `net.nnue` 階段實測（Xeon Platinum 8581C, 1T, `Hash=64MB`）：**
+
+| 階段 | `forward` (ns) | `refresh(2p)` (ns) | FD d=11 NPS | FT 500ms NPS | FT avgD | HCE d=11 NPS |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Phase 0 (`266b961`) | 148.4 | 1400.2 | 1,154,643 | 1,055,572 | 19.62 | 1,420,326 |
+| Phase 1 (`bf4027e`, 0-diff) | 47.2 | 42.7 | 1,554,315 | 1,114,777 | 19.75 | 1,414,217 |
+| Wave A (`10e8a4b`, 64B TT) | 73.3 | 51.1 | 1,453,379 | 1,248,267 | 20.12 | 1,624,122 |
+| Wave B (`d19807a`, 0-diff) | 49.6 | 43.6 | 1,588,107 | 1,120,233 | 19.75 | 1,451,569 |
+| **Wave C (`8c7055f`, Final)** | **47.1** | **59.0** | **1,661,492** (`1.439×`) | **1,317,808** (`1.248×`) | **20.25** (`+0.63`) | **1,811,209** (`1.275×`) |
+
+- **HCE 反回歸（60 局 `50ms/步`，`Hash=16MB`，1T，對照 Phase 0 `266b961`）**：`27.5/60`（`+11 =33 -16`，`Elo -29.0 ± 58.9`，位於 95% 信賴區間內）、**深度 `15.58 vs 15.39`（`+0.19 ply`）**、**NPS `1,461,063 vs 1,390,160`（`1.051×` / `+5.1%`）**。
+
+> 註：在 `nnue_trainer/bullet_colab_runner.ipynb` 設定 `STAGE = 2` 並以 `pack_bullet_to_nnue.py --stage 2 --verify-parity` 封裝為 `net.nnue` 後，直接透過 UCI `EvalFile` 熱載入即可，無須重編譯 JIT。
 
 ---
 
