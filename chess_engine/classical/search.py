@@ -2590,7 +2590,17 @@ def _get_or_create_helper_contexts(search_context, needed_count, provided_helper
     while len(pool) < needed_count: pool.append(create_smp_helper_context(search_context))
     active_helpers = pool[:needed_count]
     bound_net = get_context_network(search_context)
-    nnue_slots = (RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP, RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS, RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE)
+    from chess_engine.classical.engine_types import (
+        RP_NNUE_DIV_QAB_M, RP_NNUE_DIV_QAB_S, RP_NNUE_DIV_QA_M, RP_NNUE_DIV_QA_S,
+        RP_NNUE_KBHM, RP_NNUE_L0W_BK, RP_NNUE_L0W_WK, RP_NNUE_OB_LUT, RP_NNUE_XOR_BK, RP_NNUE_XOR_WK,
+        _ensure_ctx_finny_buffers,
+    )
+    nnue_slots = (
+        RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP,
+        RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS, RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE,
+        RP_NNUE_L0W_WK, RP_NNUE_L0W_BK, RP_NNUE_XOR_WK, RP_NNUE_XOR_BK, RP_NNUE_KBHM, RP_NNUE_OB_LUT,
+        RP_NNUE_DIV_QA_M, RP_NNUE_DIV_QA_S, RP_NNUE_DIV_QAB_M, RP_NNUE_DIV_QAB_S,
+    )
     for hc in active_helpers:
         hc.eval_weights[:] = search_context.eval_weights[:]
         hc.tune[:] = search_context.tune[:]
@@ -2599,6 +2609,7 @@ def _get_or_create_helper_contexts(search_context, needed_count, provided_helper
         hc.nnue_acc_valid.fill(0)
         hc.nnue_dirty.fill(0)
         if bound_net is not None:
+            _ensure_ctx_finny_buffers(hc, bound_net)
             _remember_ctx_net(hc, bound_net)
         hc.nodes_searched = hc.nodes_searched_array[0] = hc.nodes_searched_array[1] = np.uint64(0)
     return active_helpers

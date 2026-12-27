@@ -8,29 +8,57 @@ import os
 from pathlib import Path
 import struct
 
+from llvmlite import ir as _ir
 import numba
 import numpy as np
+from numba import types as _nb_types
+from numba.extending import intrinsic
 
 from chess_engine.classical.bitboard_utils import count_bits, get_lsb_index
 from chess_engine.classical.debug_utils import log_info
 from chess_engine.classical.engine_types import (
     MAX_NNUE_HL,
     NNUE_DIRTY_NULL_FLAG,
+    NNUE_ISA_AVX2,
+    NNUE_ISA_AVX512,
+    NNUE_ISA_AVX512VNNI,
+    NNUE_ISA_AVXVNNI,
+    NNUE_RFLAG_HM,
+    NNUE_RFLAG_ISA_MASK,
+    NNUE_RFLAG_ISA_SHIFT,
+    NNUE_RFLAG_KING_REFRESH,
+    NNUE_RFLAG_MADD16,
+    NNUE_RFLAG_SIMD,
+    NNUE_RFLAG_STD_QUANT,
     RP_NNUE_ACC,
+    RP_NNUE_ACC_SLOT,
     RP_NNUE_DIRTY,
+    RP_NNUE_DIV_QAB_M,
+    RP_NNUE_DIV_QAB_S,
+    RP_NNUE_DIV_QA_M,
+    RP_NNUE_DIV_QA_S,
+    RP_NNUE_FINNY_ACC,
+    RP_NNUE_FINNY_PCS,
+    RP_NNUE_FINNY_SLOTS,
     RP_NNUE_FLAGS,
     RP_NNUE_HL,
     RP_NNUE_KB,
+    RP_NNUE_KBHM,
     RP_NNUE_KBMAP,
     RP_NNUE_L0B,
     RP_NNUE_L0W,
+    RP_NNUE_L0W_BK,
+    RP_NNUE_L0W_WK,
     RP_NNUE_L1B,
     RP_NNUE_L1W,
     RP_NNUE_OB,
+    RP_NNUE_OB_LUT,
     RP_NNUE_QA,
     RP_NNUE_QB,
     RP_NNUE_SCALE,
     RP_NNUE_VALID,
+    RP_NNUE_XOR_BK,
+    RP_NNUE_XOR_WK,
     _gs,
     _ob,
     _pb,
@@ -49,6 +77,14 @@ from chess_engine.classical.move import (
     get_to_square,
 )
 from chess_engine.nnue.nnue_simd import (
+    _jit_avx2_dot_both_512,
+    _jit_avx512_1ply_512,
+    _jit_avx512_apply_diff_512,
+    _jit_avx512_apply_diff_screlu_512,
+    _jit_avx512_copy_512,
+    _jit_avx512_dot_both_512,
+    _jit_avx512_dot_half_512,
+    _jit_avx512_fused_1ply_half_512,
     _scalar_add_i16,
     _scalar_copy_i16,
     _scalar_screlu_dot_i16,
@@ -56,12 +92,20 @@ from chess_engine.nnue.nnue_simd import (
     _scalar_sub2_add1_i16,
     _scalar_sub2_add2_i16,
     _simd_add_i16,
+    _simd_apply_diff_rows_generic,
     _simd_copy_i16,
     _simd_screlu_dot_i16,
     _simd_sub1_add1_i16,
     _simd_sub2_add1_i16,
     _simd_sub2_add2_i16,
+    fast_trunc_div_i64,
+    make_fast_div_params,
 )
+
+_STD_DIV_255_M, _STD_DIV_255_S = make_fast_div_params(255)
+_STD_DIV_255_M_U64, _STD_DIV_255_S_U64 = np.uint64(_STD_DIV_255_M), np.uint64(_STD_DIV_255_S)
+_STD_DIV_204_M, _STD_DIV_204_S = make_fast_div_params(204)
+_STD_DIV_204_M_U64, _STD_DIV_204_S_U64 = np.uint64(_STD_DIV_204_M), np.uint64(_STD_DIV_204_S)
 
 NNUE_MAGIC = b"CNNNUE01"
 NNUE_FORMAT_VERSION = 1
@@ -150,6 +194,68 @@ class NNUENetwork:
     sha256: str
     source_path: str = ""
     is_fallback: bool = False
+    kb_hm_map64: np.ndarray = None
+    out_bucket_lut: np.ndarray = None
+    l0w_wk: np.ndarray = None
+    l0w_bk: np.ndarray = None
+    xor_wk: np.ndarray = None
+    xor_bk: np.ndarray = None
+    finny_slots_per_persp: int = 0
+    needs_king_refresh: bool = False
+    l1w_fits_madd16: bool = False
+    is_standard_quant: bool = False
+    div_qa_m: int = 0
+    div_qa_s: int = -1
+    div_qab_m: int = 0
+    div_qab_s: int = -1
+
+    def __post_init__(self) -> None:
+        hm = (int(self.flags) & NNUE_FLAG_HORIZONTAL_MIRROR) != 0
+        self.needs_king_refresh = (int(self.input_buckets) > 1) or hm
+        self.finny_slots_per_persp = (int(self.input_buckets) * (2 if hm else 1)) if self.needs_king_refresh else 0
+        hl = int(self.hidden_size)
+        base_l0w = int(self.l0w.ctypes.data)
+        row_stride_kb = 768 * hl * 2
+        kb_hm = np.zeros(64, dtype=np.uint8)
+        l0w_wk = np.zeros(64, dtype=np.int64)
+        l0w_bk = np.zeros(64, dtype=np.int64)
+        xor_wk = np.zeros(64, dtype=np.uint8)
+        xor_bk = np.zeros(64, dtype=np.uint8)
+        for sq in range(64):
+            kb_w = int(self.kb_map64[sq])
+            if hm:
+                flip = 1 if (sq & 7) > 3 else 0
+                kb_hm[sq] = np.uint8((kb_w << 1) | flip)
+            else:
+                kb_hm[sq] = np.uint8(kb_w)
+            flip_w = 7 if (hm and (sq & 7) > 3) else 0
+            l0w_wk[sq] = np.int64(base_l0w + kb_w * row_stride_kb)
+            xor_wk[sq] = np.uint8(flip_w)
+            sq_b = sq ^ 56
+            kb_b = int(self.kb_map64[sq_b])
+            flip_b = 7 if (hm and (sq_b & 7) > 3) else 0
+            l0w_bk[sq] = np.int64(base_l0w + kb_b * row_stride_kb)
+            xor_bk[sq] = np.uint8(56 ^ flip_b)
+        self.kb_hm_map64 = np.ascontiguousarray(kb_hm, dtype=np.uint8)
+        self.l0w_wk = np.ascontiguousarray(l0w_wk, dtype=np.int64)
+        self.l0w_bk = np.ascontiguousarray(l0w_bk, dtype=np.int64)
+        self.xor_wk = np.ascontiguousarray(xor_wk, dtype=np.uint8)
+        self.xor_bk = np.ascontiguousarray(xor_bk, dtype=np.uint8)
+
+        ob = int(self.output_buckets)
+        divisor = (32 + ob - 1) // ob
+        ob_lut = np.zeros(65, dtype=np.uint8)
+        for pc in range(65):
+            b = (pc - 2) // divisor if pc > 2 else 0
+            if b >= ob:
+                b = ob - 1
+            ob_lut[pc] = np.uint8(b)
+        self.out_bucket_lut = np.ascontiguousarray(ob_lut, dtype=np.uint8)
+
+        self.l1w_fits_madd16 = (0 < int(self.qa) <= 255) and (int(np.max(np.abs(self.l1w.astype(np.int32)))) <= 128)
+        self.is_standard_quant = (int(self.qa) == DEFAULT_QA and int(self.qb) == DEFAULT_QB and int(self.scale) == DEFAULT_SCALE)
+        self.div_qa_m, self.div_qa_s = make_fast_div_params(int(self.qa))
+        self.div_qab_m, self.div_qab_s = make_fast_div_params(int(self.qa) * int(self.qb))
 
     def summary(self) -> str:
         hm = "hm" if (self.flags & NNUE_FLAG_HORIZONTAL_MIRROR) else "plain"
@@ -513,6 +619,20 @@ def evaluate_numpy_reference(piece_bbs, side_to_move: int, net: NNUENetwork) -> 
     return _trunc_div_py(raw * net.scale, net.qa * net.qb)
 
 
+@intrinsic
+def _stack_i64_64(typingctx):
+    """Allocate a thread-safe 64-element int64 array on the function entry stack (zero NRT/heap)."""
+    sig = _nb_types.int64()
+
+    def codegen(context, builder, sig, args):
+        i64 = _ir.IntType(64)
+        with builder.goto_entry_block():
+            arr_ptr = builder.alloca(i64, size=64, name="nnue_row_ptrs")
+        return builder.ptrtoint(arr_ptr, i64)
+
+    return sig, codegen
+
+
 @numba.njit(cache=True, inline='always')
 def _trunc_div_i64(a, b):
     a64, b64 = np.int64(a), np.int64(b)
@@ -532,77 +652,299 @@ def _nnue_feature_idx(persp, raw_feat, flip_h, kb_off):
 
 
 @numba.njit(cache=True, inline='always')
-def _nnue_persp_setup(pb_ptr, persp, ptrs):
+def _nnue_persp_setup_fast(pb_ptr, persp, ptrs):
+    """Return (l0w_kb_base_ptr, sq_xor) using precomputed king-square LUTs."""
+    flags = int(ptrs[RP_NNUE_FLAGS])
+    if (flags & NNUE_RFLAG_KING_REFRESH) == 0:
+        return ptrs[RP_NNUE_L0W], (0 if persp == 0 else 56)
     piece_bbs = _pb(pb_ptr)
     kbb = piece_bbs[5] if persp == 0 else piece_bbs[11]
     ksq = int(get_lsb_index(kbb)) if kbb else 0
-    ksq_o = ksq if persp == 0 else (ksq ^ 56)
-    flags = int(ptrs[RP_NNUE_FLAGS])
-    flip_h = 7 if ((flags & 1) != 0 and (ksq_o & 7) > 3) else 0
-    kb_map = int_to_ptr(ptrs[RP_NNUE_KBMAP], np.uint8)
-    kb_off = int(kb_map[ksq_o]) * 768
-    return flip_h, kb_off, (flags & 2) != 0
+    if persp == 0:
+        return int_to_ptr(ptrs[RP_NNUE_L0W_WK], np.int64)[ksq], int(int_to_ptr(ptrs[RP_NNUE_XOR_WK], np.uint8)[ksq])
+    return int_to_ptr(ptrs[RP_NNUE_L0W_BK], np.int64)[ksq], int(int_to_ptr(ptrs[RP_NNUE_XOR_BK], np.uint8)[ksq])
+
+
+@numba.njit(cache=True, inline='always')
+def _feat_row_ptr(l0w_kb, persp, raw_feat, sq_xor, row_bytes):
+    if persp == 0:
+        return l0w_kb + np.int64(raw_feat ^ sq_xor) * row_bytes
+    swapped = (raw_feat + 384) if raw_feat < 384 else (raw_feat - 384)
+    return l0w_kb + np.int64(swapped ^ sq_xor) * row_bytes
+
+
+@numba.njit(cache=True, inline='always')
+def _decode_dirty_u64(entry):
+    """Decode an 8-byte packed NnueDirtyEntry uint64 into (n_rem, n_add, rem0, rem1, add0, add1, kflags)."""
+    e = np.uint64(entry)
+    move = np.uint16(e & np.uint64(0xFFFF))
+    piece12 = np.int64((e >> np.uint64(16)) & np.uint64(0xFF))
+    cap_u8 = np.int64((e >> np.uint64(24)) & np.uint64(0xFF))
+    cpt = np.int64(-1) if cap_u8 == np.int64(0xFF) else cap_u8
+    kflags = np.int64((e >> np.uint64(32)) & np.uint64(0xFF))
+    from_sq = np.int64(get_from_square(move))
+    to_sq = np.int64(get_to_square(move))
+    flag = np.int64(get_special_move_flag(move))
+    base = piece12 << np.int64(6)
+    side_before = np.int64(1) if piece12 >= np.int64(6) else np.int64(0)
+    opp_base0 = np.int64(0) if side_before == np.int64(1) else np.int64(384)
+    n_rem = np.int64(1)
+    n_add = np.int64(1)
+    rem0 = base + from_sq
+    rem1 = np.int64(0)
+    add0 = base + to_sq
+    add1 = np.int64(0)
+    if flag == np.int64(0):
+        if cpt >= np.int64(0):
+            n_rem = np.int64(2)
+            rem1 = opp_base0 + (cpt << np.int64(6)) + to_sq
+    elif flag == np.int64(SPECIAL_MOVE_FLAG_PROMOTION):
+        promo_pt = np.int64(get_promotion_piece(move)) + np.int64(1)
+        own_base0 = np.int64(384) if side_before == np.int64(1) else np.int64(0)
+        rem0 = own_base0 + from_sq
+        add0 = own_base0 + (promo_pt << np.int64(6)) + to_sq
+        if cpt >= np.int64(0):
+            n_rem = np.int64(2)
+            rem1 = opp_base0 + (cpt << np.int64(6)) + to_sq
+    elif flag == np.int64(SPECIAL_MOVE_FLAG_EN_PASSANT):
+        cap_pawn_sq = to_sq + (np.int64(8) if side_before == np.int64(1) else np.int64(-8))
+        n_rem = np.int64(2)
+        rem1 = opp_base0 + cap_pawn_sq
+    elif flag == np.int64(SPECIAL_MOVE_FLAG_CASTLING):
+        ks = to_sq > from_sq
+        r_from = (np.int64(63) if ks else np.int64(56)) if side_before == np.int64(1) else (np.int64(7) if ks else np.int64(0))
+        r_to = (np.int64(61) if ks else np.int64(59)) if side_before == np.int64(1) else (np.int64(5) if ks else np.int64(3))
+        r_base = (np.int64(384) if side_before == np.int64(1) else np.int64(0)) + np.int64(3 << 6)
+        n_rem = np.int64(2)
+        n_add = np.int64(2)
+        rem1 = r_base + r_from
+        add1 = r_base + r_to
+    return n_rem, n_add, rem0, rem1, add0, add1, kflags
 
 
 @numba.njit(cache=True, inline='always')
 def nnue_record_move_dirty_raw(gs_ptr, move, moved_pt, cap_pt, ply, ctx_ptr):
-    """Record minimal raw piece-square diffs into nnue_dirty[ply + 1] and invalidate accumulator."""
+    """Record an 8-byte packed move diff with same-(kb,hm) king-bucket skip and invalidate ply+1."""
     ptrs = _ptrs(ctx_ptr)
-    game_state = _gs(gs_ptr)
-    side_before = int(1 - game_state[0])
-    opp_side = int(game_state[0])
-    from_sq = int(get_from_square(move))
-    to_sq = int(get_to_square(move))
-    flag = int(get_special_move_flag(move))
+    side_before = 1 - int(_gs(gs_ptr)[0])
     mpt = int(moved_pt)
     cpt = int(cap_pt)
-    d = int_to_ptr(ptrs[RP_NNUE_DIRTY] + np.int64(ply + 1) * np.int64(16), np.int16)
-
-    n_rem = np.int16(1)
-    n_add = np.int16(1)
-    rem0 = np.int16((side_before * 6 + mpt) * 64 + from_sq)
-    rem1 = np.int16(0)
-    add0 = np.int16((side_before * 6 + mpt) * 64 + to_sq)
-    add1 = np.int16(0)
-
-    if flag == 0:
-        if cpt != -1:
-            n_rem = np.int16(2)
-            rem1 = np.int16((opp_side * 6 + cpt) * 64 + to_sq)
-    elif flag == SPECIAL_MOVE_FLAG_PROMOTION:
-        promo_pt = int(get_promotion_piece(move)) + 1
-        rem0 = np.int16((side_before * 6) * 64 + from_sq)
-        add0 = np.int16((side_before * 6 + promo_pt) * 64 + to_sq)
-        if cpt != -1:
-            n_rem = np.int16(2)
-            rem1 = np.int16((opp_side * 6 + cpt) * 64 + to_sq)
-    elif flag == SPECIAL_MOVE_FLAG_EN_PASSANT:
-        cap_pawn_sq = to_sq + (8 if side_before == 1 else -8)
-        n_rem = np.int16(2)
-        rem1 = np.int16((opp_side * 6) * 64 + cap_pawn_sq)
-    elif flag == SPECIAL_MOVE_FLAG_CASTLING:
-        ks = to_sq > from_sq
-        r_from = (7 if ks else 0) if side_before == 0 else (63 if ks else 56)
-        r_to = (5 if ks else 3) if side_before == 0 else (61 if ks else 59)
-        n_rem = np.int16(2)
-        n_add = np.int16(2)
-        rem1 = np.int16((side_before * 6 + 3) * 64 + r_from)
-        add1 = np.int16((side_before * 6 + 3) * 64 + r_to)
-
-    kflags = np.int16((1 if side_before == 0 else 2) if mpt == 5 else 0)
-    d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7] = n_rem, n_add, rem0, rem1, add0, add1, kflags, np.int16(0)
+    kflags = 0
+    if mpt == 5 and (int(ptrs[RP_NNUE_FLAGS]) & NNUE_RFLAG_KING_REFRESH) != 0:
+        from_sq = np.int64(get_from_square(move))
+        to_sq = np.int64(get_to_square(move))
+        f_o = from_sq if side_before == 0 else (from_sq ^ np.int64(56))
+        t_o = to_sq if side_before == 0 else (to_sq ^ np.int64(56))
+        kb_hm = int_to_ptr(ptrs[RP_NNUE_KBHM], np.uint8)
+        if kb_hm[f_o] != kb_hm[t_o]:
+            kflags = 1 if side_before == 0 else 2
+    piece12 = side_before * 6 + mpt
+    cap_u8 = 0xFF if cpt < 0 else (cpt & 0xFF)
+    packed = (
+        np.uint64(np.uint16(move))
+        | (np.uint64(piece12) << np.uint64(16))
+        | (np.uint64(cap_u8) << np.uint64(24))
+        | (np.uint64(kflags) << np.uint64(32))
+    )
+    int_to_ptr(ptrs[RP_NNUE_DIRTY], np.uint64)[ply + 1] = packed
     int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)[ply + 1] = np.uint8(0)
 
 
 @numba.njit(cache=True, inline='always')
 def nnue_record_null_dirty_raw(ply, ctx_ptr):
-    """Record a null-move copy marker into nnue_dirty[ply + 1] and invalidate accumulator."""
+    """Record a null-move alias marker into nnue_dirty[ply + 1] and invalidate accumulator."""
     ptrs = _ptrs(ctx_ptr)
-    d = int_to_ptr(ptrs[RP_NNUE_DIRTY] + np.int64(ply + 1) * np.int64(16), np.int16)
-    d[0] = np.int16(0)
-    d[1] = np.int16(0)
-    d[6] = np.int16(NNUE_DIRTY_NULL_FLAG)
+    int_to_ptr(ptrs[RP_NNUE_DIRTY], np.uint64)[ply + 1] = np.uint64(NNUE_DIRTY_NULL_FLAG) << np.uint64(32)
     int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)[ply + 1] = np.uint8(0)
+
+
+@numba.njit(cache=True, inline='always')
+def _copy_vec_i16(dst_ptr, src_ptr, hl, isa_tier):
+    if hl == 512 and isa_tier >= NNUE_ISA_AVX512:
+        _jit_avx512_copy_512(dst_ptr, src_ptr)
+    elif isa_tier >= NNUE_ISA_AVX2:
+        _simd_copy_i16(dst_ptr, src_ptr, hl)
+    else:
+        _scalar_copy_i16(dst_ptr, src_ptr, hl)
+
+
+@numba.njit(cache=True, inline='always')
+def _apply_1ply_vec_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, n_rem, n_add, hl, isa_tier):
+    if hl == 512 and isa_tier >= NNUE_ISA_AVX512:
+        _jit_avx512_1ply_512(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, n_rem, n_add)
+    elif n_rem == 1 and n_add == 1:
+        if isa_tier >= NNUE_ISA_AVX2:
+            _simd_sub1_add1_i16(dst_ptr, src_ptr, r0_ptr, a0_ptr, hl)
+        else:
+            _scalar_sub1_add1_i16(dst_ptr, src_ptr, r0_ptr, a0_ptr, hl)
+    elif n_rem == 2 and n_add == 1:
+        if isa_tier >= NNUE_ISA_AVX2:
+            _simd_sub2_add1_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, hl)
+        else:
+            _scalar_sub2_add1_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, hl)
+    else:
+        if isa_tier >= NNUE_ISA_AVX2:
+            _simd_sub2_add2_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, hl)
+        else:
+            _scalar_sub2_add2_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, hl)
+
+
+@numba.njit(cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
+def _finny_refresh_impl(pb_ptr, ply, persp, ptrs, w_ptr, do_screlu):
+    """Finny-cached (or l0b) perspective refresh with optional fused AVX-512 SCReLU dot."""
+    hl = np.int64(ptrs[RP_NNUE_HL])
+    row_bytes = hl * np.int64(2)
+    flags = int(ptrs[RP_NNUE_FLAGS])
+    use_simd = (flags & NNUE_RFLAG_SIMD) != 0
+    isa_tier = ((flags & NNUE_RFLAG_ISA_MASK) >> NNUE_RFLAG_ISA_SHIFT) if use_simd else 0
+    needs_kr = (flags & NNUE_RFLAG_KING_REFRESH) != 0
+    can_avx512_screlu = do_screlu and hl == 512 and isa_tier >= NNUE_ISA_AVX512 and (flags & NNUE_RFLAG_MADD16) != 0 and int(ptrs[RP_NNUE_QA]) == 255
+    use_vnni = isa_tier == NNUE_ISA_AVX512VNNI
+
+    dst_ptr = ptrs[RP_NNUE_ACC] + np.int64(int(ply) * 2 + int(persp)) * row_bytes
+    l0b_ptr = ptrs[RP_NNUE_L0B]
+    piece_bbs = _pb(pb_ptr)
+    n_active = 0
+    for pi in range(12):
+        n_active += int(count_bits(piece_bbs[pi]))
+
+    l0w_kb, sq_xor = _nnue_persp_setup_fast(pb_ptr, persp, ptrs)
+    valid = int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)
+    acc_slot = int_to_ptr(ptrs[RP_NNUE_ACC_SLOT], np.uint8)
+    mask = np.uint8(1 << int(persp))
+    dot = np.int64(0)
+
+    if (not needs_kr) or n_active > 32:
+        if hl == 512 and isa_tier >= NNUE_ISA_AVX512 and n_active <= 32:
+            buf_p = _stack_i64_64()
+            add_arr = int_to_ptr(buf_p + np.int64(256), np.int64)
+            n_add = 0
+            for p_idx in range(12):
+                bb = piece_bbs[p_idx]
+                if not bb:
+                    continue
+                p_chan = p_idx if persp == 0 else ((p_idx + 6) if p_idx < 6 else (p_idx - 6))
+                p_base = p_chan * 64
+                while bb:
+                    sq = int(get_lsb_index(bb))
+                    add_arr[n_add] = l0w_kb + np.int64(p_base + (sq ^ sq_xor)) * row_bytes
+                    n_add += 1
+                    bb &= bb - np.uint64(1)
+            if can_avx512_screlu:
+                dot = _jit_avx512_apply_diff_screlu_512(dst_ptr, np.int64(0), False, l0b_ptr, buf_p, np.int64(0), buf_p + np.int64(256), np.int64(n_add), w_ptr, use_vnni)
+            else:
+                _jit_avx512_apply_diff_512(dst_ptr, np.int64(0), False, l0b_ptr, buf_p, np.int64(0), buf_p + np.int64(256), np.int64(n_add))
+        else:
+            if use_simd:
+                _simd_copy_i16(dst_ptr, l0b_ptr, hl)
+            else:
+                _scalar_copy_i16(dst_ptr, l0b_ptr, hl)
+            for p_idx in range(12):
+                bb = piece_bbs[p_idx]
+                if not bb:
+                    continue
+                p_chan = p_idx if persp == 0 else ((p_idx + 6) if p_idx < 6 else (p_idx - 6))
+                p_base = p_chan * 64
+                while bb:
+                    sq = int(get_lsb_index(bb))
+                    rp = l0w_kb + np.int64(p_base + (sq ^ sq_xor)) * row_bytes
+                    if use_simd:
+                        _simd_add_i16(dst_ptr, rp, hl)
+                    else:
+                        _scalar_add_i16(dst_ptr, rp, hl)
+                    bb &= bb - np.uint64(1)
+        acc_slot[int(ply) * 2 + int(persp)] = np.uint8(ply)
+        valid[ply] = np.uint8(valid[ply] | mask)
+        return dot, can_avx512_screlu and (n_active <= 32)
+
+    # Finny cache lookup keyed by (persp, kb_hm)
+    kbb = piece_bbs[5] if persp == 0 else piece_bbs[11]
+    ksq = np.int64(get_lsb_index(kbb)) if kbb else np.int64(0)
+    ksq_o = ksq if persp == 0 else (ksq ^ np.int64(56))
+    kb_hm = int_to_ptr(ptrs[RP_NNUE_KBHM], np.uint8)
+    slot = int(persp) * int(ptrs[RP_NNUE_FINNY_SLOTS]) + int(kb_hm[ksq_o])
+    f_acc_ptr = ptrs[RP_NNUE_FINNY_ACC] + np.int64(slot) * row_bytes
+    f_pcs = int_to_ptr(ptrs[RP_NNUE_FINNY_PCS] + np.int64(slot) * np.int64(96), np.uint64)
+
+    buf_p = _stack_i64_64()
+    rem_arr = int_to_ptr(buf_p, np.int64)
+    add_arr = int_to_ptr(buf_p + np.int64(256), np.int64)
+    n_rem = 0
+    n_add = 0
+    rebuild = False
+    for p_idx in range(12):
+        old_bb = f_pcs[p_idx]
+        new_bb = piece_bbs[p_idx]
+        diff = old_bb ^ new_bb
+        if not diff:
+            continue
+        if n_rem + n_add + int(count_bits(diff)) >= n_active:
+            rebuild = True
+            break
+        p_chan = p_idx if persp == 0 else ((p_idx + 6) if p_idx < 6 else (p_idx - 6))
+        p_base = p_chan * 64
+        r = diff & old_bb
+        while r:
+            sq = int(get_lsb_index(r))
+            rem_arr[n_rem] = l0w_kb + np.int64(p_base + (sq ^ sq_xor)) * row_bytes
+            n_rem += 1
+            r &= r - np.uint64(1)
+        a = diff & new_bb
+        while a:
+            sq = int(get_lsb_index(a))
+            add_arr[n_add] = l0w_kb + np.int64(p_base + (sq ^ sq_xor)) * row_bytes
+            n_add += 1
+            a &= a - np.uint64(1)
+
+    fused_done = False
+    if (not rebuild) and n_rem == 0 and n_add == 0:
+        _copy_vec_i16(dst_ptr, f_acc_ptr, hl, isa_tier)
+        if can_avx512_screlu:
+            dot = _jit_avx512_dot_half_512(f_acc_ptr, w_ptr, np.int64(255), use_vnni)
+            fused_done = True
+    else:
+        if rebuild:
+            n_rem = 0
+            n_add = 0
+            for p_idx in range(12):
+                bb = piece_bbs[p_idx]
+                if not bb:
+                    continue
+                p_chan = p_idx if persp == 0 else ((p_idx + 6) if p_idx < 6 else (p_idx - 6))
+                p_base = p_chan * 64
+                while bb:
+                    sq = int(get_lsb_index(bb))
+                    add_arr[n_add] = l0w_kb + np.int64(p_base + (sq ^ sq_xor)) * row_bytes
+                    n_add += 1
+                    bb &= bb - np.uint64(1)
+            base_in = l0b_ptr
+        else:
+            base_in = f_acc_ptr
+
+        if hl == 512 and isa_tier >= NNUE_ISA_AVX512:
+            if can_avx512_screlu:
+                dot = _jit_avx512_apply_diff_screlu_512(dst_ptr, f_acc_ptr, True, base_in, buf_p, np.int64(n_rem), buf_p + np.int64(256), np.int64(n_add), w_ptr, use_vnni)
+                fused_done = True
+            else:
+                _jit_avx512_apply_diff_512(dst_ptr, f_acc_ptr, True, base_in, buf_p, np.int64(n_rem), buf_p + np.int64(256), np.int64(n_add))
+        elif isa_tier >= NNUE_ISA_AVX2:
+            _simd_apply_diff_rows_generic(dst_ptr, f_acc_ptr, True, base_in, buf_p, np.int64(n_rem), buf_p + np.int64(256), np.int64(n_add), hl)
+        else:
+            _scalar_copy_i16(dst_ptr, base_in, hl)
+            dst_i16 = int_to_ptr(dst_ptr, np.int16)
+            for f in range(n_rem):
+                rp = int_to_ptr(rem_arr[f], np.int16)
+                for i in range(hl):
+                    dst_i16[i] = np.int16(dst_i16[i] - rp[i])
+            for f in range(n_add):
+                _scalar_add_i16(dst_ptr, add_arr[f], hl)
+            _scalar_copy_i16(f_acc_ptr, dst_ptr, hl)
+        for p_idx in range(12):
+            f_pcs[p_idx] = piece_bbs[p_idx]
+
+    acc_slot[int(ply) * 2 + int(persp)] = np.uint8(ply)
+    valid[ply] = np.uint8(valid[ply] | mask)
+    return dot, fused_done
 
 
 _REFRESH_ARGS = (numba.int64, numba.int32, numba.int32, numba.int64)
@@ -611,35 +953,8 @@ _call_refresh_persp_sym = make_direct_sym_caller("nnue_fn_refresh_persp", numba.
 
 @njit_sig(numba.void(*_REFRESH_ARGS), fn_sym="nnue_fn_refresh_persp", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
 def _nnue_refresh_perspective_raw(pb_ptr, ply, persp, ctx_ptr):
-    """Full refresh of one perspective accumulator at ply."""
-    ptrs = _ptrs(ctx_ptr)
-    hl = np.int64(ptrs[RP_NNUE_HL])
-    row_bytes = hl * np.int64(2)
-    l0w_base = ptrs[RP_NNUE_L0W]
-    l0b_ptr = ptrs[RP_NNUE_L0B]
-    dst_ptr = ptrs[RP_NNUE_ACC] + np.int64(int(ply) * 2 + int(persp)) * row_bytes
-    flip_h, kb_off, use_simd = _nnue_persp_setup(pb_ptr, int(persp), ptrs)
-
-    if use_simd:
-        _simd_copy_i16(dst_ptr, l0b_ptr, hl)
-    else:
-        _scalar_copy_i16(dst_ptr, l0b_ptr, hl)
-
-    piece_bbs = _pb(pb_ptr)
-    for p_idx in range(12):
-        bb = piece_bbs[p_idx]
-        while bb:
-            sq = int(get_lsb_index(bb))
-            feat = _nnue_feature_idx(int(persp), p_idx * 64 + sq, flip_h, kb_off)
-            row_ptr = l0w_base + np.int64(feat) * row_bytes
-            if use_simd:
-                _simd_add_i16(dst_ptr, row_ptr, hl)
-            else:
-                _scalar_add_i16(dst_ptr, row_ptr, hl)
-            bb &= bb - np.uint64(1)
-
-    valid = int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)
-    valid[ply] = np.uint8(valid[ply] | np.uint8(1 << int(persp)))
+    """Full (Finny-cached) refresh of one perspective accumulator at ply."""
+    _finny_refresh_impl(pb_ptr, int(ply), int(persp), _ptrs(ctx_ptr), np.int64(0), False)
 
 
 _INIT_ROOT_ARGS = (numba.int64, numba.int64)
@@ -648,12 +963,116 @@ _call_init_root_sym = make_direct_sym_caller("nnue_fn_init_root", numba.void, _I
 
 @njit_sig(numba.void(*_INIT_ROOT_ARGS), fn_sym="nnue_fn_init_root", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
 def nnue_init_root_raw(pb_ptr, ctx_ptr):
-    """Initialize both perspectives of the root accumulator (ply=0) cleanly."""
+    """Initialize both perspectives of the root accumulator (ply=0) cleanly via Finny cache."""
     ptrs = _ptrs(ctx_ptr)
     valid = int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)
+    acc_slot = int_to_ptr(ptrs[RP_NNUE_ACC_SLOT], np.uint8)
     valid[0] = np.uint8(0)
-    _call_refresh_persp_sym(pb_ptr, np.int32(0), np.int32(0), ctx_ptr)
-    _call_refresh_persp_sym(pb_ptr, np.int32(0), np.int32(1), ctx_ptr)
+    acc_slot[0] = np.uint8(0)
+    acc_slot[1] = np.uint8(0)
+    _finny_refresh_impl(pb_ptr, 0, 0, ptrs, np.int64(0), False)
+    _finny_refresh_impl(pb_ptr, 0, 1, ptrs, np.int64(0), False)
+
+
+@numba.njit(cache=True, inline='always')
+def _ensure_one_persp_inline(pb_ptr, ply_i, persp, ptrs, w_ptr, try_fuse_screlu):
+    """Ensure perspective `persp` at `ply_i`; optionally fuse final op into SCReLU dot.
+
+    Returns (acc_ptr, dot64, fused_done).
+    """
+    hl = np.int64(ptrs[RP_NNUE_HL])
+    row_bytes = hl * np.int64(2)
+    acc_base = ptrs[RP_NNUE_ACC]
+    valid = int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)
+    acc_slot = int_to_ptr(ptrs[RP_NNUE_ACC_SLOT], np.uint8)
+    dirty_u64 = int_to_ptr(ptrs[RP_NNUE_DIRTY], np.uint64)
+    flags = int(ptrs[RP_NNUE_FLAGS])
+    use_simd = (flags & NNUE_RFLAG_SIMD) != 0
+    isa_tier = ((flags & NNUE_RFLAG_ISA_MASK) >> NNUE_RFLAG_ISA_SHIFT) if use_simd else 0
+    needs_kr = (flags & NNUE_RFLAG_KING_REFRESH) != 0
+    can_fuse = try_fuse_screlu and hl == 512 and isa_tier >= NNUE_ISA_AVX512 and (flags & NNUE_RFLAG_MADD16) != 0 and int(ptrs[RP_NNUE_QA]) == 255
+    use_vnni = isa_tier == NNUE_ISA_AVX512VNNI
+
+    mask = 1 << persp
+    if (int(valid[ply_i]) & mask) != 0:
+        slot = int(acc_slot[ply_i * 2 + persp])
+        return acc_base + np.int64(slot * 2 + persp) * row_bytes, np.int64(0), False
+
+    # Fast 1-ply null-move alias
+    if ply_i > 0 and (int(valid[ply_i - 1]) & mask) != 0:
+        e_top = dirty_u64[ply_i]
+        kf_top = int((e_top >> np.uint64(32)) & np.uint64(0xFF))
+        if (kf_top & NNUE_DIRTY_NULL_FLAG) != 0:
+            src_slot = acc_slot[(ply_i - 1) * 2 + persp]
+            acc_slot[ply_i * 2 + persp] = src_slot
+            valid[ply_i] = np.uint8(valid[ply_i] | np.uint8(mask))
+            return acc_base + np.int64(int(src_slot) * 2 + persp) * row_bytes, np.int64(0), False
+        if (not needs_kr) or ((kf_top & mask) == 0):
+            # Fast 1-ply incremental (fused directly into SCReLU when eligible!)
+            l0w_kb, sq_xor = _nnue_persp_setup_fast(pb_ptr, persp, ptrs)
+            n_rem, n_add, rem0, rem1, add0, add1, _ = _decode_dirty_u64(e_top)
+            src_slot = int(acc_slot[(ply_i - 1) * 2 + persp])
+            src_ptr = acc_base + np.int64(src_slot * 2 + persp) * row_bytes
+            dst_ptr = acc_base + np.int64(ply_i * 2 + persp) * row_bytes
+            r0_ptr = _feat_row_ptr(l0w_kb, persp, rem0, sq_xor, row_bytes)
+            a0_ptr = _feat_row_ptr(l0w_kb, persp, add0, sq_xor, row_bytes)
+            r1_ptr = _feat_row_ptr(l0w_kb, persp, rem1, sq_xor, row_bytes) if n_rem == 2 else np.int64(0)
+            a1_ptr = _feat_row_ptr(l0w_kb, persp, add1, sq_xor, row_bytes) if n_add == 2 else np.int64(0)
+            if can_fuse:
+                dot = _jit_avx512_fused_1ply_half_512(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, n_rem, n_add, w_ptr, use_vnni)
+                acc_slot[ply_i * 2 + persp] = np.uint8(ply_i)
+                valid[ply_i] = np.uint8(valid[ply_i] | np.uint8(mask))
+                return dst_ptr, dot, True
+            _apply_1ply_vec_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, n_rem, n_add, hl, isa_tier)
+            acc_slot[ply_i * 2 + persp] = np.uint8(ply_i)
+            valid[ply_i] = np.uint8(valid[ply_i] | np.uint8(mask))
+            return dst_ptr, np.int64(0), False
+
+    # General walk-back to find clean ancestor or king-bucket change
+    clean = ply_i - 1
+    must_refresh = False
+    while clean >= 0 and (int(valid[clean]) & mask) == 0:
+        if needs_kr:
+            kf_c = int((dirty_u64[clean] >> np.uint64(32)) & np.uint64(0xFF))
+            if (kf_c & mask) != 0:
+                must_refresh = True
+                break
+        clean -= 1
+    if (not must_refresh) and needs_kr and clean >= 0:
+        kf_t = int((dirty_u64[ply_i] >> np.uint64(32)) & np.uint64(0xFF))
+        if (kf_t & mask) != 0:
+            must_refresh = True
+
+    if must_refresh or clean < 0:
+        dot, fused_done = _finny_refresh_impl(pb_ptr, ply_i, persp, ptrs, w_ptr, can_fuse)
+        return acc_base + np.int64(ply_i * 2 + persp) * row_bytes, dot, fused_done
+
+    l0w_kb, sq_xor = _nnue_persp_setup_fast(pb_ptr, persp, ptrs)
+    for p in range(clean + 1, ply_i + 1):
+        ep = dirty_u64[p]
+        kf_p = int((ep >> np.uint64(32)) & np.uint64(0xFF))
+        if (kf_p & NNUE_DIRTY_NULL_FLAG) != 0:
+            acc_slot[p * 2 + persp] = acc_slot[(p - 1) * 2 + persp]
+        else:
+            n_rem, n_add, rem0, rem1, add0, add1, _ = _decode_dirty_u64(ep)
+            src_slot = int(acc_slot[(p - 1) * 2 + persp])
+            src_ptr = acc_base + np.int64(src_slot * 2 + persp) * row_bytes
+            dst_ptr = acc_base + np.int64(p * 2 + persp) * row_bytes
+            r0_ptr = _feat_row_ptr(l0w_kb, persp, rem0, sq_xor, row_bytes)
+            a0_ptr = _feat_row_ptr(l0w_kb, persp, add0, sq_xor, row_bytes)
+            r1_ptr = _feat_row_ptr(l0w_kb, persp, rem1, sq_xor, row_bytes) if n_rem == 2 else np.int64(0)
+            a1_ptr = _feat_row_ptr(l0w_kb, persp, add1, sq_xor, row_bytes) if n_add == 2 else np.int64(0)
+            if p == ply_i and can_fuse:
+                dot = _jit_avx512_fused_1ply_half_512(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, n_rem, n_add, w_ptr, use_vnni)
+                acc_slot[p * 2 + persp] = np.uint8(p)
+                valid[p] = np.uint8(valid[p] | np.uint8(mask))
+                return dst_ptr, dot, True
+            _apply_1ply_vec_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, n_rem, n_add, hl, isa_tier)
+            acc_slot[p * 2 + persp] = np.uint8(p)
+        valid[p] = np.uint8(valid[p] | np.uint8(mask))
+
+    slot_end = int(acc_slot[ply_i * 2 + persp])
+    return acc_base + np.int64(slot_end * 2 + persp) * row_bytes, np.int64(0), False
 
 
 _ENSURE_ARGS = (numba.int64, numba.int32, numba.int64)
@@ -662,121 +1081,102 @@ _call_ensure_acc_sym = make_direct_sym_caller("nnue_fn_ensure_acc", numba.void, 
 
 @njit_sig(numba.void(*_ENSURE_ARGS), fn_sym="nnue_fn_ensure_acc", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
 def _nnue_ensure_accumulators_raw(pb_ptr, ply, ctx_ptr):
-    """Materialize dirty lazy accumulator entries up to ply (full refresh on king-bucket/mirror change)."""
+    """Materialize dirty lazy accumulator entries up to ply (Finny + zero-copy null aliasing)."""
     ptrs = _ptrs(ctx_ptr)
-    valid = int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)
     ply_i = int(ply)
-    v_cur = int(valid[ply_i])
-    if v_cur == 3:
+    if int(int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)[ply_i]) == 3:
         return
-
-    hl = np.int64(ptrs[RP_NNUE_HL])
-    row_bytes = hl * np.int64(2)
-    l0w_base = ptrs[RP_NNUE_L0W]
-    acc_base = ptrs[RP_NNUE_ACC]
-    dirty_base = ptrs[RP_NNUE_DIRTY]
-    needs_king_refresh = (int(ptrs[RP_NNUE_KB]) > 1) or ((int(ptrs[RP_NNUE_FLAGS]) & 1) != 0)
-
-    for persp in range(2):
-        mask = 1 << persp
-        if (v_cur & mask) != 0:
-            continue
-        clean = ply_i - 1
-        must_refresh = False
-        while clean >= 0 and (int(valid[clean]) & mask) == 0:
-            if needs_king_refresh:
-                d_chk = int_to_ptr(dirty_base + np.int64(clean) * np.int64(16), np.int16)
-                if (int(d_chk[6]) & mask) != 0:
-                    must_refresh = True
-                    break
-            clean -= 1
-        if (not must_refresh) and needs_king_refresh and clean >= 0:
-            # Check ply_i itself as well (clean loop above skipped ply_i).
-            d_top = int_to_ptr(dirty_base + np.int64(ply_i) * np.int64(16), np.int16)
-            if (int(d_top[6]) & mask) != 0:
-                must_refresh = True
-        if must_refresh or clean < 0:
-            _call_refresh_persp_sym(pb_ptr, np.int32(ply_i), np.int32(persp), ctx_ptr)
-            continue
-
-        flip_h, kb_off, use_simd = _nnue_persp_setup(pb_ptr, persp, ptrs)
-        for p in range(clean + 1, ply_i + 1):
-            d = int_to_ptr(dirty_base + np.int64(p) * np.int64(16), np.int16)
-            src_ptr = acc_base + np.int64((p - 1) * 2 + persp) * row_bytes
-            dst_ptr = acc_base + np.int64(p * 2 + persp) * row_bytes
-            if (int(d[6]) & NNUE_DIRTY_NULL_FLAG) != 0:
-                if use_simd:
-                    _simd_copy_i16(dst_ptr, src_ptr, hl)
-                else:
-                    _scalar_copy_i16(dst_ptr, src_ptr, hl)
-            else:
-                n_rem = int(d[0])
-                n_add = int(d[1])
-                r0_ptr = l0w_base + np.int64(_nnue_feature_idx(persp, int(d[2]), flip_h, kb_off)) * row_bytes
-                a0_ptr = l0w_base + np.int64(_nnue_feature_idx(persp, int(d[4]), flip_h, kb_off)) * row_bytes
-                if n_rem == 1 and n_add == 1:
-                    if use_simd:
-                        _simd_sub1_add1_i16(dst_ptr, src_ptr, r0_ptr, a0_ptr, hl)
-                    else:
-                        _scalar_sub1_add1_i16(dst_ptr, src_ptr, r0_ptr, a0_ptr, hl)
-                elif n_rem == 2 and n_add == 1:
-                    r1_ptr = l0w_base + np.int64(_nnue_feature_idx(persp, int(d[3]), flip_h, kb_off)) * row_bytes
-                    if use_simd:
-                        _simd_sub2_add1_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, hl)
-                    else:
-                        _scalar_sub2_add1_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, hl)
-                elif n_rem == 2 and n_add == 2:
-                    r1_ptr = l0w_base + np.int64(_nnue_feature_idx(persp, int(d[3]), flip_h, kb_off)) * row_bytes
-                    a1_ptr = l0w_base + np.int64(_nnue_feature_idx(persp, int(d[5]), flip_h, kb_off)) * row_bytes
-                    if use_simd:
-                        _simd_sub2_add2_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, hl)
-                    else:
-                        _scalar_sub2_add2_i16(dst_ptr, src_ptr, r0_ptr, r1_ptr, a0_ptr, a1_ptr, hl)
-                else:
-                    _call_refresh_persp_sym(pb_ptr, np.int32(p), np.int32(persp), ctx_ptr)
-                    continue
-            valid[p] = np.uint8(valid[p] | np.uint8(mask))
+    _ensure_one_persp_inline(pb_ptr, ply_i, 0, ptrs, np.int64(0), False)
+    _ensure_one_persp_inline(pb_ptr, ply_i, 1, ptrs, np.int64(0), False)
 
 
 _FORWARD_ARGS = (numba.int64, numba.int64, numba.int64, numba.int32, numba.int64)
 _call_nnue_forward_sym = make_direct_sym_caller("nnue_fn_forward", numba.int32, _FORWARD_ARGS)
 
 
-@njit_sig(numba.int32(*_FORWARD_ARGS), fn_sym="nnue_fn_forward", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
-def nnue_forward_raw(pb_ptr, ob_ptr, gs_ptr, ply, ctx_ptr):
-    """Ensure lazy accumulators and execute quantized SCReLU forward returning centipawns (stm-relative)."""
-    _call_ensure_acc_sym(pb_ptr, np.int32(ply), ctx_ptr)
+@numba.njit(cache=True, inline='always')
+def _nnue_forward_inline(pb_ptr, ob_ptr, gs_ptr, ply, ctx_ptr):
+    """Fused lazy accumulator ensure + quantized SCReLU forward returning centipawns (0 hot idiv)."""
     ptrs = _ptrs(ctx_ptr)
-    game_state = _gs(gs_ptr)
-    stm = int(game_state[0])
+    ply_i = int(ply)
+    stm = int(_gs(gs_ptr)[0])
     ntm = stm ^ 1
     hl = np.int64(ptrs[RP_NNUE_HL])
-    ob = int(ptrs[RP_NNUE_OB])
+    flags = int(ptrs[RP_NNUE_FLAGS])
+    use_simd = (flags & NNUE_RFLAG_SIMD) != 0
+    isa_tier = ((flags & NNUE_RFLAG_ISA_MASK) >> NNUE_RFLAG_ISA_SHIFT) if use_simd else 0
+    madd16 = (flags & NNUE_RFLAG_MADD16) != 0
+    std_quant = (flags & NNUE_RFLAG_STD_QUANT) != 0
     qa = np.int64(ptrs[RP_NNUE_QA])
-    qb = np.int64(ptrs[RP_NNUE_QB])
-    scale = np.int64(ptrs[RP_NNUE_SCALE])
-    use_simd = (int(ptrs[RP_NNUE_FLAGS]) & 2) != 0
 
     piece_count = int(count_bits(_ob(ob_ptr)[2]))
-    divisor = (32 + ob - 1) // ob
-    bucket = (piece_count - 2) // divisor
-    if bucket < 0:
-        bucket = 0
-    elif bucket >= ob:
-        bucket = ob - 1
+    bucket = int(int_to_ptr(ptrs[RP_NNUE_OB_LUT], np.uint8)[piece_count])
 
     row_bytes = hl * np.int64(2)
-    acc_base = ptrs[RP_NNUE_ACC]
-    stm_ptr = acc_base + np.int64(int(ply) * 2 + stm) * row_bytes
-    ntm_ptr = acc_base + np.int64(int(ply) * 2 + ntm) * row_bytes
     w_stm_ptr = ptrs[RP_NNUE_L1W] + np.int64(bucket) * row_bytes * np.int64(2)
     w_ntm_ptr = w_stm_ptr + row_bytes
 
-    if use_simd:
-        dot64 = _simd_screlu_dot_i16(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, hl, qa)
+    valid = int_to_ptr(ptrs[RP_NNUE_VALID], np.uint8)
+    acc_slot = int_to_ptr(ptrs[RP_NNUE_ACC_SLOT], np.uint8)
+    acc_base = ptrs[RP_NNUE_ACC]
+    fast_512_512 = hl == 512 and isa_tier >= NNUE_ISA_AVX512 and madd16
+    use_vnni = isa_tier == NNUE_ISA_AVX512VNNI
+
+    if int(valid[ply_i]) == 3:
+        s_slot = int(acc_slot[ply_i * 2 + stm])
+        n_slot = int(acc_slot[ply_i * 2 + ntm])
+        stm_ptr = acc_base + np.int64(s_slot * 2 + stm) * row_bytes
+        ntm_ptr = acc_base + np.int64(n_slot * 2 + ntm) * row_bytes
+        if fast_512_512:
+            dot64 = _jit_avx512_dot_both_512(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, qa, use_vnni, qa == 255)
+        elif hl == 512 and isa_tier >= NNUE_ISA_AVX2 and madd16:
+            dot64 = _jit_avx2_dot_both_512(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, qa, isa_tier == NNUE_ISA_AVXVNNI, qa == 255)
+        elif use_simd:
+            dot64 = _simd_screlu_dot_i16(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, hl, qa)
+        else:
+            dot64 = _scalar_screlu_dot_i16(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, hl, qa)
+    elif fast_512_512 and qa == 255:
+        stm_ptr, dot_s, fused_s = _ensure_one_persp_inline(pb_ptr, ply_i, stm, ptrs, w_stm_ptr, True)
+        ntm_ptr, dot_n, fused_n = _ensure_one_persp_inline(pb_ptr, ply_i, ntm, ptrs, w_ntm_ptr, True)
+        if fused_s and fused_n:
+            dot64 = dot_s + dot_n
+        elif fused_s:
+            dot64 = dot_s + _jit_avx512_dot_half_512(ntm_ptr, w_ntm_ptr, qa, use_vnni)
+        elif fused_n:
+            dot64 = dot_n + _jit_avx512_dot_half_512(stm_ptr, w_stm_ptr, qa, use_vnni)
+        else:
+            dot64 = _jit_avx512_dot_both_512(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, qa, use_vnni, True)
     else:
-        dot64 = _scalar_screlu_dot_i16(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, hl, qa)
+        stm_ptr, _, _ = _ensure_one_persp_inline(pb_ptr, ply_i, stm, ptrs, np.int64(0), False)
+        ntm_ptr, _, _ = _ensure_one_persp_inline(pb_ptr, ply_i, ntm, ptrs, np.int64(0), False)
+        if fast_512_512:
+            dot64 = _jit_avx512_dot_both_512(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, qa, use_vnni, qa == 255)
+        elif hl == 512 and isa_tier >= NNUE_ISA_AVX2 and madd16:
+            dot64 = _jit_avx2_dot_both_512(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, qa, isa_tier == NNUE_ISA_AVXVNNI, qa == 255)
+        elif use_simd:
+            dot64 = _simd_screlu_dot_i16(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, hl, qa)
+        else:
+            dot64 = _scalar_screlu_dot_i16(stm_ptr, ntm_ptr, w_stm_ptr, w_ntm_ptr, hl, qa)
 
     l1b = int_to_ptr(ptrs[RP_NNUE_L1B], np.int16)
-    raw = _trunc_div_i64(dot64, qa) + np.int64(l1b[bucket])
-    return np.int32(_trunc_div_i64(raw * scale, qa * qb))
+    bias = np.int64(l1b[bucket])
+    if std_quant:
+        raw = fast_trunc_div_i64(dot64, _STD_DIV_255_M_U64, _STD_DIV_255_S_U64) + bias
+        return np.int32(fast_trunc_div_i64(raw * np.int64(5), _STD_DIV_204_M_U64, _STD_DIV_204_S_U64))
+    qa_s = ptrs[RP_NNUE_DIV_QA_S]
+    if qa_s >= 0:
+        raw = fast_trunc_div_i64(dot64, np.uint64(ptrs[RP_NNUE_DIV_QA_M]), np.uint64(qa_s)) + bias
+    else:
+        raw = _trunc_div_i64(dot64, qa) + bias
+    scale = np.int64(ptrs[RP_NNUE_SCALE])
+    qab_s = ptrs[RP_NNUE_DIV_QAB_S]
+    if qab_s >= 0:
+        return np.int32(fast_trunc_div_i64(raw * scale, np.uint64(ptrs[RP_NNUE_DIV_QAB_M]), np.uint64(qab_s)))
+    return np.int32(_trunc_div_i64(raw * scale, qa * np.int64(ptrs[RP_NNUE_QB])))
+
+
+@njit_sig(numba.int32(*_FORWARD_ARGS), fn_sym="nnue_fn_forward", cache=True, nogil=True, boundscheck=False, fastmath=True, inline='never')
+def nnue_forward_raw(pb_ptr, ob_ptr, gs_ptr, ply, ctx_ptr):
+    """Exported nnue_fn_forward entry delegating to inlined _nnue_forward_inline."""
+    return _nnue_forward_inline(pb_ptr, ob_ptr, gs_ptr, ply, ctx_ptr)
+

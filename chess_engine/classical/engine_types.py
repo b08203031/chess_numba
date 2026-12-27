@@ -448,7 +448,7 @@ EVAL_CACHE_MASK = EVAL_CACHE_SIZE - 1
 MAX_NNUE_HL = 1024
 NNUE_ACC_LEN = (MAX_PLY + 4) * 2 * MAX_NNUE_HL
 NNUE_DIRTY_NULL_FLAG = 4
-RAW_PTRS_LEN = 65
+RAW_PTRS_LEN = 79
 RP_TT, RP_TT_LEN, RP_TT_MASK, RP_KILLER, RP_PV, RP_HIST = 0, 1, 2, 3, 4, 5
 RP_NODES_ARR, RP_STOP, RP_GHIST, RP_COUNTER, RP_SS, RP_UNDO = 6, 7, 8, 9, 10, 11
 RP_SCORES, RP_MOVES, RP_QM_TRIED, RP_QP_TRIED, RP_BAD_CAPS, RP_CONT_HIST = 12, 13, 14, 15, 16, 17
@@ -462,6 +462,19 @@ RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP = 49, 50, 51, 
 RP_NNUE_ACC, RP_NNUE_VALID, RP_NNUE_DIRTY = 54, 55, 56
 RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS = 57, 58, 59, 60
 RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE = 61, 62, 63, 64
+RP_NNUE_L0W_WK, RP_NNUE_L0W_BK, RP_NNUE_XOR_WK, RP_NNUE_XOR_BK = 65, 66, 67, 68
+RP_NNUE_KBHM, RP_NNUE_OB_LUT, RP_NNUE_FINNY_ACC, RP_NNUE_FINNY_PCS = 69, 70, 71, 72
+RP_NNUE_ACC_SLOT, RP_NNUE_FINNY_SLOTS = 73, 74
+RP_NNUE_DIV_QA_M, RP_NNUE_DIV_QA_S, RP_NNUE_DIV_QAB_M, RP_NNUE_DIV_QAB_S = 75, 76, 77, 78
+# RP_NNUE_FLAGS bit layout (bits 0..1 preserved for external tests/compat)
+NNUE_RFLAG_HM = 1
+NNUE_RFLAG_SIMD = 2
+NNUE_RFLAG_ISA_SHIFT = 2
+NNUE_RFLAG_ISA_MASK = 0x7 << 2
+NNUE_RFLAG_MADD16 = 1 << 5
+NNUE_RFLAG_STD_QUANT = 1 << 6
+NNUE_RFLAG_KING_REFRESH = 1 << 7
+NNUE_ISA_SCALAR, NNUE_ISA_AVX2, NNUE_ISA_AVXVNNI, NNUE_ISA_AVX512, NNUE_ISA_AVX512VNNI = 0, 1, 2, 3, 4
 ROOT_EXCL_COUNT_IDX = 140
 ROOT_EXCL_MOVES_BYTE_OFF = 141 * 8
 PAWN_HIST_UNINIT = np.int16(-32768)
@@ -838,20 +851,88 @@ def get_context_network(ctx):
     return net
 
 
+_CTX_FINNY_REFS = {}
+
+
+def _ensure_ctx_finny_buffers(ctx, net):
+    """Ensure per-context private Finny cache & acc_slot arrays match net (initialized cleanly)."""
+    addr = int(ctx.raw_ptrs_addr)
+    raw_ptrs = ctx.raw_ptrs
+    slots = int(getattr(net, "finny_slots_per_persp", 0)) if net is not None else 0
+    hl = int(net.hidden_size) if net is not None else 0
+    prev = _CTX_FINNY_REFS.get(addr)
+    if prev is not None:
+        f_acc, f_pcs, acc_slot, p_slots, p_hl, p_l0b_id = prev
+    else:
+        acc_slot = np.zeros((MAX_PLY + 4) * 2, dtype=np.uint8)
+        f_acc = np.zeros(0, dtype=np.int16)
+        f_pcs = np.zeros(0, dtype=np.uint64)
+        p_slots, p_hl, p_l0b_id = 0, 0, None
+    l0b_id = (int(net.l0b.ctypes.data), net.sha256) if net is not None else None
+    if slots > 0 and hl > 0:
+        need_len = 2 * slots * hl
+        need_pcs = 2 * slots * 12
+        if f_acc.size < need_len or p_hl != hl or p_slots != slots:
+            f_acc = np.empty(need_len, dtype=np.int16)
+            f_pcs = np.zeros(need_pcs, dtype=np.uint64)
+            p_l0b_id = None
+        if p_l0b_id != l0b_id:
+            # Initialize every Finny slot to l0b matching empty board (0 bitboards).
+            f_acc.reshape(2 * slots, hl)[:] = net.l0b
+            f_pcs.fill(0)
+        p_slots, p_hl, p_l0b_id = slots, hl, l0b_id
+    else:
+        p_slots, p_hl, p_l0b_id = 0, 0, None
+    _CTX_FINNY_REFS[addr] = (f_acc, f_pcs, acc_slot, p_slots, p_hl, p_l0b_id)
+    raw_ptrs[RP_NNUE_FINNY_ACC] = np.int64(f_acc.ctypes.data) if f_acc.size else np.int64(0)
+    raw_ptrs[RP_NNUE_FINNY_PCS] = np.int64(f_pcs.ctypes.data) if f_pcs.size else np.int64(0)
+    raw_ptrs[RP_NNUE_ACC_SLOT] = np.int64(acc_slot.ctypes.data)
+    raw_ptrs[RP_NNUE_FINNY_SLOTS] = np.int64(slots)
+    acc_slot.fill(0)
+
+
+def _reset_ctx_finny_slots(ctx):
+    """Reset acc_slot aliasing array on search/context reset (Finny stays valid across searches!)."""
+    entry = _CTX_FINNY_REFS.get(int(ctx.raw_ptrs_addr))
+    if entry is not None:
+        entry[2].fill(0)
+
+
 def bind_network_to_context(ctx, net, use_simd=True, enable=True):
-    """Bind an NNUENetwork's contiguous weight buffers into ctx.raw_ptrs in-place (zero recompile)."""
+    """Bind an NNUENetwork's contiguous weight buffers and derived LUTs into ctx.raw_ptrs in-place."""
     if net.hidden_size > MAX_NNUE_HL or (net.hidden_size % 16) != 0:
         raise ValueError(f"Unsupported hidden_size={net.hidden_size} (must be multiple of 16 and <= {MAX_NNUE_HL})")
+    from chess_engine.nnue.nnue_simd import detect_nnue_isa
     raw_ptrs = ctx.raw_ptrs
     raw_ptrs[RP_NNUE_L0W] = np.int64(net.l0w.ctypes.data)
     raw_ptrs[RP_NNUE_L0B] = np.int64(net.l0b.ctypes.data)
     raw_ptrs[RP_NNUE_L1W] = np.int64(net.l1w.ctypes.data)
     raw_ptrs[RP_NNUE_L1B] = np.int64(net.l1b.ctypes.data)
     raw_ptrs[RP_NNUE_KBMAP] = np.int64(net.kb_map64.ctypes.data)
+    raw_ptrs[RP_NNUE_L0W_WK] = np.int64(net.l0w_wk.ctypes.data)
+    raw_ptrs[RP_NNUE_L0W_BK] = np.int64(net.l0w_bk.ctypes.data)
+    raw_ptrs[RP_NNUE_XOR_WK] = np.int64(net.xor_wk.ctypes.data)
+    raw_ptrs[RP_NNUE_XOR_BK] = np.int64(net.xor_bk.ctypes.data)
+    raw_ptrs[RP_NNUE_KBHM] = np.int64(net.kb_hm_map64.ctypes.data)
+    raw_ptrs[RP_NNUE_OB_LUT] = np.int64(net.out_bucket_lut.ctypes.data)
+    raw_ptrs[RP_NNUE_DIV_QA_M] = np.int64(np.uint64(net.div_qa_m).view(np.int64))
+    raw_ptrs[RP_NNUE_DIV_QA_S] = np.int64(net.div_qa_s)
+    raw_ptrs[RP_NNUE_DIV_QAB_M] = np.int64(np.uint64(net.div_qab_m).view(np.int64))
+    raw_ptrs[RP_NNUE_DIV_QAB_S] = np.int64(net.div_qab_s)
     raw_ptrs[RP_NNUE_HL] = np.int64(net.hidden_size)
     raw_ptrs[RP_NNUE_OB] = np.int64(net.output_buckets)
     raw_ptrs[RP_NNUE_KB] = np.int64(net.input_buckets)
-    flags = (int(net.flags) & 1) | (2 if use_simd else 0)
+    isa_tier = detect_nnue_isa() if use_simd else NNUE_ISA_SCALAR
+    flags = int(net.flags) & NNUE_RFLAG_HM
+    if use_simd:
+        flags |= NNUE_RFLAG_SIMD
+        flags |= (isa_tier & 0x7) << NNUE_RFLAG_ISA_SHIFT
+    if net.l1w_fits_madd16:
+        flags |= NNUE_RFLAG_MADD16
+    if net.is_standard_quant:
+        flags |= NNUE_RFLAG_STD_QUANT
+    if net.needs_king_refresh:
+        flags |= NNUE_RFLAG_KING_REFRESH
     raw_ptrs[RP_NNUE_FLAGS] = np.int64(flags)
     raw_ptrs[RP_NNUE_QA] = np.int64(net.qa)
     raw_ptrs[RP_NNUE_QB] = np.int64(net.qb)
@@ -859,6 +940,7 @@ def bind_network_to_context(ctx, net, use_simd=True, enable=True):
     raw_ptrs[RP_NNUE_ACTIVE] = np.int64(1 if enable else 0)
     ctx.nnue_acc_valid.fill(0)
     ctx.nnue_dirty.fill(0)
+    _ensure_ctx_finny_buffers(ctx, net)
     _remember_ctx_net(ctx, net)
     return ctx
 
@@ -870,6 +952,7 @@ def set_context_use_nnue(ctx, enable: bool):
     ctx.raw_ptrs[RP_NNUE_ACTIVE] = np.int64(1 if enable else 0)
     ctx.nnue_acc_valid.fill(0)
     ctx.nnue_dirty.fill(0)
+    _reset_ctx_finny_slots(ctx)
     return ctx
 
 
@@ -962,6 +1045,7 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
         0, 0, 0, 0, 0,
         nnue_acc.ctypes.data, nnue_acc_valid.ctypes.data, nnue_dirty.ctypes.data,
         0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ], dtype=np.int64)
     ctx = SearchContextProxy(
         tt_c, km_c, pv_c, hi_c, np.uint64(0), nodes_searched_array, 0.0, stop_flag, gh_c, np.int32(0), np.uint8(0),
@@ -973,6 +1057,8 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
     )
     if net is not None:
         bind_network_to_context(ctx, net, use_simd=use_simd, enable=True)
+    else:
+        _ensure_ctx_finny_buffers(ctx, None)
     return ctx
 
 
@@ -999,7 +1085,12 @@ def create_smp_helper_context(main_context):
     )
     helper_ctx.eval_weights[:] = main_context.eval_weights[:]
     helper_ctx.tune[:] = main_context.tune[:]
-    for slot in (RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP, RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS, RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE):
+    for slot in (
+        RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP,
+        RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS, RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE,
+        RP_NNUE_L0W_WK, RP_NNUE_L0W_BK, RP_NNUE_XOR_WK, RP_NNUE_XOR_BK, RP_NNUE_KBHM, RP_NNUE_OB_LUT,
+        RP_NNUE_DIV_QA_M, RP_NNUE_DIV_QA_S, RP_NNUE_DIV_QAB_M, RP_NNUE_DIV_QAB_S,
+    ):
         helper_ctx.raw_ptrs[slot] = main_context.raw_ptrs[slot]
     return helper_ctx
 
@@ -1008,6 +1099,7 @@ def reset_search_context(ctx, reset_shared=True):
     """Reset per-game/thread histories, stacks, NNUE dirty flags, and hash tables on ctx (ucinewgame)."""
     for arr in (ctx.killer_moves, ctx.pv_table, ctx.history_table, ctx.butterfly_history, ctx.capture_history, ctx.continuation_correction_history, ctx.counter_moves, ctx.low_ply_history, ctx.last_iteration_pv, ctx.nodes_searched_array, ctx.game_history, ctx.eval_scratch, ctx.node_state, ctx.eval_cache, ctx.nnue_acc_valid, ctx.nnue_dirty):
         arr.fill(0)
+    _reset_ctx_finny_slots(ctx)
     if reset_shared:
         for arr in (ctx.continuation_history, ctx.pawn_correction_history, ctx.minor_correction_history, ctx.non_pawn_correction_history_white, ctx.non_pawn_correction_history_black):
             arr.fill(0)

@@ -43,13 +43,21 @@ def _material_mg_eg(pt, ew):
     return _ld_mg_mat(pt), _ld_eg_mat(pt)
 
 
+from chess_engine.nnue.nnue_simd import fast_trunc_div_i64, make_fast_div_params
+
+_RULE50_DIV_M, _RULE50_DIV_S = make_fast_div_params(199)
+_RULE50_M_U64 = np.uint64(_RULE50_DIV_M)
+_RULE50_S_U64 = np.uint64(_RULE50_DIV_S)
+
+
 @numba.njit(cache=True, inline="always")
 def _apply_rule50_damping(val, rule50):
-    """SF19 smooth linear 50-move damping matching classical/evaluation.py."""
-    r = np.int32(rule50)
-    if r <= np.int32(0):
+    """SF19 smooth linear 50-move damping matching classical/evaluation.py (0 idiv)."""
+    r = np.int64(rule50)
+    if r <= np.int64(0):
         return np.int32(val)
-    return np.int32(val - _trunc_div(np.int32(val) * r, np.int32(199)))
+    v = np.int64(val)
+    return np.int32(v - fast_trunc_div_i64(v * r, _RULE50_M_U64, _RULE50_S_U64))
 
 
 eval_return_type = numba.types.Tuple([numba.int32, numba.uint64, numba.uint64])
