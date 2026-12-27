@@ -2130,3 +2130,36 @@
   * 多維 SPSA 中「**1–3 個真實高排軸被 9–15 個高原雜訊軸稀釋**」會讓整包 `latest` / `omni_peak` 看似平頂甚至負分；改用 **`H1/H2` 同向過濾 + 低方差 `tail50`**，並保持第 6/7 橫排相對斜率一致降溫，才成功釋放殘局通路兵的真實增益（註：因從同一份 20k log 篩選 4 組候選，保守考量贏家詛咒後的真實增益估約 `+5 ~ +10 Elo`；後續 `fishtest_slim14` 等 SPSA 結案時應固定並列檢驗 `h1h2_consistent` 過濾版與整包 `tail50`）。
 
 
+
+---
+
+## 2026-12-27：`fishtest_slim_pruning_hce_mt300` 2 軸殘差（`RFP_BASE_MULT=147`, `NMP_BASE=226`）（⚠️ 依使用者指示併入並同步）
+
+### 1. SPSA 背景（`copy 4.ipynb`，`6,168 / 12,000 pairs`）
+* **設定**：`profile=fishtest_slim_pruning`（6 軸）、`MOVETIME_MS=300`、`R_SCALE=0.25`、`rounding=stochastic`、`mean_score=0.49980 (SE=0.00258, z=-0.08, p=0.9375)`、`penta=[164, 1379, 3086, 1376, 163]`。
+* **訊號**：其餘 4 軸（`FP_MULTIPLIER`, `FP_BASE`, `LMP_SCALE_PERCENT`, `RFP_NO_TT_PENALTY`）皆持平（推翻先前 E155 過剪假象）；僅 2 軸呈 `H1/H2` 同向負漂移：
+  * `RFP_BASE_MULT`: `150 → 147.21`（`t_avg=147.65, drift_z=-2.31, H1=-1.93 / H2=-1.28, q_FDR=0.124`）
+  * `NMP_BASE`: `230 → 226.17`（`t_avg=227.00, drift_z=-1.67, H1=-0.81 / H2=-1.75, q_FDR=0.287`）
+
+### 2. 對戰驗證（C++17 HCE vs `Base_HCE`，`2,000` 局 @ `300ms/move`, `tt=16MB`）
+* **PGN / 報告**：`tournament_analysis/cand_rfp147_nmp226_mt300.pgn`
+* **總體戰績**：**`317W - 1372D - 311L`**（得分 **`50.15%`**, 淨勝 `+6` 局, 和局率 `68.60%`）
+* **Elo 與信賴區間**：**`+1.04 Elo`**, 95% pair-clustered CI **`[-6.79, +8.87]`**（`n=1000` pairs；CI 含 0，統計上未達顯著）
+* **配對結果（W-then-B）**：`DD=466`, `WD=137`, `DL=131`, `DW=90`, `LD=82`, `WL=51`, `LW=21`, `LL=13`, `WW=9`（`first 500 pairs=0.506`, `second 500 pairs=0.497`, Lag-1 ACF `-0.0323`, runs `p=0.4097`）
+* **多視窗 SPRT LLR**（bounds `[-2.944, +2.944]`）：
+  * `SPRT[0, +10]`: **`LLR = -2.4824`**（Continue，接近 reject）
+  * `SPRT[0, +5]`: **`LLR = -0.4574`**（Continue）
+  * `SPRT[-3, +3]`: **`LLR = +0.3925`**（Continue）
+  * `SPRT[-5, 0]`: **`LLR = +1.1115`**（Continue）
+* **搜尋統計**（`96,845` vs `96,872` 步，主統計排除 `#N` 與和棋 `d>=40`）：
+  * Depth: `21.57 vs 21.52` (**`+0.05`**, Welch `t=+2.287, p=0.0222` 顯著)
+  * Nodes: `449,901 vs 449,672` (`+0.1%`, `p=0.575`)｜Time: `301.0 vs 301.0 ms`｜NPS: `1,492,528 vs 1,491,747` (`+0.1%`, `p=0.566`)
+  * 同深度節點比：`d=17..23` 為 `0.998–1.000`
+* **FEN 查重**：`1,000` 組獨立 FEN 各測 1 組換先配對，無重複測試。
+
+### 3. 併入與同步範圍
+* 依使用者明確指示，併入以下 2 個常數：
+  * `RFP_BASE_MULT`: `150` → **`147`**
+  * `NMP_BASE`: `230` → **`226`**
+* 已同步：`chess_engine/classical/constants.py`、`chess_engine/classical_old/constants.py`、`tuner/constants_snapshot.py`、`cpp_engine/src/tables_generated.h`（註：目前 `NNUE_SEARCH_TUNE_OVERRIDES` 未定義此兩軸，故 `DEFAULT_SEARCH_TUNE_NNUE` 亦一併繼承；**未同步** `classical/` 其餘 5 個平行最佳化程式碼檔至 `classical_old/`）。
+* **註記**：`+1.04 Elo`（CI `[-6.79, +8.87]`）在統計上屬於中性偏正／微幅增益且未通過 SPRT H1；後續若有重跑或 NNUE 搜尋調參可再驗證。

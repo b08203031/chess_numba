@@ -154,7 +154,7 @@ class TestSearchParamRegistry(unittest.TestCase):
             random.setstate(old_state)
 
     def test_runtime_mode_defaults_are_explicit_constants(self):
-        self.assertEqual(get_spec("NMP_BASE").default, 230)
+        self.assertEqual(get_spec("NMP_BASE").default, 226)
         self.assertEqual(get_spec("NMP_DEPTH_COEF").default, 12)
         self.assertEqual(get_spec("NMP_IMP_COEF").default, 45)
         self.assertEqual(get_spec("NMP_EVAL_MARGIN_DIV").default, 155)

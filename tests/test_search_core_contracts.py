@@ -529,7 +529,7 @@ class TestSearchCoreContracts(unittest.TestCase):
         constants = (ROOT / 'chess_engine/classical/constants.py').read_text(encoding='utf-8')
         search = (ROOT / 'chess_engine/classical/search.py').read_text(encoding='utf-8')
         self.assertIn('RFP_MAX_DEPTH = 16', constants)
-        self.assertIn('RFP_BASE_MULT = 150', constants)
+        self.assertIn('RFP_BASE_MULT = 147', constants)
         self.assertIn('RFP_NO_TT_PENALTY = -20', constants)
         self.assertIn('RFP_SCORE_BETA_WEIGHT = 412', constants)
 
