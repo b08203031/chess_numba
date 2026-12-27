@@ -89,16 +89,22 @@ def main():
 
     see_vals = [int(C.MG_MATERIAL_VALUES[i]) for i in range(5)] + [20000]
     def_ew = default_eval_weights(C).tolist()
-    def_tune_hce = C.default_search_tune_array().tolist()
-    def_tune_nnue = list(def_tune_hce)
-    nnue_overrides = getattr(C, "NNUE_SEARCH_TUNE_OVERRIDES", None)
-    if isinstance(nnue_overrides, dict) and nnue_overrides:
-        from tune_search.search_param_registry import get_spec
+    if hasattr(C, "default_search_tune_hce_array"):
+        def_tune_hce = C.default_search_tune_hce_array().tolist()
+    else:
+        def_tune_hce = C.default_search_tune_array().tolist()
+    if hasattr(C, "default_search_tune_nnue_array"):
+        def_tune_nnue = C.default_search_tune_nnue_array().tolist()
+    else:
+        def_tune_nnue = list(def_tune_hce)
+        nnue_overrides = getattr(C, "NNUE_SEARCH_TUNE_OVERRIDES", None)
+        if isinstance(nnue_overrides, dict) and nnue_overrides:
+            from tune_search.search_param_registry import get_spec
 
-        for k, v in nnue_overrides.items():
-            spec = get_spec(k)
-            if spec.is_runtime and spec.runtime_index is not None:
-                def_tune_nnue[int(spec.runtime_index)] = int(round(v))
+            for k, v in nnue_overrides.items():
+                spec = get_spec(k)
+                if spec.is_runtime and spec.runtime_index is not None:
+                    def_tune_nnue[int(spec.runtime_index)] = int(round(v))
 
     search_i32_names = [
         "STAGE_TT_MOVE", "STAGE_GEN_CAPTURES", "STAGE_GOOD_CAPTURES", "STAGE_GEN_QUIETS",

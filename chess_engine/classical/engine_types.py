@@ -898,6 +898,44 @@ def _reset_ctx_finny_slots(ctx):
         entry[2].fill(0)
 
 
+_CTX_CUSTOM_TUNE = {}
+
+
+def mark_context_custom_tune(ctx, custom: bool = True):
+    """Record whether ctx.tune has been customized and should ignore eval-mode auto-switching."""
+    _CTX_CUSTOM_TUNE[int(ctx.raw_ptrs_addr)] = bool(custom)
+    return ctx
+
+
+def is_context_custom_tune(ctx) -> bool:
+    """Return True if ctx.tune was explicitly overridden via SearchTune/runtime_apply."""
+    return bool(_CTX_CUSTOM_TUNE.get(int(ctx.raw_ptrs_addr), False))
+
+
+def set_context_search_tune(ctx, tune_arr, custom: bool = True):
+    """Copy a 50-slot search tune vector into ctx.tune and mark custom state."""
+    arr = np.asarray(tune_arr, dtype=np.int32)
+    if arr.shape != ctx.tune.shape:
+        raise ValueError(f"Expected search tune shape {ctx.tune.shape}, got {arr.shape}")
+    ctx.tune[:] = arr
+    _CTX_CUSTOM_TUNE[int(ctx.raw_ptrs_addr)] = bool(custom)
+    return ctx
+
+
+def reset_context_search_tune(ctx):
+    """Clear custom tune flag and restore default HCE/NNUE search tune matching RP_NNUE_ACTIVE."""
+    _CTX_CUSTOM_TUNE[int(ctx.raw_ptrs_addr)] = False
+    use_nnue = bool(int(ctx.raw_ptrs[RP_NNUE_ACTIVE]))
+    ctx.tune[:] = default_search_tune_array(use_nnue=use_nnue)
+    return ctx
+
+
+def _sync_context_default_search_tune(ctx, use_nnue: bool):
+    """Auto-switch ctx.tune to HCE/NNUE defaults when not overridden by custom tuning."""
+    if not _CTX_CUSTOM_TUNE.get(int(ctx.raw_ptrs_addr), False):
+        ctx.tune[:] = default_search_tune_array(use_nnue=bool(use_nnue))
+
+
 def bind_network_to_context(ctx, net, use_simd=True, enable=True):
     """Bind an NNUENetwork's contiguous weight buffers and derived LUTs into ctx.raw_ptrs in-place."""
     if net.hidden_size > MAX_NNUE_HL or (net.hidden_size % 16) != 0:
@@ -938,6 +976,7 @@ def bind_network_to_context(ctx, net, use_simd=True, enable=True):
     raw_ptrs[RP_NNUE_QB] = np.int64(net.qb)
     raw_ptrs[RP_NNUE_SCALE] = np.int64(net.scale)
     raw_ptrs[RP_NNUE_ACTIVE] = np.int64(1 if enable else 0)
+    _sync_context_default_search_tune(ctx, bool(enable))
     ctx.nnue_acc_valid.fill(0)
     ctx.nnue_dirty.fill(0)
     _ensure_ctx_finny_buffers(ctx, net)
@@ -950,6 +989,7 @@ def set_context_use_nnue(ctx, enable: bool):
     if enable and int(ctx.raw_ptrs[RP_NNUE_L0W]) == 0:
         raise ValueError("Cannot enable NNUE on a SearchContext with no network bound")
     ctx.raw_ptrs[RP_NNUE_ACTIVE] = np.int64(1 if enable else 0)
+    _sync_context_default_search_tune(ctx, bool(enable))
     ctx.nnue_acc_valid.fill(0)
     ctx.nnue_dirty.fill(0)
     _reset_ctx_finny_slots(ctx)
@@ -1051,6 +1091,7 @@ def SearchContext(transposition_table, killer_moves, pv_table, history_table, bu
         zero_cont, eval_scratch, node_state, eval_cache, pd_c, tune_c,
         nnue_acc, nnue_acc_valid, nnue_dirty,
     )
+    _CTX_CUSTOM_TUNE[int(ctx.raw_ptrs_addr)] = False
     if net is not None:
         bind_network_to_context(ctx, net, use_simd=use_simd, enable=True)
     else:
@@ -1081,6 +1122,7 @@ def create_smp_helper_context(main_context):
     )
     helper_ctx.eval_weights[:] = main_context.eval_weights[:]
     helper_ctx.tune[:] = main_context.tune[:]
+    _CTX_CUSTOM_TUNE[int(helper_ctx.raw_ptrs_addr)] = is_context_custom_tune(main_context)
     for slot in (
         RP_NNUE_L0W, RP_NNUE_L0B, RP_NNUE_L1W, RP_NNUE_L1B, RP_NNUE_KBMAP,
         RP_NNUE_HL, RP_NNUE_OB, RP_NNUE_KB, RP_NNUE_FLAGS, RP_NNUE_QA, RP_NNUE_QB, RP_NNUE_SCALE, RP_NNUE_ACTIVE,

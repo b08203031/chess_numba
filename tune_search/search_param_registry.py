@@ -59,6 +59,13 @@ class SearchParamSpec:
     def default(self) -> int:
         return int(getattr(C, self.source_name))
 
+    def default_for(self, use_nnue: bool = False) -> int:
+        if use_nnue and self.is_runtime:
+            nnue_defaults = getattr(C, "NNUE_SEARCH_TUNE_DEFAULTS", None)
+            if isinstance(nnue_defaults, dict) and self.name in nnue_defaults:
+                return int(nnue_defaults[self.name])
+        return self.default
+
     @property
     def runtime_index(self) -> Optional[int]:
         if self.runtime_attr is None:
@@ -384,6 +391,25 @@ def validate_registry() -> Tuple[str, ...]:
         errors.append(
             f"registry must exceed runtime slots: {len(SEARCH_PARAM_SPECS)} <= {int(C.TUNE_SIZE)}"
         )
+    nnue_defaults = getattr(C, "NNUE_SEARCH_TUNE_DEFAULTS", None)
+    if nnue_defaults is not None:
+        if not isinstance(nnue_defaults, dict):
+            errors.append("NNUE_SEARCH_TUNE_DEFAULTS must be a dict")
+        else:
+            for key, val in nnue_defaults.items():
+                spec = SEARCH_PARAM_BY_NAME.get(key)
+                if spec is None:
+                    errors.append(f"NNUE_SEARCH_TUNE_DEFAULTS unknown parameter: {key}")
+                elif not spec.is_runtime:
+                    errors.append(f"NNUE_SEARCH_TUNE_DEFAULTS non-runtime parameter: {key}")
+                elif not (spec.minimum <= int(val) <= spec.maximum):
+                    errors.append(
+                        f"NNUE default outside bounds: {key}={val} "
+                        f"not in [{spec.minimum}, {spec.maximum}]"
+                    )
+            for spec in SEARCH_PARAM_SPECS:
+                if spec.is_runtime and spec.name not in nnue_defaults:
+                    errors.append(f"NNUE_SEARCH_TUNE_DEFAULTS missing runtime parameter: {spec.name}")
     return tuple(errors)
 
 
@@ -465,9 +491,13 @@ def resolve_names(
     return tuple(selected)
 
 
-def get_default_params(names: Optional[Sequence[str]] = None) -> Dict[str, int]:
+def get_default_params(
+    names: Optional[Sequence[str]] = None,
+    *,
+    use_nnue: bool = False,
+) -> Dict[str, int]:
     selected = resolve_names(names=names) if names is not None else profile_names("all")
-    return {name: get_spec(name).default for name in selected}
+    return {name: get_spec(name).default_for(use_nnue=use_nnue) for name in selected}
 
 
 def legacy_search_params() -> Dict[str, Tuple[int, int, int, int]]:

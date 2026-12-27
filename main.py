@@ -126,6 +126,7 @@ def uci_loop():
         net_now = get_context_network(global_search_context)
         active_now = bool(int(global_search_context.raw_ptrs[RP_NNUE_ACTIVE]))
         for hc in helper_search_contexts:
+            hc.tune[:] = global_search_context.tune[:]
             if net_now is not None:
                 bind_network_to_context(hc, net_now, enable=active_now)
             else:

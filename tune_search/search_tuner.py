@@ -163,8 +163,17 @@ def _build_inprocess_runner(args, param_names, start_batch=0):
     return _match
 
 
+def _is_nnue_spec_enabled(spec) -> bool:
+    """Return True when --nnue specifies an active network (fallback or path)."""
+    if spec is None:
+        return False
+    return str(spec).strip().lower() not in ("", "off", "none", "<empty>")
+
+
 def _save_state(path: Path, optimizer, *, backend, profile, param_names, args, log_path=None):
     """Atomically checkpoint SPSA state so a long campaign can resume."""
+    nnue_spec = getattr(args, "nnue", None)
+    eval_mode = "nnue" if _is_nnue_spec_enabled(nnue_spec) else "hce"
     path.parent.mkdir(parents=True, exist_ok=True)
     state = {
         "iteration": int(optimizer.iteration),
@@ -172,6 +181,8 @@ def _save_state(path: Path, optimizer, *, backend, profile, param_names, args, l
         "current_params": dict(optimizer.current_params),
         "backend": backend,
         "profile": profile,
+        "eval_mode": eval_mode,
+        "nnue": nnue_spec,
         "params": list(param_names),
         "games": int(args.games),
         "nodes": int(args.nodes),
@@ -260,12 +271,17 @@ def _load_state(
     expected_async_spsa=None,
     expected_movetime_ms=None,
     expected_rounding_mode=None,
+    expected_eval_mode=None,
 ):
     """Restore a compatible state file; never silently mix campaigns."""
     with path.open("r", encoding="utf-8") as handle:
         state = json.load(handle)
     if tuple(state.get("params", ())) != tuple(param_names):
         raise ValueError("checkpoint parameter list differs; choose a new --state path")
+    if expected_eval_mode is not None and state.get("eval_mode", "hce") != expected_eval_mode:
+        raise ValueError(
+            "checkpoint eval_mode differs (hce vs nnue); choose a new --state path"
+        )
     if expected_backend is not None and state.get("spsa_update_mode") != SPSA_UPDATE_MODE:
         raise ValueError(
             "checkpoint uses an older SPSA update scale; choose a new --state path"
@@ -917,6 +933,9 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
     openings = list(openings)
     random.Random(opening_seed).shuffle(openings)
     concurrency = max(1, int(args.concurrency))
+    nnue_spec = getattr(args, "nnue", None)
+    use_nnue = _is_nnue_spec_enabled(nnue_spec)
+    eval_mode = "nnue" if use_nnue else "hce"
 
     log_backend = backend
     spsa_pool = None
@@ -1055,6 +1074,8 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
                         "backend": log_backend,
                         "async_spsa": True,
                         "profile": args.profile,
+                        "eval_mode": eval_mode,
+                        "nnue": nnue_spec,
                         "params": list(param_names),
                         "games": 2,
                         "nodes": int(args.nodes),
@@ -1084,9 +1105,11 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
                     eta_s = (pairs_to_run - done_now) / pairs_per_s if pairs_per_s > 0 else 0.0
                     mean_recent = sum(recent_scores) / len(recent_scores)
                     diffs = {
-                        n: int(optimizer.current_params[n]) - int(optimizer.specs[n].default)
+                        n: int(optimizer.current_params[n])
+                        - int(optimizer.specs[n].default_for(use_nnue=use_nnue))
                         for n in param_names
-                        if int(optimizer.current_params[n]) != int(optimizer.specs[n].default)
+                        if int(optimizer.current_params[n])
+                        != int(optimizer.specs[n].default_for(use_nnue=use_nnue))
                     }
                     top_diffs = dict(
                         sorted(diffs.items(), key=lambda kv: abs(kv[1]), reverse=True)[:5]
@@ -1130,16 +1153,18 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
         ) from exc
 
 
-def _print_registry(profile=None, names=None):
+def _print_registry(profile=None, names=None, *, use_nnue: bool = False):
     """Print a compact registry view without starting any engine process."""
     selected = tuple(names) if names is not None else profile_names(profile or DEFAULT_PROFILE)
     label = "explicit" if names is not None else (profile or DEFAULT_PROFILE)
-    print(f"profile={label} parameters={len(selected)}")
+    mode = "nnue" if use_nnue else "hce"
+    print(f"profile={label} eval_mode={mode} parameters={len(selected)}")
     for name in selected:
         spec = get_spec(name)
         runtime = f"slot={spec.runtime_index}" if spec.is_runtime else "compile-time"
+        default_val = spec.default_for(use_nnue=use_nnue)
         print(
-            f"{name:32s} default={spec.default:6d} "
+            f"{name:32s} default={default_val:6d} "
             f"range=[{spec.minimum:6d},{spec.maximum:6d}] step={spec.step:5d} "
             f"kind={spec.kind:10s} {runtime} group={spec.group}"
         )
@@ -1309,8 +1334,15 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
 
+    use_nnue = _is_nnue_spec_enabled(args.nnue)
+    eval_mode = "nnue" if use_nnue else "hce"
+
     if args.list_params:
-        _print_registry(args.profile, names=param_names if args.params else None)
+        _print_registry(
+            args.profile,
+            names=param_names if args.params else None,
+            use_nnue=use_nnue,
+        )
         return
 
     if not param_names:
@@ -1363,7 +1395,7 @@ def main():
     if float(args.r_scale) <= 0.0:
         parser.error("--r-scale must be positive")
 
-    initial_params = get_default_params(names=param_names)
+    initial_params = get_default_params(names=param_names, use_nnue=use_nnue)
     optimizer = SPSAOptimizer(
         param_names,
         initial_params,
@@ -1395,6 +1427,7 @@ def main():
                 expected_async_spsa=bool(args.async_spsa),
                 expected_movetime_ms=int(args.movetime_ms),
                 expected_rounding_mode=args.rounding,
+                expected_eval_mode=eval_mode,
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(f"cannot resume checkpoint: {exc}")
@@ -1428,6 +1461,8 @@ def main():
             "backend": "cpp_match_worker" if (args.async_spsa and backend == "cpp") else backend,
             "async_spsa": bool(args.async_spsa),
             "profile": args.profile,
+            "eval_mode": eval_mode,
+            "nnue": args.nnue,
             "params": list(param_names),
             "games": int(args.games),
             "nodes": int(args.nodes),
@@ -1498,6 +1533,8 @@ def main():
                 "timestamp": time.time(),
                 "backend": backend,
                 "profile": args.profile,
+                "eval_mode": eval_mode,
+                "nnue": args.nnue,
                 "params": list(param_names),
                 "games": int(args.games),
                 "nodes": int(args.nodes),

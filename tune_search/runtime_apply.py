@@ -42,6 +42,13 @@ def apply_runtime_params(
                 f"{name} is compile-time; restart the engine instead of mutating SearchContext"
             )
         tune[spec.runtime_index] = np.int32(quantizer(name, value))
+    if params and hasattr(search_context, "raw_ptrs_addr"):
+        import sys
+
+        mod = sys.modules.get(type(search_context).__module__)
+        marker = getattr(mod, "mark_context_custom_tune", None) if mod is not None else None
+        if marker is not None:
+            marker(search_context, True)
 
 
 def read_runtime_params(search_context, names=None) -> dict:

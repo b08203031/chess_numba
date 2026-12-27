@@ -108,3 +108,31 @@ python tools/run_search_param_match.py \
 1. **縮小剪枝類 `c_end`（基準值的 `2%–4%`）**：避免固定節點寬鬆端掉深度引發 $O(c_k^2 f'''(\theta))$ 非對稱有限差分偏誤（本次 `FP_MULTIPLIER` `2c_k/def=28.8%`、`RFP_NO_TT_PENALTY` `69.2%` 過寬，把 8 條剪枝軸一起推過戰術懸崖）。
 2. **嚴禁將高度耦合的 `LMR` 與 `FP/RFP/NMP` 混進同一個 SPSA 向量**：拆成 4–6 軸小群組分開調，消除跨軸曲率偏誤與乘數雪崩（`lmr_d × FP_MULTIPLIER`）。
 3. **訓練深度直接對齊驗證時控**：建議使用 `300k–400k nodes` 或 `movetime`，並優先等待 NNUE 就緒後再執行搜尋常數重調。
+
+---
+
+## 6. HCE 與 NNUE 搜尋常數分離（2026-12-27）
+
+* **單一真實來源（SSOT）**：在 [`chess_engine/classical/constants.py`](../chess_engine/classical/constants.py) 中將 50 個 runtime 搜尋槽位拆為兩套完整、彼此隔離的預設表：
+  * **HCE**：模組層常數 + `default_search_tune_hce_array()`（如 `RFP_BASE_MULT=147`、`NMP_BASE=226`）。
+  * **NNUE**：`NNUE_SEARCH_TUNE_DEFAULTS`（完整 50 鍵字典，由 `validate_registry()` 強制檢查 50/50 覆蓋率與邊界）+ `default_search_tune_nnue_array()`（目前保留 `RFP_BASE_MULT=150`、`NMP_BASE=230`）。
+  * **C++ 同步**：`python cpp_engine/tools/export_tables.py --repo .` 會將兩表分別導出為 `DEFAULT_SEARCH_TUNE_HCE[50]` 與 `DEFAULT_SEARCH_TUNE_NNUE[50]`（`cpp_engine/src/tables_generated.h`）。
+* **自動切換與客製覆寫保護**：Numba（`SearchContext`）與 C++（`SearchPool`）在啟用/關閉 NNUE 時都會自動切換至對應的預設搜尋表；若已透過 `SearchTune` / `apply_runtime_params` 手動覆寫參數，則保留客製值直到呼叫 `reset_search_tune` / `reset_context_search_tune`。
+* **SPSA `--nnue` 整合與續跑防呆**：
+  * `search_tuner.py` 依 `--nnue` 是否啟用自動載入對應預設起點（`--list-params` 亦會印出 `eval_mode=hce|nnue`）。
+  * Checkpoint 與 JSONL 皆記錄 `eval_mode`（舊版缺省視為 `hce`）；`--resume` 會拒絕混跑 HCE 與 NNUE checkpoint。
+
+```bash
+# 檢視 HCE 與 NNUE 各自的預設起點
+python -m tune_search.search_tuner --list-params --profile fishtest_slim_pruning
+python -m tune_search.search_tuner --list-params --profile fishtest_slim_pruning --nnue chess_engine/nnue/weights/net.nnue
+
+# NNUE 搜尋參數 SPSA（獨立 --state / --log）
+python -u -m tune_search.search_tuner \
+  --async-spsa --backend cpp --nnue chess_engine/nnue/weights/net.nnue \
+  --profile fishtest_slim_pruning --scale-mode integer --rounding stochastic \
+  --iter 15000 --schedule-iterations 15000 --nodes 0 --movetime-ms 250 \
+  --concurrency 8 --tt-mb 16 --r-scale 0.25 --spsa-a-ratio 0.1 --adjudicate \
+  --state tune_search/states/fishtest_slim_pruning_nnue_mt250.json \
+  --log tune_search/logs/fishtest_slim_pruning_nnue_mt250.jsonl
+```

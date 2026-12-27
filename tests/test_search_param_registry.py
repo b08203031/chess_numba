@@ -11,6 +11,7 @@ from tune_search.search_param_registry import (
     DEFAULT_PROFILE,
     SEARCH_PARAM_BY_NAME,
     SEARCH_PARAM_SPECS,
+    get_default_params,
     get_spec,
     profile_names,
     quantize_integer_value,
@@ -302,6 +303,125 @@ class TestSearchParamRegistry(unittest.TestCase):
                         names,
                         expected_rounding_mode="deterministic",
                     )
+        finally:
+            random.setstate(old_random_state)
+
+    def test_nnue_search_tune_defaults_complete_and_independent(self):
+        self.assertEqual(len(C.NNUE_SEARCH_TUNE_DEFAULTS), int(C.TUNE_SIZE))
+        hce = C.default_search_tune_hce_array()
+        nnue = C.default_search_tune_nnue_array()
+        self.assertEqual(int(hce[C.TUNE_RFP_MULT]), 147)
+        self.assertEqual(int(hce[C.TUNE_NMP_BASE]), 226)
+        self.assertEqual(int(nnue[C.TUNE_RFP_MULT]), 150)
+        self.assertEqual(int(nnue[C.TUNE_NMP_BASE]), 230)
+        self.assertFalse(np.array_equal(hce, nnue))
+        self.assertTrue(np.array_equal(C.default_search_tune_array(use_nnue=False), hce))
+        self.assertTrue(np.array_equal(C.default_search_tune_array(use_nnue=True), nnue))
+        self.assertEqual(
+            get_default_params(("RFP_BASE_MULT", "NMP_BASE"), use_nnue=False),
+            {"RFP_BASE_MULT": 147, "NMP_BASE": 226},
+        )
+        self.assertEqual(
+            get_default_params(("RFP_BASE_MULT", "NMP_BASE"), use_nnue=True),
+            {"RFP_BASE_MULT": 150, "NMP_BASE": 230},
+        )
+
+    def test_search_context_auto_switches_hce_and_nnue_search_tune(self):
+        from chess_engine.classical.engine_types import (
+            bind_network_to_context,
+            create_default_search_context,
+            is_context_custom_tune,
+            reset_context_search_tune,
+            set_context_use_nnue,
+        )
+
+        # Lightweight dummy network buffer set to avoid heavy NNUE JIT compilation.
+        hl = 16
+        net = SimpleNamespace(
+            hidden_size=hl,
+            output_buckets=1,
+            input_buckets=1,
+            flags=0,
+            l0w=np.zeros(hl, dtype=np.int16),
+            l0b=np.zeros(hl, dtype=np.int16),
+            l1w=np.zeros(hl, dtype=np.int16),
+            l1b=np.zeros(1, dtype=np.int32),
+            kb_map64=np.zeros(64, dtype=np.int32),
+            l0w_wk=np.zeros(hl, dtype=np.int16),
+            l0w_bk=np.zeros(hl, dtype=np.int16),
+            xor_wk=np.zeros(hl, dtype=np.int16),
+            xor_bk=np.zeros(hl, dtype=np.int16),
+            kb_hm_map64=np.zeros(64, dtype=np.int32),
+            out_bucket_lut=np.zeros(33, dtype=np.int32),
+            div_qa_m=0,
+            div_qa_s=0,
+            div_qab_m=0,
+            div_qab_s=0,
+            l1w_fits_madd16=False,
+            is_standard_quant=False,
+            needs_king_refresh=False,
+            qa=255,
+            qb=64,
+            scale=400,
+            finny_slots_per_persp=0,
+            sha256="dummy",
+        )
+
+        ctx = create_default_search_context(tt_mb=1)
+        self.assertEqual(int(ctx.tune[C.TUNE_RFP_MULT]), 147)
+        self.assertEqual(int(ctx.tune[C.TUNE_NMP_BASE]), 226)
+        self.assertFalse(is_context_custom_tune(ctx))
+
+        bind_network_to_context(ctx, net, use_simd=False, enable=True)
+        self.assertEqual(int(ctx.tune[C.TUNE_RFP_MULT]), 150)
+        self.assertEqual(int(ctx.tune[C.TUNE_NMP_BASE]), 230)
+
+        set_context_use_nnue(ctx, False)
+        self.assertEqual(int(ctx.tune[C.TUNE_RFP_MULT]), 147)
+        self.assertEqual(int(ctx.tune[C.TUNE_NMP_BASE]), 226)
+
+        apply_runtime_params(ctx, {"RFP_BASE_MULT": 160}, scale_mode="integer")
+        self.assertTrue(is_context_custom_tune(ctx))
+        set_context_use_nnue(ctx, True)
+        self.assertEqual(int(ctx.tune[C.TUNE_RFP_MULT]), 160)
+
+        reset_context_search_tune(ctx)
+        self.assertFalse(is_context_custom_tune(ctx))
+        self.assertEqual(int(ctx.tune[C.TUNE_RFP_MULT]), 150)
+        self.assertEqual(int(ctx.tune[C.TUNE_NMP_BASE]), 230)
+
+    def test_spsa_resume_rejects_hce_nnue_eval_mode_mismatch(self):
+        import json
+
+        names = ("RFP_BASE_MULT", "NMP_BASE")
+        initial_hce = get_default_params(names=names, use_nnue=False)
+        optimizer = SPSAOptimizer(names, initial_hce)
+        args = SimpleNamespace(games=2, nodes=0, movetime_ms=250, concurrency=4, async_spsa=True, nnue=None)
+        old_random_state = random.getstate()
+        try:
+            with TemporaryDirectory() as tmp:
+                state_path = Path(tmp) / "state_hce.json"
+                _save_state(
+                    state_path,
+                    optimizer,
+                    backend="cpp",
+                    profile="explicit",
+                    param_names=names,
+                    args=args,
+                )
+                restored = SPSAOptimizer(names, initial_hce)
+                _load_state(state_path, restored, names, expected_eval_mode="hce")
+                with self.assertRaises(ValueError):
+                    _load_state(state_path, restored, names, expected_eval_mode="nnue")
+
+                # Legacy checkpoints without eval_mode default to "hce".
+                legacy_path = Path(tmp) / "state_legacy.json"
+                data = json.loads(state_path.read_text(encoding="utf-8"))
+                data.pop("eval_mode", None)
+                legacy_path.write_text(json.dumps(data), encoding="utf-8")
+                _load_state(legacy_path, restored, names, expected_eval_mode="hce")
+                with self.assertRaises(ValueError):
+                    _load_state(legacy_path, restored, names, expected_eval_mode="nnue")
         finally:
             random.setstate(old_random_state)
 

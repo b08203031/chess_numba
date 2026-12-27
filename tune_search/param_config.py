@@ -34,9 +34,9 @@ def get_param_names(profile: str = DEFAULT_PROFILE):
     return list(profile_names(profile))
 
 
-def get_default_params(names=None):
+def get_default_params(names=None, *, use_nnue: bool = False):
     """Return defaults for explicit names, or all registry entries."""
-    return _get_default_params(names=names)
+    return _get_default_params(names=names, use_nnue=use_nnue)
 
 
 __all__ = [
