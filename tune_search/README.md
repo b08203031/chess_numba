@@ -121,6 +121,8 @@ python tools/run_search_param_match.py \
 * **SPSA `--nnue` 整合與續跑防呆**：
   * `search_tuner.py` 依 `--nnue` 是否啟用自動載入對應預設起點（`--list-params` 亦會印出 `eval_mode=hce|nnue`）。
   * Checkpoint 與 JSONL 皆記錄 `eval_mode`（舊版缺省視為 `hce`）；`--resume` 會拒絕混跑 HCE 與 NNUE checkpoint。
+  * 新增 Wave 3 靜態評估邊界組 **`fishtest_nnue_margins`**（6 軸：`RAZORING_COEFF`, `DELTA_PRUNING_MARGIN`, `PROBCUT_MARGIN`, `NMP_EVAL_MARGIN_DIV`, `SINGULAR_MARGIN_BASE`, `RFP_SCORE_BETA_WEIGHT`），並將 `RFP_BASE_MULT` 下界放寬為 `70`（`[70, 230]`）以因應 NNUE 較乾淨的評估。
+  * 專用 NNUE Colab 執行檔見 [`fishtest_nnue_spsa_colab_runner.ipynb`](fishtest_nnue_spsa_colab_runner.ipynb)（3-Wave 路線圖 + `h1h2_consistent_candidate.json` 匯出 + `tools/tournament.py` NNUE vs NNUE 驗證）。
 
 ```bash
 # 檢視 HCE 與 NNUE 各自的預設起點

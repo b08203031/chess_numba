@@ -913,10 +913,45 @@ def _resolve_cpp_backend(cpp_exe_arg: str | None = None) -> Path | None:
     return resolve_cpp_engine_exe(cpp_exe_arg or None)
 
 
+def _load_openings_epd(path: Path | None, limit: int) -> list[str]:
+    """Pure-Python EPD/FEN loader matching inprocess_match.load_openings without importing Numba."""
+    if path is None or not path.exists():
+        for candidate in (
+            ROOT / "data" / "openings.epd",
+            ROOT / "data" / "hist_diag_openings_500.epd",
+            ROOT / "data" / "hist_diag_puzzles_500.epd",
+        ):
+            if candidate.exists():
+                path = candidate
+                break
+    if path is None or not path.exists():
+        return [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+            "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+            "rnbqkbnr/pp1ppppp/2p5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+            "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4",
+        ][:limit]
+
+    fens: list[str] = []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 4:
+            fen = " ".join(parts[:4])
+            if len(parts) >= 6 and parts[4].isdigit():
+                fen = " ".join(parts[:6])
+            fens.append(fen)
+        if limit > 0 and len(fens) >= limit:
+            break
+    return fens or ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"]
+
+
 def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
     """Run Fishtest-style lock-free parallel pair games with immediate SPSA updates."""
-    from tune_search.inprocess_match import load_openings
-
     backend = getattr(args, "resolved_backend", getattr(args, "backend", "inprocess"))
     if backend == "auto":
         backend = "inprocess"
@@ -926,7 +961,7 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
     adjudicate = {} if getattr(args, "adjudicate", False) else None
 
     openings_path = Path(args.openings) if args.openings else (ROOT / "data" / "openings.epd")
-    openings = load_openings(
+    openings = _load_openings_epd(
         openings_path,
         limit=max(500, int(optimizer.total_pairs), int(getattr(args, "openings_limit", 0) or 0)),
     )

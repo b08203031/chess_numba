@@ -122,7 +122,7 @@ def _spec(
 # Runtime-backed axes (one compile; 50 slots in SearchContext.tune[])
 # ---------------------------------------------------------------------------
 _RUNTIME_SPECS = [
-    _spec("RFP_BASE_MULT", "RFP_BASE_MULT", 120, 230, 5, "pruning", runtime_attr="TUNE_RFP_MULT", spsa_r_end=0.8),
+    _spec("RFP_BASE_MULT", "RFP_BASE_MULT", 70, 230, 5, "pruning", runtime_attr="TUNE_RFP_MULT", spsa_r_end=0.8),
     _spec("RAZORING_COEFF", "RAZORING_COEFF", 200, 800, 25, "pruning", runtime_attr="TUNE_RAZOR_COEFF", spsa_r_end=0.8),
     _spec("FP_BASE", "FP_BASE", 100, 240, 6, "pruning", runtime_attr="TUNE_FP_BASE", spsa_r_end=0.8),
     _spec("FP_MULTIPLIER", "FP_MULTIPLIER", 60, 140, 4, "pruning", runtime_attr="TUNE_FP_MULT", spsa_r_end=0.8),
@@ -262,6 +262,7 @@ PROFILE_NAMES = (
     "fishtest_slim14",
     "fishtest_slim_lmr",
     "fishtest_slim_pruning",
+    "fishtest_nnue_margins",
     "see",
     "pruning",
     "nmp",
@@ -325,6 +326,17 @@ FISHTEST_SLIM_PRUNING_PARAMS = (
     "FP_MULTIPLIER",
     "LMP_SCALE_PERCENT",
     "NMP_BASE",
+)
+
+# Wave 3 NNUE static-eval-sensitive margins (disjoint from fishtest_slim14):
+# tunes razoring, QS delta, ProbCut, NMP eval divisor, singular margin, and RFP blend.
+FISHTEST_NNUE_MARGINS_PARAMS = (
+    "RAZORING_COEFF",
+    "DELTA_PRUNING_MARGIN",
+    "PROBCUT_MARGIN",
+    "NMP_EVAL_MARGIN_DIV",
+    "SINGULAR_MARGIN_BASE",
+    "RFP_SCORE_BETA_WEIGHT",
 )
 
 # Curated 14 high-SNR continuous runtime axes (LMR + core pruning + NMP base),
@@ -441,6 +453,8 @@ def profile_names(profile: str = DEFAULT_PROFILE) -> Tuple[str, ...]:
         return FISHTEST_SLIM_LMR_PARAMS
     if key == "fishtest_slim_pruning":
         return FISHTEST_SLIM_PRUNING_PARAMS
+    if key == "fishtest_nnue_margins":
+        return FISHTEST_NNUE_MARGINS_PARAMS
     if key == "see":
         return (
             "PRUNING_CAPTURE_SEE_MARGIN",

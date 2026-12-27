@@ -425,6 +425,106 @@ class TestSearchParamRegistry(unittest.TestCase):
         finally:
             random.setstate(old_random_state)
 
+    def test_nnue_margins_profile_and_rfp_floor(self):
+        margins = profile_names("fishtest_nnue_margins")
+        slim14 = profile_names("fishtest_slim14")
+        self.assertEqual(len(margins), 6)
+        self.assertEqual(set(margins) & set(slim14), set())
+        self.assertTrue(
+            all(get_spec(name).is_runtime and get_spec(name).kind == "continuous" for name in margins)
+        )
+        rfp = get_spec("RFP_BASE_MULT")
+        self.assertEqual(rfp.minimum, 70)
+        self.assertEqual(rfp.step, 5)
+
+    def test_analyze_spsa_log_uses_nnue_code_defaults(self):
+        from tools.analyze_spsa_log import compute_deep_stats, load_and_clean_log
+
+        names = ["RFP_BASE_MULT", "NMP_BASE"]
+        rows = [
+            {
+                "event": "start",
+                "timestamp": 1700000000.0,
+                "backend": "tournament_cpp_worker",
+                "async_spsa": True,
+                "profile": "fishtest_slim_pruning",
+                "eval_mode": "nnue",
+                "nnue": "chess_engine/nnue/weights/net.nnue",
+                "params": names,
+                "nodes": 0,
+                "movetime_ms": 250,
+                "r_scale": 0.35,
+                "schedule_total_batches": 2,
+                "total_pairs": 2,
+                "A": 1.0,
+                "alpha": 0.602,
+                "gamma": 0.101,
+                "start_params": {"RFP_BASE_MULT": 150, "NMP_BASE": 230},
+                "current_params": {"RFP_BASE_MULT": 150, "NMP_BASE": 230},
+            },
+            {
+                "event": "iteration",
+                "timestamp": 1700000005.0,
+                "iteration": 1,
+                "spsa_iteration": 1,
+                "match_pairs": 1,
+                "total_pairs": 2,
+                "games": 2,
+                "eval_mode": "nnue",
+                "params": names,
+                "score_plus": 0.75,
+                "signal": 0.25,
+                "sample_signal": 1.0,
+                "delta": {"RFP_BASE_MULT": 1, "NMP_BASE": -1},
+                "c_k": {"RFP_BASE_MULT": 5.0, "NMP_BASE": 10.0},
+                "a_k": {"RFP_BASE_MULT": 0.1, "NMP_BASE": 0.2},
+                "r_k": {"RFP_BASE_MULT": 0.004, "NMP_BASE": 0.002},
+                "c_end": {"RFP_BASE_MULT": 5.0, "NMP_BASE": 10.0},
+                "r_end": {"RFP_BASE_MULT": 0.0028, "NMP_BASE": 0.0028},
+                "raw_updates": {"RFP_BASE_MULT": 0.02, "NMP_BASE": -0.02},
+                "theta": {"RFP_BASE_MULT": 150.02, "NMP_BASE": 229.98},
+                "updated_params": {"RFP_BASE_MULT": 150, "NMP_BASE": 230},
+                "match": {"games": 2, "pairs": 1, "penta": [0, 0, 0, 1, 0], "opening_idx": 0, "worker_id": 0, "elapsed_s": 5.0},
+            },
+            {
+                "event": "iteration",
+                "timestamp": 1700000010.0,
+                "iteration": 2,
+                "spsa_iteration": 2,
+                "match_pairs": 1,
+                "total_pairs": 2,
+                "games": 2,
+                "eval_mode": "nnue",
+                "params": names,
+                "score_plus": 0.50,
+                "signal": 0.0,
+                "sample_signal": 0.0,
+                "delta": {"RFP_BASE_MULT": -1, "NMP_BASE": 1},
+                "c_k": {"RFP_BASE_MULT": 5.0, "NMP_BASE": 10.0},
+                "a_k": {"RFP_BASE_MULT": 0.1, "NMP_BASE": 0.2},
+                "r_k": {"RFP_BASE_MULT": 0.004, "NMP_BASE": 0.002},
+                "c_end": {"RFP_BASE_MULT": 5.0, "NMP_BASE": 10.0},
+                "r_end": {"RFP_BASE_MULT": 0.0028, "NMP_BASE": 0.0028},
+                "raw_updates": {"RFP_BASE_MULT": 0.0, "NMP_BASE": 0.0},
+                "theta": {"RFP_BASE_MULT": 150.02, "NMP_BASE": 229.98},
+                "updated_params": {"RFP_BASE_MULT": 150, "NMP_BASE": 230},
+                "match": {"games": 2, "pairs": 1, "penta": [0, 0, 1, 0, 0], "opening_idx": 1, "worker_id": 1, "elapsed_s": 5.0},
+            },
+        ]
+        with TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "nnue_log.jsonl"
+            log_path.write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            cleaned = load_and_clean_log(log_path)
+            info = compute_deep_stats(cleaned)
+            self.assertEqual(info["eval_mode"], "nnue")
+            by_name = {r["name"]: r for r in info["param_rows"]}
+            self.assertEqual(by_name["RFP_BASE_MULT"]["code_default"], 150.0)
+            self.assertEqual(by_name["NMP_BASE"]["code_default"], 230.0)
+
 
 if __name__ == "__main__":
     unittest.main()

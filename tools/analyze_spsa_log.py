@@ -258,6 +258,7 @@ def resolve_param_meta(
     start_params: dict[str, Any],
     *,
     block: str | None = None,
+    use_nnue: bool = False,
 ) -> ParamMeta:
     """Resolve parameter spec from HCE or Search registry, anchored on true log t0."""
     spec = None
@@ -276,20 +277,27 @@ def resolve_param_meta(
     first_theta = first_row.get("theta") or first_row.get("updated_params") or {}
     first_raw = first_row.get("raw_updates") or {}
 
+    default_val = None
+    if spec is not None:
+        if source == "search" and hasattr(spec, "default_for"):
+            default_val = float(spec.default_for(use_nnue=use_nnue))
+        else:
+            default_val = float(spec.default)
+
     if name in start_params:
         t0 = float(start_params[name])
     elif name in first_theta and name in first_raw:
         t0 = float(first_theta[name]) - float(first_raw[name])
-    elif spec is not None:
-        t0 = float(spec.default)
+    elif default_val is not None:
+        t0 = default_val
     else:
         t0 = float(first_theta.get(name, 0.0))
 
-    if spec is not None:
+    if spec is not None and default_val is not None:
         return ParamMeta(
             name=name,
             t0=t0,
-            code_default=float(spec.default),
+            code_default=default_val,
             minimum=float(spec.minimum),
             maximum=float(spec.maximum),
             step_c_end=float(spec.step),
@@ -594,9 +602,19 @@ def compute_deep_stats(
 
     names = list(iters[0]["params"])
     D = len(names)
-    start_params = hdr_first.get("current_params") or hdr_first.get("theta") or {}
+    start_params = hdr_first.get("start_params") or hdr_first.get("current_params") or hdr_first.get("theta") or {}
     block_name = hdr_first.get("block") or hdr_last.get("block")
-    metas = {n: resolve_param_meta(n, iters, start_params, block=block_name) for n in names}
+    eval_mode = str(
+        hdr_first.get("eval_mode")
+        or hdr_last.get("eval_mode")
+        or iters[0].get("eval_mode")
+        or "hce"
+    ).strip().lower()
+    use_nnue = eval_mode == "nnue"
+    metas = {
+        n: resolve_param_meta(n, iters, start_params, block=block_name, use_nnue=use_nnue)
+        for n in names
+    }
 
     if rolling_window <= 0:
         rolling_window = max(50, min(1000, max(10, T // 20)))
@@ -971,6 +989,7 @@ def compute_deep_stats(
         "cleaned": cleaned,
         "hdr_first": hdr_first,
         "hdr_last": hdr_last,
+        "eval_mode": eval_mode,
         "names": names,
         "ordered_names": ordered_names,
         "name_to_col": name_to_col,
@@ -1725,7 +1744,7 @@ def format_text_report(
     verdict = info["early_stop_verdict"]
     banner_rule = "=" * 88
     lines = [
-        f"=== Deep SPSA Statistical Analysis: {c['label']} ({hdr.get('block', hdr.get('profile', '?'))}) ===",
+        f"=== Deep SPSA Statistical Analysis: {c['label']} ({hdr.get('block', hdr.get('profile', '?'))}, eval_mode={info.get('eval_mode', 'hce')}) ===",
         banner_rule,
         f"STATUS BANNER : {info['status_banner']}",
         f"Verdict       : {verdict['code']} ({verdict['level'].upper()}) — {verdict['title']}",
