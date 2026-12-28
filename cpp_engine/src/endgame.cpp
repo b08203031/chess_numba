@@ -12,18 +12,18 @@
 namespace {
 
 constexpr int32_t PUSH_TO_EDGES[64] = {
-    100, 90, 80, 70, 70, 80, 90, 100,
-    90,  70, 60, 50, 50, 60, 70, 90,
-    80,  60, 40, 30, 30, 40, 60, 80,
-    70,  50, 30, 20, 20, 30, 50, 70,
-    70,  50, 30, 20, 20, 30, 50, 70,
-    80,  60, 40, 30, 30, 40, 60, 80,
-    90,  70, 60, 50, 50, 60, 70, 90,
-    100, 90, 80, 70, 70, 80, 90, 100,
+    47, 42, 38, 33, 33, 38, 42, 47,
+    42, 33, 28, 23, 23, 28, 33, 42,
+    38, 28, 19, 14, 14, 19, 28, 38,
+    33, 23, 14,  9,  9, 14, 23, 33,
+    33, 23, 14,  9,  9, 14, 23, 33,
+    38, 28, 19, 14, 14, 19, 28, 38,
+    42, 33, 28, 23, 23, 28, 33, 42,
+    47, 42, 38, 33, 33, 38, 42, 47,
 };
 
-constexpr int32_t PUSH_CLOSE[8] = {0, 0, 100, 80, 60, 40, 20, 10};
-constexpr int32_t PUSH_AWAY[8] = {0, 5, 20, 40, 60, 80, 90, 100};
+constexpr int32_t PUSH_CLOSE[8] = {0, 0, 47, 38, 28, 19, 9, 5};
+constexpr int32_t PUSH_AWAY[8] = {0, 2, 9, 19, 28, 38, 42, 47};
 
 constexpr int32_t PUSH_TO_CORNERS[64] = {
     6400, 6080, 5760, 5440, 5120, 4800, 4480, 4160,
@@ -165,11 +165,11 @@ int32_t eval_krkp(int strong_side, const Position& pos, int32_t rook_eg) {
     if (king_in_front || (dist_bk_p >= 3 + (weak_stm ? 1 : 0) && dist_bk_r >= 3)) {
         result = rook_eg - dist_wk_p;
     } else if ((bksq >> 3) <= 2 && dist_bk_p == 1 && (wksq >> 3) >= 3 && dist_wk_p > 2 + (strong_stm ? 1 : 0)) {
-        result = 80 - 8 * dist_wk_p;
+        result = 38 - 4 * dist_wk_p;
     } else {
         const int psq_south = psq >= 8 ? psq - 8 : psq;
-        result = 200 - 8 * (CHEBYSHEV_DIST[wksq][psq_south] - CHEBYSHEV_DIST[bksq][psq_south] -
-                            CHEBYSHEV_DIST[psq][psq & 7]);
+        result = 94 - 4 * (CHEBYSHEV_DIST[wksq][psq_south] - CHEBYSHEV_DIST[bksq][psq_south] -
+                           CHEBYSHEV_DIST[psq][psq & 7]);
     }
     return strong_side == 0 ? result : -result;
 }

@@ -222,7 +222,13 @@ void uci_loop() {
 
         const std::string& cmd = tokens[0];
         if (cmd == "uci") {
+#if defined(USE_HCE_CANDIDATE)
+            std::printf("id name ChessNumbaCpp-Cand\n");
+#elif defined(USE_LEGACY_HCE)
+            std::printf("id name ChessNumbaCpp-Legacy\n");
+#else
             std::printf("id name ChessNumbaCpp\n");
+#endif
             std::printf("id author chess_numba\n");
             std::printf("option name Hash type spin default %d min 1 max 4096\n", gen::TT_SIZE_MB);
             std::printf("option name Threads type spin default 1 min 1 max 64\n");
@@ -231,6 +237,7 @@ void uci_loop() {
             std::printf("option name OwnBook type check default true\n");
             std::printf("option name BookFile type string default polyglot.bin\n");
             std::printf("option name Move Overhead type spin default 10 min 0 max 5000\n");
+            std::printf("option name Contempt type spin default 0 min -100 max 100\n");
             std::printf("option name EvalWeights type string default default\n");
             std::printf("option name SearchTune type string default default\n");
             std::printf("option name UseNNUE type check default false\n");
@@ -304,6 +311,12 @@ void uci_loop() {
             } else if (opt_low == "move overhead" && !opt_val.empty()) {
                 move_overhead_ms = std::max(0, std::min(5000, std::stoi(opt_val)));
                 std::printf("info string Move Overhead set to %d ms\n", move_overhead_ms);
+                std::fflush(stdout);
+            } else if (opt_low == "contempt" && !opt_val.empty()) {
+                stop_and_join(search_thread, pool);
+                const int c = std::max(-100, std::min(100, std::stoi(opt_val)));
+                pool.set_contempt(c);
+                std::printf("info string Contempt set to %d\n", c);
                 std::fflush(stdout);
             } else if (opt_low == "evalweights") {
                 stop_and_join(search_thread, pool);

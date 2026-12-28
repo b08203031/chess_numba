@@ -135,7 +135,7 @@ struct NodeState {
     int8_t side = 0, their_king_sq = 0, checker_cnt = 0;
     bool in_check = false, is_pv = false, cut_node = false;
     bool tt_pv = false, improving = false, is_exclusion = false;
-    bool our_pin_ready = false, their_pin_ready = false, their_check_ready = false;
+    bool our_pin_ready = false, their_pin_ready = false, their_check_ready = false, their_blk_ready = false;
     int32_t tt_score_raw = 0, static_score = 0, raw_static_eval = 0;
     int32_t tt_refined_eval = 0, dissonance = 0, orig_alpha = 0, alpha = 0;
 };
@@ -247,6 +247,7 @@ struct alignas(64) SearchContext {
     EvalContext eval_ctx;
 
     // Cross-thread node publication (cache-line isolated to prevent false sharing)
+    int16_t raw_static_stack[MAX_PLY];
     alignas(64) std::atomic<uint64_t> published_nodes{0};
     const std::atomic<uint64_t>* helper_published[64] = {};
     int helper_published_count = 0;
@@ -301,6 +302,7 @@ struct alignas(64) SearchContext {
             cont_hist_ptrs[i] = nullptr;
             cont_corr_ptrs[i] = nullptr;
         }
+        std::fill_n(raw_static_stack, MAX_PLY, TT_EVAL_NONE);
     }
 
     SearchContext()
@@ -375,6 +377,7 @@ struct alignas(64) SearchContext {
         }
         std::memset(cont_hist_ptrs, 0, sizeof(cont_hist_ptrs));
         std::memset(cont_corr_ptrs, 0, sizeof(cont_corr_ptrs));
+        std::fill_n(raw_static_stack, MAX_PLY, TT_EVAL_NONE);
     }
 
     void reset(bool reset_shared = true) {
@@ -393,6 +396,7 @@ struct alignas(64) SearchContext {
         for (auto& e : search_stack) e = SearchStackEntry{};
         std::memset(cont_hist_ptrs, 0, sizeof(cont_hist_ptrs));
         std::memset(cont_corr_ptrs, 0, sizeof(cont_corr_ptrs));
+        std::fill_n(raw_static_stack, MAX_PLY, TT_EVAL_NONE);
         last_iteration_pv_len = 0;
         root_excluded_count = 0;
         nodes_searched = 0;

@@ -74,11 +74,22 @@ struct EvalContext {
     uint64_t space_recip = 0;
     int32_t space_threshold = 0;
     int32_t init_mg_base = 0;
+    int32_t contempt_mg = 0;
+    int32_t contempt_eg = 0;
 
     EvalContext();
     void refresh_from_ew();
     void reset_ew_defaults();
     void set_eval_weights(const int32_t new_ew[EW_SIZE]);
+    void set_contempt(int root_side, int32_t contempt_cp) {
+        const int32_t mg = (root_side == WHITE) ? contempt_cp : -contempt_cp;
+        const int32_t eg = (root_side == WHITE) ? (contempt_cp / 2) : -(contempt_cp / 2);
+        if (mg != contempt_mg || eg != contempt_eg) {
+            contempt_mg = mg;
+            contempt_eg = eg;
+            eval_cache.clear();
+        }
+    }
     void ensure_tables() {
         pawn_table.ensure_allocated();
         material_table.ensure_allocated();
@@ -102,3 +113,4 @@ struct EvalResult {
 };
 
 EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy = false, bool use_cache = true);
+EvalResult evaluate_for_search(const Position& pos, EvalContext& ctx);

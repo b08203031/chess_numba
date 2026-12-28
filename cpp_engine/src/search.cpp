@@ -314,11 +314,17 @@ inline void ensure_their_check(const Position& pos, NodeState& ns) {
         ns.check_sq[QUEEN] = ns.check_sq[BISHOP] | ns.check_sq[ROOK];
         if (!ns.their_pin_ready) {
             Bitboard& their_pin = ns.side == WHITE ? ns.pinned_b : ns.pinned_w;
-            pinned_and_blockers_for_king(pos, opp, their_pin, ns.blockers_for_their_king);
+            if (!ns.their_blk_ready) {
+                pinned_and_blockers_for_king(pos, opp, their_pin, ns.blockers_for_their_king);
+                ns.their_blk_ready = true;
+            } else {
+                their_pin = pinned_pieces(pos, opp);
+            }
             ns.their_pin_ready = true;
-        } else {
+        } else if (!ns.their_blk_ready) {
             Bitboard pinners_dummy = 0;
             ns.blockers_for_their_king = blockers_for_king(pos, opp, pinners_dummy);
+            ns.their_blk_ready = true;
         }
         ns.their_check_ready = true;
     }
@@ -396,7 +402,8 @@ inline bool qs_see_ge_fast(const Position& pos, int from_sq, int to_sq, Move mov
 
 [[gnu::noinline]] void qs_init_check_info(const Position& pos, int stm, int opp,
                                           Bitboard& their_kbb, Bitboard cs[5], Bitboard& blk_their,
-                                          Bitboard& pinned_w, Bitboard& pinned_b, bool& pin_them_ready) {
+                                          Bitboard& pinned_w, Bitboard& pinned_b,
+                                          bool& pin_them_ready, bool& blk_their_ready) {
     their_kbb = pos.pieces[stm == WHITE ? 11 : 5];
     const int tk_sq = their_kbb ? lsb(their_kbb) : 0;
     cs[PAWN] = PAWN_ATTACKS[stm][tk_sq];
@@ -405,11 +412,17 @@ inline bool qs_see_ge_fast(const Position& pos, int from_sq, int to_sq, Move mov
     cs[ROOK] = rook_attacks(tk_sq, pos.occ[2]);
     cs[QUEEN] = cs[BISHOP] | cs[ROOK];
     if (!pin_them_ready) {
-        pinned_and_blockers_for_king(pos, opp, stm == WHITE ? pinned_b : pinned_w, blk_their);
+        if (!blk_their_ready) {
+            pinned_and_blockers_for_king(pos, opp, stm == WHITE ? pinned_b : pinned_w, blk_their);
+            blk_their_ready = true;
+        } else {
+            (stm == WHITE ? pinned_b : pinned_w) = pinned_pieces(pos, opp);
+        }
         pin_them_ready = true;
-    } else {
+    } else if (!blk_their_ready) {
         Bitboard dummy = 0;
         blk_their = blockers_for_king(pos, opp, dummy);
+        blk_their_ready = true;
     }
 }
 
@@ -433,13 +446,32 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
                     SearchContext& ctx, int ply, Move excluded_move, bool cut_node,
                     ExtMove* moves_row, int8_t in_check_hint = -1);
 
+inline bool can_reuse_null_raw_eval(const Position& pos, const SearchContext& ctx, int ply) {
+    if (ply <= 0 || ctx.search_stack[ply - 1].move != 0) return false;
+    const int16_t parent_raw = ctx.raw_static_stack[ply - 1];
+    if (parent_raw == TT_EVAL_NONE || std::abs(int32_t(parent_raw)) >= gen::VALUE_KNOWN_WIN) return false;
+    return more_than_one(pos.occ[0] ^ pos.pieces[5]) && more_than_one(pos.occ[1] ^ pos.pieces[11]);
+}
+
+inline int32_t flip_null_raw_eval(int16_t parent_raw, int32_t tempo, int halfmove) {
+    int32_t damped_tempo = tempo;
+    if (halfmove > 0) {
+        const int64_t t = tempo;
+        damped_tempo = int32_t(t - (t * halfmove) / gen::EVAL_RULE50_DAMPING_DIV);
+    }
+    int32_t val = -int32_t(parent_raw) + 2 * damped_tempo;
+    if (val >= gen::VALUE_KNOWN_WIN) return gen::VALUE_KNOWN_WIN - 1;
+    if (val <= -gen::VALUE_KNOWN_WIN) return -gen::VALUE_KNOWN_WIN + 1;
+    return val;
+}
+
 template <bool NNUE>
 inline int32_t evaluate_score_for_search(const Position& pos, int ply, SearchContext& ctx) {
     if constexpr (NNUE) {
         return evaluate_nnue_score(pos, ply, ctx.eval_ctx, *ctx.nnue_state);
     } else {
         (void)ply;
-        return evaluate(pos, ctx.eval_ctx, false, true).score;
+        return evaluate_for_search(pos, ctx.eval_ctx).score;
     }
 }
 
@@ -591,7 +623,7 @@ int32_t quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
         return evaluate_score_for_search<NNUE>(pos, ply, ctx);
 
     Bitboard pinned_w = 0, pinned_b = 0;
-    bool pin_us_ready = false, pin_them_ready = false, chk_info_ready = false;
+    bool pin_us_ready = false, pin_them_ready = false, blk_their_ready = false, chk_info_ready = false;
     Bitboard their_kbb = 0, cs[5], blk_their = 0;
 
     int32_t stand_pat = TT_EVAL_NONE;
@@ -600,12 +632,17 @@ int32_t quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
     } else if constexpr (NNUE) {
         stand_pat = evaluate_nnue_score(pos, ply, ctx.eval_ctx, *ctx.nnue_state);
     } else {
-        const EvalResult er = evaluate(pos, ctx.eval_ctx, false, true);
-        stand_pat = er.score;
-        if (er.pinned_w != gen::PINNED_UNCOMPUTED_SENTINEL) {
-            pinned_w = er.pinned_w;
-            pinned_b = er.pinned_b;
-            pin_us_ready = pin_them_ready = true;
+        if (q_ply == 0 && can_reuse_null_raw_eval(pos, ctx, ply)) {
+            stand_pat = flip_null_raw_eval(ctx.raw_static_stack[ply - 1], ctx.eval_ctx.ew[EW_TEMPO_BONUS], hm);
+        } else {
+            const EvalResult er = evaluate_for_search(pos, ctx.eval_ctx);
+            stand_pat = er.score;
+            if (er.pinned_w != gen::PINNED_UNCOMPUTED_SENTINEL) {
+                pinned_w = er.pinned_w & pos.occ[0];
+                pinned_b = er.pinned_b & pos.occ[1];
+                blk_their = (pos.side == WHITE) ? er.pinned_b : er.pinned_w;
+                pin_us_ready = pin_them_ready = blk_their_ready = true;
+            }
         }
     }
 
@@ -750,7 +787,7 @@ int32_t quiescence_search(Position& pos, int32_t alpha, int32_t beta, int ply,
                 } else {
                     if (!chk_info_ready) {
                         qs_init_check_info(pos, stm, opp, their_kbb, cs, blk_their,
-                                           pinned_w, pinned_b, pin_them_ready);
+                                           pinned_w, pinned_b, pin_them_ready, blk_their_ready);
                         chk_info_ready = true;
                     }
                     if (att_type < 0) att_type = pos.mailbox[from_sq];
@@ -1142,7 +1179,7 @@ template <bool SMP>
         if (!is_cap_or_promo && !static_full) {
             raw_static_eval = ctx.nnue_active()
                                   ? evaluate_nnue_score(pos, ply, ctx.eval_ctx, *ctx.nnue_state)
-                                  : evaluate(pos, ctx.eval_ctx, false, true).score;
+                                  : evaluate_for_search(pos, ctx.eval_ctx).score;
             static_score = apply_correction_history<SMP>(pos, ctx, raw_static_eval, ply);
             static_full = true;
         }
@@ -1448,6 +1485,8 @@ template <bool SMP, bool NNUE>
     if (null_sc >= beta && !is_win(null_sc)) {
         if (ctx.nmp_min_ply == 0 && depth >= ctx.tune[TUNE_NMP_VERIFY_DEPTH]) {
             const SearchStackEntry sv0 = ctx.search_stack[ply];
+            [[maybe_unused]] int16_t sv_raw_se = TT_EVAL_NONE;
+            if constexpr (!NNUE) sv_raw_se = ctx.raw_static_stack[ply];
             const int32_t sv_cc1 = ply + 1 < MAX_PLY ? ctx.search_stack[ply + 1].cutoff_cnt : 0;
             const int32_t sv_cc2 = ply + 2 < MAX_PLY ? ctx.search_stack[ply + 2].cutoff_cnt : 0;
             ctx.nmp_min_ply = std::max(1, ply + (3 * std::max(1, depth - nmp_r)) / 4);
@@ -1460,6 +1499,7 @@ template <bool SMP, bool NNUE>
             ctx.search_stack[ply].static_eval = sv0.static_eval;
             ctx.search_stack[ply].tt_hit = sv0.tt_hit;
             ctx.search_stack[ply].tt_pv = sv0.tt_pv;
+            if constexpr (!NNUE) ctx.raw_static_stack[ply] = sv_raw_se;
             if (ply + 1 < MAX_PLY) ctx.search_stack[ply + 1].cutoff_cnt = sv_cc1;
             if (ply + 2 < MAX_PLY) ctx.search_stack[ply + 2].cutoff_cnt = sv_cc2;
             ctx.pv_table[ply][ply] = 0;
@@ -1558,7 +1598,7 @@ template <bool SMP, bool NNUE>
 template <bool SMP, bool NNUE>
 [[gnu::noinline]] bool try_probcut(Position& pos, SearchContext& ctx, int depth, int32_t beta, int ply,
                  Move excluded_move, int probcut_r, int32_t probcut_beta, int32_t static_score,
-                 bool cut_node, bool tt_pv, uint64_t tt_key,
+                 bool cut_node, bool tt_pv, uint64_t tt_key, int16_t raw_se,
                  Bitboard& cached_pw, Bitboard& cached_pb, ExtMove* moves_row,
                  int32_t& val_out) {
     const int pc_cnt = probcut_prepare_captures(pos, ctx, excluded_move, probcut_beta,
@@ -1608,7 +1648,7 @@ template <bool SMP, bool NNUE>
             int32_t ret = pc_sc - (probcut_beta - beta);
             if (is_win(ret) || is_decisive(ret)) ret = beta;
             ctx.tt->store<SMP>(tt_key, std::max(1, depth - probcut_r + 1), score_to_tt(ret, ply),
-                                  TT_EVAL_NONE, TT_FLAG_BETA, pc_m, ctx.tt_generation, tt_pv);
+                                  raw_se, TT_FLAG_BETA, pc_m, ctx.tt_generation, tt_pv);
             val_out = ret;
             return true;
         }
@@ -1625,6 +1665,8 @@ template <bool SMP, bool NNUE>
     const int32_t ex_beta = se_tt_score - int32_t(floor_div_const<gen::SINGULAR_MARGIN_DIV>(int64_t(margin_num) * depth));
 
     const SearchStackEntry sv_ss = ctx.search_stack[ply];
+    [[maybe_unused]] int16_t sv_raw_se = TT_EVAL_NONE;
+    if constexpr (!NNUE) sv_raw_se = ctx.raw_static_stack[ply];
     const int32_t sv_cc1 = ply + 1 < MAX_PLY ? ctx.search_stack[ply + 1].cutoff_cnt : 0;
     const int32_t sv_cc2 = ply + 2 < MAX_PLY ? ctx.search_stack[ply + 2].cutoff_cnt : 0;
     ctx.search_stack[ply].reduction = 0;
@@ -1636,6 +1678,7 @@ template <bool SMP, bool NNUE>
     ctx.search_stack[ply].tt_pv = sv_ss.tt_pv;
     ctx.search_stack[ply].reduction = sv_ss.reduction;
     ctx.search_stack[ply].cutoff_cnt = sv_ss.cutoff_cnt;
+    if constexpr (!NNUE) ctx.raw_static_stack[ply] = sv_raw_se;
     if (ply + 1 < MAX_PLY) ctx.search_stack[ply + 1].cutoff_cnt = sv_cc1;
     if (ply + 2 < MAX_PLY) ctx.search_stack[ply + 2].cutoff_cnt = sv_cc2;
     ctx.pv_table[ply][ply] = 0;
@@ -1762,8 +1805,10 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
                         (tt_flag == TT_FLAG_ALPHA && tt_sc <= alpha) ||
                         (tt_flag == TT_FLAG_BETA && tt_sc >= beta)) {
                         bool run_cut = true;
-                        if (depth >= gen::TT_DEEP_VERIFY_DEPTH && tt_move != 0 && std::abs(tt_sc) < gen::MATE_IN_MAX_PLY)
-                            run_cut = tt_deep_verify<SMP>(pos, ctx, tt_move, ply, beta, tt_ge_beta);
+                        if constexpr (NNUE) {
+                            if (depth >= gen::TT_DEEP_VERIFY_DEPTH && tt_move != 0 && std::abs(tt_sc) < gen::MATE_IN_MAX_PLY)
+                                run_cut = tt_deep_verify<SMP>(pos, ctx, tt_move, ply, beta, tt_ge_beta);
+                        }
                         if (run_cut) {
                             ++ctx.tt_hits;
                             if (tt_flag == TT_FLAG_BETA && tt_sc >= beta && tt_move != 0)
@@ -1789,6 +1834,7 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     int32_t static_score = -gen::INFINITY_SCORE, tt_refined = -gen::INFINITY_SCORE, raw_static = -gen::INFINITY_SCORE;
     bool improving = false, static_full = false;
     Bitboard cached_pw = gen::PINNED_UNCOMPUTED_SENTINEL, cached_pb = gen::PINNED_UNCOMPUTED_SENTINEL;
+    Bitboard cached_their_blk = gen::PINNED_UNCOMPUTED_SENTINEL;
     if (!is_in_check) {
         if (tt_hit && tt_se_raw != TT_EVAL_NONE) {
             raw_static = tt_se_raw;
@@ -1798,13 +1844,24 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
             raw_static = evaluate_nnue_score(pos, ply, ctx.eval_ctx, *ctx.nnue_state);
             static_full = true;
         } else {
-            prefetch_correction_history(pos, ctx, ply);
-            const EvalResult er = evaluate(pos, ctx.eval_ctx, false, true);
-            raw_static = er.score;
-            cached_pw = er.pinned_w;
-            cached_pb = er.pinned_b;
-            static_full = true;
+            if (can_reuse_null_raw_eval(pos, ctx, ply)) {
+                prefetch_correction_history(pos, ctx, ply);
+                raw_static = flip_null_raw_eval(ctx.raw_static_stack[ply - 1], ctx.eval_ctx.ew[EW_TEMPO_BONUS], hm);
+                static_full = true;
+            } else {
+                prefetch_correction_history(pos, ctx, ply);
+                const EvalResult er = evaluate_for_search(pos, ctx.eval_ctx);
+                raw_static = er.score;
+                if (er.pinned_w != gen::PINNED_UNCOMPUTED_SENTINEL) {
+                    cached_pw = er.pinned_w & pos.occ[0];
+                    cached_pb = er.pinned_b & pos.occ[1];
+                    cached_their_blk = (pos.side == WHITE) ? er.pinned_b : er.pinned_w;
+                }
+                static_full = true;
+            }
         }
+        if constexpr (!NNUE)
+            ctx.raw_static_stack[ply] = (std::abs(raw_static) < gen::MATE_IN_MAX_PLY) ? int16_t(raw_static) : TT_EVAL_NONE;
         static_score = tt_refined = apply_correction_history<SMP>(pos, ctx, raw_static, ply);
         if (tt_hit && !is_exclusion) {
             const int32_t tt_adj = value_from_tt(tt_score_raw, ply, hm);
@@ -1823,6 +1880,7 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
         }
     } else {
         ss.static_eval = -gen::INFINITY_SCORE;
+        if constexpr (!NNUE) ctx.raw_static_stack[ply] = TT_EVAL_NONE;
     }
 
     if (!is_in_check && (!PV || ply > 0)) {
@@ -1909,8 +1967,11 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
             }
             if (!skip_pc) {
                 int32_t pc_val = 0;
+                const int16_t pc_raw_se = (!NNUE && static_full && std::abs(raw_static) < gen::MATE_IN_MAX_PLY)
+                                              ? int16_t(raw_static)
+                                              : TT_EVAL_NONE;
                 if (try_probcut<SMP, NNUE>(pos, ctx, depth, beta, ply, excluded_move, probcut_r, pc_beta,
-                                           static_score, cut_node, tt_pv, tt_key, cached_pw, cached_pb,
+                                           static_score, cut_node, tt_pv, tt_key, pc_raw_se, cached_pw, cached_pb,
                                            moves_row, pc_val))
                     return pc_val;
             }
@@ -1948,6 +2009,7 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     ns.pinned_b = pinned_b;
     ns.pawn_key_idx = pawn_key_idx;
     ns.evasion_targets = evasion_targets;
+    ns.blockers_for_their_king = (cached_their_blk != gen::PINNED_UNCOMPUTED_SENTINEL) ? cached_their_blk : 0ULL;
     ns.tt_move = tt_move;
     ns.excluded_move = excluded_move;
     ns.killer_1 = killer_1;
@@ -1977,6 +2039,7 @@ int32_t search_node(Position& pos, int depth, int32_t alpha, int32_t beta,
     ns.our_pin_ready = our_pin_ready;
     ns.their_pin_ready = their_pin_ready;
     ns.their_check_ready = false;
+    ns.their_blk_ready = (cached_their_blk != gen::PINNED_UNCOMPUTED_SENTINEL);
     ns.tt_score_raw = tt_score_raw;
     ns.static_score = static_score;
     ns.raw_static_eval = raw_static;
@@ -3008,6 +3071,14 @@ void SearchPool::reset_search_tune() {
     apply_search_tune_array(default_search_tune());
 }
 
+void SearchPool::set_contempt(int cp) {
+    contempt_cp_ = std::max(-100, std::min(100, cp));
+    if (contempt_cp_ == 0) {
+        main_ctx_->eval_ctx.set_contempt(WHITE, 0);
+        for (auto& w : workers_) w->ctx->eval_ctx.set_contempt(WHITE, 0);
+    }
+}
+
 void SearchPool::sync_nnue_contexts() {
     const bool active = use_nnue_ && nnue_net_ != nullptr;
     main_ctx_->set_nnue(active ? nnue_net_ : nullptr, active);
@@ -3766,6 +3837,13 @@ SearchResult SearchPool::search(Position& pos, const SearchLimits& limits,
     };
     const bool smp = active_helpers > 0 || tt_.is_mt_dirty();
     const bool use_nnue = main_ctx_->nnue_active();
+    if (!use_nnue) {
+        main_ctx_->eval_ctx.set_contempt(pos.side, contempt_cp_);
+        for (auto& w : workers_) w->ctx->eval_ctx.set_contempt(pos.side, contempt_cp_);
+    } else if (main_ctx_->eval_ctx.contempt_mg != 0 || main_ctx_->eval_ctx.contempt_eg != 0) {
+        main_ctx_->eval_ctx.set_contempt(WHITE, 0);
+        for (auto& w : workers_) w->ctx->eval_ctx.set_contempt(WHITE, 0);
+    }
     if (smp) {
         if (use_nnue)
             return run_main_search<true, true>(pos, limits, *main_ctx_, game_history, tt_gen, verbose,

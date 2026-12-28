@@ -81,6 +81,8 @@ public:
     void reset_eval_weights();
     void set_search_tune(const int32_t tune[TUNE_SIZE]);
     void reset_search_tune();
+    void set_contempt(int cp);
+    int contempt() const { return contempt_cp_; }
     const int32_t* eval_weights() const { return active_ew_; }
     const int32_t* search_tune() const { return active_tune_; }
     const int32_t* default_search_tune() const {
@@ -112,5 +114,6 @@ private:
     std::shared_ptr<const NnueNetwork> nnue_net_;
     bool use_nnue_ = false;
     bool custom_search_tune_ = false;
+    int contempt_cp_ = 0;
     int num_threads_ = 1;
 };

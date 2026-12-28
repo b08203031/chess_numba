@@ -439,7 +439,52 @@ Applied across 8 source files under `cpp_engine/src/` (`tt.{h,cpp}`, `nnue.cpp`,
 | `s2_t4_time_500` (`t=4`) | **`1.074×` (+7.39%)** | **`1.262×` (+26.25%)** | `7.55–7.77M` \| `avgD 33.25 → 34.08 (+0.83 ply)` |
 | `s2_t8_time_500` (`t=8`) | **`1.065×` (+6.51%)** | **`1.303×` (+30.32%)** | `12.35–12.46M` \| `avgD 30.70 → 34.00 (+3.30 ply)` |
 
+## Phase 10 — Official C++ HCE v5b Promotion (`+13.29 ± 8.38 Elo`, `SPRT H1✅`, 2026-12-28)
+
+Promoted the original redesigned C++ Classical HCE (**`v5b_90_106_nn20`**) to the **official default C++ HCE baseline** (`chess_cpp.exe`, `src/hce_params_redesign.h` + `src/hce_redesign_eval.h`). Future HCE experiments build against this baseline via `mingw32-make pgo-cand` (`-DUSE_HCE_CANDIDATE`, `src/hce_params_candidate.h` → `chess_cpp_cand.exe`), while legacy Python/Numba 0-cp parity remains verifiable via `mingw32-make legacy` (`-DUSE_LEGACY_HCE` → `chess_cpp_legacy.exe`).
+
+### Architecture & Training Summary (`v5b`)
+- **Full 736 file-asymmetric PST preserved** (Pawn ranks 2–7 + full 64-square asymmetric N/B/R/Q/K) + **28 nonzero original algorithmic feature weights** (`EXTRA_MG_WEIGHTS` 17 + `EXTRA_EG_WEIGHTS` 11 in `src/hce_redesign_eval.h`: unstoppable passer, OCB/rook/queen endgame structure, king-wing open files, connected passers, bad-bishop/pinned-minor terms) + **A3 upgraded endgame scale factors** + **phase taper recalibration** (`MG_TAPER_SCALE = 90`, `EG_TAPER_SCALE = 106`).
+- Total independent numeric HCE params: `1,199` (`+30` / `+2.57%` vs legacy `1,169`). Match-SPSA dynamic terms (`KING_DANGER_*`, `THREAT_*`, `PASSED_PATH_*`, `SPACE_*`, `TEMPO_BONUS`, `IMBALANCE_*`) preserved from baseline during static fit.
+- Trained on `2,455,219` leakage-free positions from `tuner/data/hce/dataset_epd_wdl_20m.npz` (pure WDL + `0.20` `net.nnue` distillation); passed **15/15 sub-buckets** across all three pure-WDL gates (`Holdout Z=-39.85`, `val_pgn Z=-28.58`, `val_zurichess Z=-19.20`).
+- Verification: `STS-v6` (`1,188` pos @ `n50000`) **`79.92% → 81.20%` (`+1.28%`, Best1 `699 → 732` `+33`)**, 7 EPD suites (`452` pos @ `n100000`) **`188/452 → 195/452` (`+7`)**, `500/500` full & lazy mirror symmetry (`max_diff=0`), `suite 5` PASSED.
+
+### Official Acceptance Match (`NewHCE_v5b` vs Legacy `OldHCE`, `n100000`, TT=64 MB)
+PGN: `tournament_analysis/new_vs_old_hce_v5b_n100k.pgn`
+
+| Metric | Result |
+| :--- | :--- |
+| Games / Pairs | **2,458 games** (1,229 color-swapped pairs) |
+| W-D-L (`NewHCE_v5b`) | **537W - 1,478D - 443L** (**51.91%**, `+94` net wins, Draw `60.1%`) |
+| White / Black Split | White `310W-719D-200L` (`54.48%`) \| Black `227W-759D-243L` (`49.35%`) |
+| Pentanomial `[LL, LD, DD/WL, WD, WW]` | **`[35, 263, 548, 339, 44]`** |
+| Elo (pentanomial 95% CI) | **`+13.29 ± 8.38 Elo`** (`[+4.91, +21.67]`, **`LOS = 99.91%`**) |
+| `SPRT[+0, +5]` | **`LLR = +2.964` (`H1 Accepted ✅`)** |
+| `SPRT[+0, +10]` | **`LLR = +4.553` (`H1 Accepted ✅`)** |
+| `SPRT[-5, +0]` / `SPRT[-3, +3]` | **`LLR = +4.337` (`H1✅`)** / **`LLR = +4.381` (`H1✅`)** |
+
+### Reusable Phase-1 & v8 Structural CUDA Tuner (`cpp_engine/tools/hce_cuda_tuner/`)
+- `export_datasets.py`: Leakage-free official `split_dataset_indices` exporter supporting `--exclude-seed` / `--exclude-n` to carve 100% unseen fresh training shards from `tuner/data/hce/dataset_epd_wdl_20m.npz` (`6M` positions exported in ~22s).
+- `extract_features.cpp`: 12-thread AVX2 C++ feature extractor targeting `tuner/data/hce` (extracts `1,123` exact linear features vs official `v5b`: `1,052` core `v5b` + `36` mathematically independent `IMBALANCE_QUADRATIC` lower-triangle + `35` pure static `DEFAULT_EVAL_WEIGHTS` terms, verified `0`-cp mismatch via `--self-check`). Optionally runs per-thread C++ AVX2-VNNI Stage-2 NNUE fixed-node search (`search_nodes`, `search_stride`, e.g. `1,500` nodes → depth ~8–10) to emit quiet-filtered search-distilled labels.
+- `train_phase1_cuda.py` / `run_phase1.py`: Streaming CSR PyTorch CUDA trainer enforcing triple pure-WDL validation gates (15/15 sub-buckets across `Holdout`, `val_pgn`, `val_zurichess`), orthogonal material-neutral constraints on `ΔOURS[pt][P] + ΔTHEIRS[pt][P]`, frequency-adaptive L2 anchoring to official `v5b`, frozen coupled `EW_BLOCKED_STORM`, and direct emission of `cpp_engine/src/hce_params_candidate.h`.
+- `src/hce_v8_structural.h` + `extract_v8_features.cpp` + `train_v8_cuda.py`: Opt-in (`HAS_HCE_V8_STRUCTURAL`, zero impact on official `v5b` / legacy) Tier-1 King-Relative Horizontally-Mirrored Piece-Square Tables (Mini-HalfKP L1 SWAR: `OWN_KPST_P[2][48]`, `ENE_KPST_P[2][48]`, `OWN_KPST_NP[4][64]`, `ENE_KPST_NP[4][64]`, `KING_REL_K[64]`, zero-mean constrained) + Tier-2 compile-time pruned zero-PEXT structural features (`PASS_FREE_SAFE_R6`, `PASS_BLOCKED_R6`, `UNCONTESTED_OUTPOST_N`, `CENTRAL_OUTPOST_B`, `ROOK_ON_WEAK_PAWN`, `EARLY_QUEEN_OUT`, `DOUBLED_ISOLATED`, `BISHOP_PAIR_VS_NO_B`).
+
+### Phase 10b — Post-`v5b` Static Fine-Tuning & Structural Feature Match Log (`n200k`, TT=64 MB vs Official `v5b`)
+
+| Candidate | Scope & Training | `val_pgn` Pure-WDL Gate | `n200k` Match vs Official `v5b` | Pentanomial `[LL,LD,DD/WL,WD,WW]` | Verdict |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `v6_p1only` | `IMBALANCE_QUADRATIC` + static `EW` (2.5M) | `Z ≈ -1.x` | `962g`: `172W-614D-176L` (`49.79%`, `-1.44 ± 13.01 Elo`) | `[13, 112, 242, 94, 20]` | Rejected |
+| `v6_p1joint` | Joint `v5b` + Phase-1 (2.5M + 0-ply NNUE) | `Z ≈ +0.5` | `578g`: `99W-378D-101L` (`49.83%`, `-1.20 ± 15.63 Elo`) | `[5, 66, 152, 58, 8]` | Rejected |
+| `v7b_full_srch` | 5.89M unseen + 407k 1,500n NNUE srch + ortho `[*][P]` | `Z = -1.18` (`dMSE -0.000007`, `1.000×`) | `282g`: `44W-180D-58L` (`47.52%`, `-17.26 ± 24.99 Elo`) | `[9, 29, 75, 23, 5]` | Rejected |
+| `v8b_t1t2_l2e9` | Frozen `v5b` + Tier-1 Mini-HalfKP + 8 pruned Tier-2 (5.89M) | **`Z = -14.01`** (`dMSE -0.000154`, `1.007×`, 15/15 `≤ -2.18`) | **`1,212g`**: `213W-793D-206L` (`50.29%`, **`+2.01 ± 11.56 Elo`**) | `[23, 118, 315, 129, 21]` | Saved as candidate (not promoted) |
+
+*Key empirical findings from Phase 10 / 10b:*
+- **Empirical `val_pgn dMSE → Elo` calibration**: `v5b` vs legacy achieved `dMSE = -0.00113` → `+13.29 Elo` (`~+1.2 Elo` per `-0.00010` `val_pgn` MSE). `v8b` achieved `dMSE = -0.000154` → `+2.01 ± 11.56 Elo` (`1,212` games, matching prediction).
+- **Static linear ceiling on top of `v5b`**: Re-tuning existing linear terms (`v6`/`v7b`) yields negligible `val_pgn` gain (`dMSE ~ -0.000007`) and regresses or ties under search coupling; adding genuine king-relative Mini-HalfKP + pruned positional terms (`v8b`) breaks the regression and yields a clean `+2 Elo` positive shift, but static additive features alone cannot deliver another `+10–20 Elo` jump on top of a well-calibrated SF11-class HCE.
+- **Official baseline remains `v5b` (`chess_cpp.exe`)**; `v8b` remains preserved in `src/hce_v8_structural.h` + `src/hce_params_candidate.h` (`mingw32-make pgo-cand`).
+
 ## Next Steps
 
-- Run formal longer SPRT matches via `tools/tournament.py --cpp` (including `--nnue1`/`--nnue2`, `--cand-json`, and `--pin-pcores`).
+- **High-leverage HCE path 1 (Match-SPSA on `v5b`)**: Run C++ `match-worker` Async SPSA (`tune_eval_match.spsa_match --backend cpp`) directly on `v5b` for (a) re-aligning all 50 search parameters (`LMR`, `RFP`, `Futility`, `ProbCut`, `Aspiration`) to `v5b`, and (b) tuning the 71 non-linear/search-coupled `DEFAULT_EVAL_WEIGHTS` (`KING_DANGER_*`, `THREAT_*`, `PASSED_PATH_*`, `SPACE_*`, `TEMPO_BONUS`).
+- **High-leverage HCE/NNUE path 2 (Search & Correction History)**: Expand SF19-style online Correction History (Minor / Non-Pawn W+B / Continuation CorrHist) and search pruning upgrades to correct static HCE errors dynamically inside the search tree.
 - Continue Stage 2 NNUE training and benchmark updates via `tools/tournament.py`.

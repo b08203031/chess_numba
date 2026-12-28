@@ -9,6 +9,12 @@
 #include "endgame.h"
 #include "profiler.h"
 #include "tables_generated.h"
+#ifdef USE_HCE_REDESIGN
+#include "hce_redesign_eval.h"
+#endif
+#ifdef HAS_HCE_V8_STRUCTURAL
+#include "hce_v8_structural.h"
+#endif
 
 EvalContext::EvalContext() {
     reset_ew_defaults();
@@ -497,7 +503,14 @@ void eval_side_threats(const EvalWork& wk, int32_t& mg_t, int32_t& eg_t) {
 
 template <bool IS_W>
 int32_t eval_side_ks_danger(const EvalWork& wk, int32_t att_c, int32_t p_cnt,
-                            int32_t fa, int32_t fd, int32_t mg_md, int32_t mg_sh, bool k_ndef) {
+                            int32_t fa, int32_t fd, int32_t mg_md, int32_t mg_sh, bool k_ndef
+#ifdef USE_HCE_REDESIGN
+                            , Bitboard& out_all_sc
+#endif
+#ifdef HAS_HCE_V8_STRUCTURAL
+                            , Bitboard& out_q_sc
+#endif
+                            ) {
     const Bitboard* pb = wk.pos.pieces;
     const int32_t* ew = wk.ew;
     constexpr int OFF = IS_W ? 0 : 6;
@@ -533,6 +546,12 @@ int32_t eval_side_ks_danger(const EvalWork& wk, int32_t att_c, int32_t p_cnt,
     const Bitboard n_chk = KNIGHT_ATTACKS[ksq] & e_m.n_att;
     if (n_chk & safe) sc_units += ew[EW_SAFE_CHECK_KNIGHT];
     else unsafe_chk |= n_chk;
+#ifdef USE_HCE_REDESIGN
+    out_all_sc = r_sc | q_sc | b_sc | (n_chk & safe);
+#endif
+#ifdef HAS_HCE_V8_STRUCTURAL
+    out_q_sc = q_sc;
+#endif
 
     const int32_t flank_t = int32_t(floor_div_const<128>(
         floor_div_const<gen::KING_FLANK_ATTACK_DEN>(int64_t(ew[EW_KING_FLANK_ATTACK_NUM]) * fa * fa) * 100));
@@ -619,6 +638,18 @@ inline int32_t finish_tapered_eval(const Position& pos, int32_t phase, int32_t m
     const int32_t w_mm = c1 + c2 + c3 + c4, b_mm = c7 + c8 + c9 + c10;
     const int32_t p_strong = eg_score > 0 ? c0 : c6;
     int32_t eg_t;
+#ifdef USE_HCE_REDESIGN
+    if ((w_mm > 2 || b_mm > 2) && p_strong >= 4 && rule50 <= 12 && (c2 != 1 || c8 != 1)) {
+        eg_t = eg_score;
+    } else {
+        const int32_t sf = hce_redesign::get_redesign_scale_factor(
+            pos, eg_score, c0, c1, c2, c3, c4, c6, c7, c8, c9, c10, w_ksq, b_ksq);
+        eg_t = sf != gen::SCALE_FACTOR_NORMAL ? int32_t((int64_t(eg_score) * sf) / 64) : eg_score;
+    }
+    const int32_t final_sc = int32_t(
+        (int64_t(mg_score) * phase * gen::MG_TAPER_SCALE +
+         int64_t(eg_t) * (gen::MAX_PHASE - phase) * gen::EG_TAPER_SCALE) / (128 * 100));
+#else
     if ((w_mm > 1 || b_mm > 1) && p_strong >= 4 && rule50 <= 12 && (c2 != 1 || c8 != 1)) {
         eg_t = eg_score;
     } else {
@@ -627,6 +658,7 @@ inline int32_t finish_tapered_eval(const Position& pos, int32_t phase, int32_t m
         eg_t = sf != gen::SCALE_FACTOR_NORMAL ? int32_t((int64_t(eg_score) * sf) / 64) : eg_score;
     }
     const int32_t final_sc = int32_t((int64_t(mg_score) * phase + int64_t(eg_t) * (gen::MAX_PHASE - phase)) / 128);
+#endif
     int32_t val = (pos.side == WHITE ? final_sc : -final_sc) + tempo;
     val = apply_rule50_damping(val, rule50);
     if (val >= gen::VALUE_KNOWN_WIN) return gen::VALUE_KNOWN_WIN - 1;
@@ -634,9 +666,8 @@ inline int32_t finish_tapered_eval(const Position& pos, int32_t phase, int32_t m
     return val;
 }
 
-}  // namespace
-
-EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_cache) {
+EvalResult evaluate_core(const Position& pos, EvalContext& ctx, bool lazy, bool use_cache,
+                         int32_t lazy_thr, bool lazy_tempo, bool return_blockers) {
     PROF_SCOPE(PROF_EVAL_TOTAL);
     if (__builtin_expect(!ctx.eval_cache.entries, 0)) ctx.ensure_tables();
     const bool do_cache = (!lazy && use_cache);
@@ -644,7 +675,9 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
         const EvalCacheEntry& ce = ctx.eval_cache.entries[pos.key & EVAL_CACHE_MASK];
         if (ce.valid && ce.key == pos.key && ce.halfmove == uint8_t(pos.halfmove)) {
             PROF_COUNT_HIT(PROF_EVAL_CACHE_HIT);
-            return {ce.score, ce.pinned_w, ce.pinned_b};
+            if (return_blockers || ce.pinned_w == gen::PINNED_UNCOMPUTED_SENTINEL)
+                return {ce.score, ce.pinned_w, ce.pinned_b};
+            return {ce.score, ce.pinned_w & pos.occ[0], ce.pinned_b & pos.occ[1]};
         }
         PROF_COUNT_HIT(PROF_EVAL_CACHE_MISS);
     }
@@ -683,6 +716,10 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     }
     int32_t mg_score = psqt_mg + mat.mg_val;
     int32_t eg_score = psqt_eg + mat.eg_val;
+    if (__builtin_expect(ctx.contempt_mg != 0 || ctx.contempt_eg != 0, 0)) {
+        mg_score += ctx.contempt_mg;
+        eg_score += ctx.contempt_eg;
+    }
 
     if (lazy) {
         return {finish_tapered_eval(pos, mat.phase, mg_score, eg_score, c0, c1, c2, c3, c4,
@@ -698,10 +735,11 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     mg_score += pr.mg;
     eg_score += pr.eg;
 
-    if (std::abs((mg_score + eg_score) / 2) > gen::LAZY_EVAL_THRESHOLD + int32_t(floor_div_const<64>(mat.npm))) {
+    if (std::abs((mg_score + eg_score) / 2) > lazy_thr + int32_t(floor_div_const<64>(mat.npm))) {
         return store_and_return(pos, ctx, do_cache,
                                 finish_tapered_eval(pos, mat.phase, mg_score, eg_score, c0, c1, c2, c3, c4,
-                                                    c6, c7, c8, c9, c10, w_ksq, b_ksq, 0),
+                                                    c6, c7, c8, c9, c10, w_ksq, b_ksq,
+                                                    lazy_tempo ? ew[EW_TEMPO_BONUS] : 0),
                                 gen::PINNED_UNCOMPUTED_SENTINEL, gen::PINNED_UNCOMPUTED_SENTINEL);
     }
 
@@ -791,11 +829,28 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     const int32_t w_pin_c = popcount(wk.w_blk), b_pin_c = popcount(wk.b_blk);
 
     int32_t w_danger = 0, b_danger = 0;
+#ifdef USE_HCE_REDESIGN
+    Bitboard w_all_sc = 0, b_all_sc = 0;
+#ifdef HAS_HCE_V8_STRUCTURAL
+    Bitboard w_q_sc = 0, b_q_sc = 0;
+#endif
+    {
+        PROF_SCOPE(PROF_EVAL_KS);
+#ifdef HAS_HCE_V8_STRUCTURAL
+        w_danger = eval_side_ks_danger<true>(wk, w_att_cnt, w_pin_c, w_fatt, w_fdef, -mg_mob_p, pr.w_sh_mg, w_ndef, w_all_sc, w_q_sc);
+        b_danger = eval_side_ks_danger<false>(wk, b_att_cnt, b_pin_c, b_fatt, b_fdef, mg_mob_p, pr.b_sh_mg, b_ndef, b_all_sc, b_q_sc);
+#else
+        w_danger = eval_side_ks_danger<true>(wk, w_att_cnt, w_pin_c, w_fatt, w_fdef, -mg_mob_p, pr.w_sh_mg, w_ndef, w_all_sc);
+        b_danger = eval_side_ks_danger<false>(wk, b_att_cnt, b_pin_c, b_fatt, b_fdef, mg_mob_p, pr.b_sh_mg, b_ndef, b_all_sc);
+#endif
+    }
+#else
     {
         PROF_SCOPE(PROF_EVAL_KS);
         w_danger = eval_side_ks_danger<true>(wk, w_att_cnt, w_pin_c, w_fatt, w_fdef, -mg_mob_p, pr.w_sh_mg, w_ndef);
         b_danger = eval_side_ks_danger<false>(wk, b_att_cnt, b_pin_c, b_fatt, b_fdef, mg_mob_p, pr.b_sh_mg, b_ndef);
     }
+#endif
 
     const int32_t kd_thr = ew[EW_KING_DANGER_THRESHOLD];
     int32_t w_pen_mg = 0, w_pen_eg = 0, b_pen_mg = 0, b_pen_eg = 0;
@@ -838,6 +893,33 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     mg_score += mg_mob + mg_out + mg_thr + mg_ks + mg_coord;
     eg_score += eg_mob + eg_out + eg_thr + eg_ks + eg_coord;
     mg_score += evaluate_space(pos, wk.wm.att, wk.bm.att, w_pa, b_pa, counts, mat.npm, ctx);
+#ifdef USE_HCE_REDESIGN
+    {
+        const int32_t w_npm = c1 * ew[EW_MAT_N_MG] + c2 * ew[EW_MAT_B_MG] + c3 * ew[EW_MAT_R_MG] + c4 * ew[EW_MAT_Q_MG];
+        const int32_t b_npm = c7 * ew[EW_MAT_N_MG] + c8 * ew[EW_MAT_B_MG] + c9 * ew[EW_MAT_R_MG] + c10 * ew[EW_MAT_Q_MG];
+        const hce_redesign::ExtraSideInput w_in{
+            wk.wm.att, wk.wm.att2, wk.wm.n_att, wk.wm.b_att, wk.wm.r_att, wk.wm.q_att,
+            wk.w_out, w_pa, pr.w_passed, w_fatt, w_all_sc};
+        const hce_redesign::ExtraSideInput b_in{
+            wk.bm.att, wk.bm.att2, wk.bm.n_att, wk.bm.b_att, wk.bm.r_att, wk.bm.q_att,
+            wk.b_out, b_pa, pr.b_passed, b_fatt, b_all_sc};
+        hce_redesign::ExtraFeatureVec ef{};
+        hce_redesign::compute_extra_features(pos, w_ksq, b_ksq, w_in, b_in, w_npm, b_npm, ef);
+        for (int i = 0; i < hce_redesign::EF_COUNT; ++i) {
+            if (gen::EXTRA_MG_WEIGHTS[i] != 0) mg_score += ef.v[i] * gen::EXTRA_MG_WEIGHTS[i];
+            if (gen::EXTRA_EG_WEIGHTS[i] != 0) eg_score += ef.v[i] * gen::EXTRA_EG_WEIGHTS[i];
+        }
+#ifdef HAS_HCE_V8_STRUCTURAL
+        const hce_v8::V8SideInput w_v8{
+            wk.wm.att, wk.wm.att2, wk.wm.n_att, wk.wm.b_att, wk.wm.r_att, wk.wm.q_att,
+            wk.w_out, w_pa, pr.w_passed, wk.w_pin, wk.w_wk, wk.w_non_p, w_q_sc, w_att_cnt, w_fatt};
+        const hce_v8::V8SideInput b_v8{
+            wk.bm.att, wk.bm.att2, wk.bm.n_att, wk.bm.b_att, wk.bm.r_att, wk.bm.q_att,
+            wk.b_out, b_pa, pr.b_passed, wk.b_pin, wk.b_wk, wk.b_non_p, b_q_sc, b_att_cnt, b_fatt};
+        hce_v8::eval_v8_add_scores(pos, w_ksq, b_ksq, w_v8, b_v8, c0 + c6, mg_score, eg_score);
+#endif
+    }
+#endif
 
     int32_t mg_init = 0, eg_init = 0;
     compute_initiative(mg_score, eg_score, pos, passed_cnt, c0 + c6, w_ksq, b_ksq, ctx, mat.npm, mg_init, eg_init);
@@ -847,5 +929,17 @@ EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_c
     const int32_t final_score = finish_tapered_eval(pos, mat.phase, mg_score, eg_score,
                                                     c0, c1, c2, c3, c4, c6, c7, c8, c9, c10,
                                                     w_ksq, b_ksq, ew[EW_TEMPO_BONUS]);
-    return store_and_return(pos, ctx, do_cache, final_score, wk.w_pin, wk.b_pin);
+    const EvalResult stored = store_and_return(pos, ctx, do_cache, final_score, wk.w_blk, wk.b_blk);
+    if (return_blockers) return stored;
+    return {final_score, wk.w_pin, wk.b_pin};
+}
+
+}  // namespace
+
+EvalResult evaluate(const Position& pos, EvalContext& ctx, bool lazy, bool use_cache) {
+    return evaluate_core(pos, ctx, lazy, use_cache, gen::LAZY_EVAL_THRESHOLD, false, false);
+}
+
+EvalResult evaluate_for_search(const Position& pos, EvalContext& ctx) {
+    return evaluate_core(pos, ctx, false, true, 700, true, true);
 }

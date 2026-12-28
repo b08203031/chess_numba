@@ -292,6 +292,37 @@ inline constexpr uint8_t ROOK_RELEVANT_BITS[64] = {
     11, 10, 10, 10, 10, 10, 10, 11, 12, 11, 11, 11, 11, 11, 11, 12,
 };
 
+// Shared HCE masks, bitboards & core phase/score constants
+inline constexpr uint64_t KING_FLANKS[8] = {
+    0x0707070707070707ULL, 0x0f0f0f0f0f0f0f0fULL, 0x0f0f0f0f0f0f0f0fULL, 0x3c3c3c3c3c3c3c3cULL,
+    0x3c3c3c3c3c3c3c3cULL, 0xf0f0f0f0f0f0f0f0ULL, 0xf0f0f0f0f0f0f0f0ULL, 0xe0e0e0e0e0e0e0e0ULL,
+};
+inline constexpr uint64_t DARK_SQUARES = 0xaa55aa55aa55aa55ULL;
+inline constexpr uint64_t LIGHT_SQUARES = 0x55aa55aa55aa55aaULL;
+inline constexpr uint64_t QUEEN_SIDE_BB = 0x0f0f0f0f0f0f0f0fULL;
+inline constexpr uint64_t KING_SIDE_BB = 0xf0f0f0f0f0f0f0f0ULL;
+inline constexpr uint64_t PINNED_UNCOMPUTED_SENTINEL = 0xffffffffffffffffULL;
+
+inline constexpr int32_t PHASE_MIDGAME = 128;
+inline constexpr int32_t MAX_PHASE = 128;
+inline constexpr int32_t PHASE_ENDGAME_RATIO_NUM = 3915;
+inline constexpr int32_t PHASE_ENDGAME_RATIO_DEN = 15258;
+inline constexpr int32_t SCALE_FACTOR_NORMAL = 64;
+inline constexpr int32_t SCALE_FACTOR_DRAW = 0;
+inline constexpr int32_t VALUE_KNOWN_WIN = 10000;
+inline constexpr int32_t MATE_SCORE = 30000;
+inline constexpr int32_t MATE_IN_MAX_PLY = 29872;
+inline constexpr int32_t LAZY_EVAL_THRESHOLD = 1100;
+
+#if !defined(USE_LEGACY_HCE) && !defined(USE_HCE_REDESIGN)
+#define USE_HCE_REDESIGN 1
+#endif
+
+#if defined(USE_HCE_CANDIDATE)
+#include "hce_params_candidate.h"
+#elif !defined(USE_LEGACY_HCE)
+#include "hce_params_redesign.h"
+#else
 // constants.py  (packed (eg << 32) + mg, mod 2^64)
 inline constexpr uint64_t PST_PACKED[12][64] = {
     {
@@ -512,17 +543,6 @@ inline constexpr uint64_t PST_PACKED[12][64] = {
     },
 };
 
-// HCE masks & bitboards
-inline constexpr uint64_t KING_FLANKS[8] = {
-    0x0707070707070707ULL, 0x0f0f0f0f0f0f0f0fULL, 0x0f0f0f0f0f0f0f0fULL, 0x3c3c3c3c3c3c3c3cULL,
-    0x3c3c3c3c3c3c3c3cULL, 0xf0f0f0f0f0f0f0f0ULL, 0xf0f0f0f0f0f0f0f0ULL, 0xe0e0e0e0e0e0e0e0ULL,
-};
-inline constexpr uint64_t DARK_SQUARES = 0xaa55aa55aa55aa55ULL;
-inline constexpr uint64_t LIGHT_SQUARES = 0x55aa55aa55aa55aaULL;
-inline constexpr uint64_t QUEEN_SIDE_BB = 0x0f0f0f0f0f0f0f0fULL;
-inline constexpr uint64_t KING_SIDE_BB = 0xf0f0f0f0f0f0f0f0ULL;
-inline constexpr uint64_t PINNED_UNCOMPUTED_SENTINEL = 0xffffffffffffffffULL;
-
 // HCE material & SEE tables
 inline constexpr int32_t MG_MATERIAL_VALUES[6] = {
     100, 363, 369, 558, 1183, 0,
@@ -716,16 +736,6 @@ inline constexpr int32_t DEFAULT_EVAL_WEIGHTS[128] = {
 };
 
 // HCE scalar constants
-inline constexpr int32_t PHASE_MIDGAME = 128;
-inline constexpr int32_t MAX_PHASE = 128;
-inline constexpr int32_t PHASE_ENDGAME_RATIO_NUM = 3915;
-inline constexpr int32_t PHASE_ENDGAME_RATIO_DEN = 15258;
-inline constexpr int32_t SCALE_FACTOR_NORMAL = 64;
-inline constexpr int32_t SCALE_FACTOR_DRAW = 0;
-inline constexpr int32_t VALUE_KNOWN_WIN = 10000;
-inline constexpr int32_t MATE_SCORE = 30000;
-inline constexpr int32_t MATE_IN_MAX_PLY = 29872;
-inline constexpr int32_t LAZY_EVAL_THRESHOLD = 1100;
 inline constexpr int32_t EVAL_RULE50_DAMPING_DIV = 199;
 inline constexpr int32_t CANDIDATE_PASSER_DIVISOR = 2;
 inline constexpr int32_t KING_PROXIMITY_MAX_DIST = 5;
@@ -751,6 +761,7 @@ inline constexpr int32_t INITIATIVE_INFILTRATION_WEIGHT_EG = 8;
 inline constexpr int32_t INITIATIVE_BOTH_FLANKS_WEIGHT_EG = 17;
 inline constexpr int32_t INITIATIVE_ALMOST_UNWIN_WEIGHT_EG = 25;
 inline constexpr int32_t INITIATIVE_NO_NPM_WEIGHT_EG = 29;
+#endif  // HCE parameter set selection
 
 // Search tables
 inline constexpr int32_t REDUCTIONS[256] = {
