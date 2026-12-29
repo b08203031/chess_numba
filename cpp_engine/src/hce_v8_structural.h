@@ -367,6 +367,18 @@ inline void compute_v8_struct_features(const Position& pos, int w_ksq, int b_ksq
 }
 
 #ifdef HAS_HCE_V8_STRUCTURAL
+// v11 4-bucket King geometry (vertical-perspective rel_ksq + horizontal-mirrored file):
+//   0: castled back-rank wing (rank 1-2, file g/h or a/b)
+//   1: center / uncastled back-rank (rank 1-2, file c/d/e/f)
+//   2: mid-active king (rank 3-4)
+//   3: deep endgame king (rank 5-8)
+inline constexpr int v11_king_bucket(int rel_ksq, int flip) {
+    const int kr = rel_ksq >> 3;
+    const int kf_m = (rel_ksq & 7) ^ flip;
+    if (kr <= 1) return (kf_m >= 6) ? 0 : 1;
+    return (kr <= 3) ? 2 : 3;
+}
+
 // Tier 1: Ultra-fast L1 SWAR evaluation of King-Relative Mirrored Piece-Square Tables.
 template <bool IS_W>
 inline uint64_t eval_v8_kpst_side(const Position& pos, int own_ksq, int e_ksq) {
@@ -375,10 +387,37 @@ inline uint64_t eval_v8_kpst_side(const Position& pos, int own_ksq, int e_ksq) {
     const int e_kf = e_ksq & 7;
     const int own_flip = (own_kf >= 4) ? 0 : 7;
     const int ene_flip = (e_kf >= 4) ? 0 : 7;
+
+    uint64_t acc = 0;
+#ifdef HAS_HCE_V11_KING_BUCKETS
+    const int own_rel_ksq = IS_W ? own_ksq : (own_ksq ^ 56);
+    const int ene_rel_ksq = IS_W ? (e_ksq ^ 56) : e_ksq;
+    const int own_kb = v11_king_bucket(own_rel_ksq, own_flip);
+    const int ene_kb = v11_king_bucket(ene_rel_ksq, ene_flip);
+    // Pawns (relative ranks 1..6 -> index 0..47)
+    const uint64_t* own_pt = gen::V11_OWN_KPST_P_SWAR[own_kb];
+    const uint64_t* ene_pt = gen::V11_ENE_KPST_P_SWAR[ene_kb];
+    for (Bitboard t = pos.pieces[OFF + PAWN]; t; t &= t - 1) {
+        const int rsq = IS_W ? lsb(t) : (lsb(t) ^ 56);
+        acc += own_pt[(rsq ^ own_flip) - 8];
+        acc += ene_pt[(rsq ^ ene_flip) - 8];
+    }
+    // Non-pawn pieces N, B, R, Q (pt_idx 0..3)
+    for (int pt = 0; pt < 4; ++pt) {
+        const uint64_t* own_nt = gen::V11_OWN_KPST_NP_SWAR[own_kb][pt];
+        const uint64_t* ene_nt = gen::V11_ENE_KPST_NP_SWAR[ene_kb][pt];
+        for (Bitboard t = pos.pieces[OFF + 1 + pt]; t; t &= t - 1) {
+            const int rsq = IS_W ? lsb(t) : (lsb(t) ^ 56);
+            acc += own_nt[rsq ^ own_flip];
+            acc += ene_nt[rsq ^ ene_flip];
+        }
+    }
+    // King-to-enemy-king mirrored square (4 enemy-king buckets)
+    acc += gen::V11_KING_REL_K_SWAR[ene_kb][own_rel_ksq ^ ene_flip];
+#else
     const int own_kb = ((own_kf ^ own_flip) >= 5) ? 1 : 0;
     const int ene_kb = ((e_kf ^ ene_flip) >= 5) ? 1 : 0;
 
-    uint64_t acc = 0;
     // Pawns (relative ranks 1..6 -> index 0..47)
     const uint64_t* own_pt = gen::V8_OWN_KPST_P_SWAR[own_kb];
     const uint64_t* ene_pt = gen::V8_ENE_KPST_P_SWAR[ene_kb];
@@ -400,6 +439,7 @@ inline uint64_t eval_v8_kpst_side(const Position& pos, int own_ksq, int e_ksq) {
     // King-to-enemy-king mirrored square (same/opp-side castling & EG race)
     const int own_k_rsq = IS_W ? own_ksq : (own_ksq ^ 56);
     acc += gen::V8_KING_REL_K_SWAR[own_k_rsq ^ ene_flip];
+#endif
     return acc;
 }
 
