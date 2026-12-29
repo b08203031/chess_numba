@@ -23,6 +23,105 @@ using gen::SIDE_TO_MOVE_KEY;
 alignas(64) uint8_t CASTLING_UPDATE[64];
 Bitboard ADJACENT_SQ[64];
 
+#ifdef HAS_HCE_V8_STRUCTURAL
+alignas(64) uint8_t KPST_KSTATE[2][64];
+alignas(64) uint64_t KPST_WK[8][12][64];
+alignas(64) uint64_t KPST_BK[8][12][64];
+
+void kpst_init() {
+    std::memset(KPST_WK, 0, sizeof(KPST_WK));
+    std::memset(KPST_BK, 0, sizeof(KPST_BK));
+    for (int ksq = 0; ksq < 64; ++ksq) {
+        const int kf = ksq & 7;
+        const int flip = (kf >= 4) ? 0 : 7;
+        const int flip_bit = flip ? 1 : 0;
+#ifdef HAS_HCE_V11_KING_BUCKETS
+        const int w_kr = ksq >> 3;
+        const int w_kfm = kf ^ flip;
+        const int w_kb = (w_kr <= 1) ? ((w_kfm >= 6) ? 0 : 1) : ((w_kr <= 3) ? 2 : 3);
+        const int b_rel = ksq ^ 56;
+        const int b_kr = b_rel >> 3;
+        const int b_kfm = (b_rel & 7) ^ flip;
+        const int b_kb = (b_kr <= 1) ? ((b_kfm >= 6) ? 0 : 1) : ((b_kr <= 3) ? 2 : 3);
+        KPST_KSTATE[WHITE][ksq] = uint8_t((w_kb << 1) | flip_bit);
+        KPST_KSTATE[BLACK][ksq] = uint8_t((b_kb << 1) | flip_bit);
+#else
+        const int kb = ((kf ^ flip) >= 5) ? 1 : 0;
+        KPST_KSTATE[WHITE][ksq] = uint8_t((kb << 1) | flip_bit);
+        KPST_KSTATE[BLACK][ksq] = uint8_t((kb << 1) | flip_bit);
+#endif
+    }
+#ifdef HAS_HCE_V11_KING_BUCKETS
+    constexpr int NUM_KB = 4;
+#else
+    constexpr int NUM_KB = 2;
+#endif
+    for (int kb = 0; kb < NUM_KB; ++kb) {
+        for (int fb = 0; fb < 2; ++fb) {
+            const int st = (kb << 1) | fb;
+            const int flip = fb ? 7 : 0;
+            for (int sq = 8; sq < 56; ++sq) {
+#ifdef HAS_HCE_V11_KING_BUCKETS
+                KPST_WK[st][0][sq] = gen::V11_OWN_KPST_P_SWAR[kb][(sq ^ flip) - 8];
+                KPST_BK[st][0][sq] = gen::V11_ENE_KPST_P_SWAR[kb][(sq ^ flip) - 8];
+#else
+                KPST_WK[st][0][sq] = gen::V8_OWN_KPST_P_SWAR[kb][(sq ^ flip) - 8];
+                KPST_BK[st][0][sq] = gen::V8_ENE_KPST_P_SWAR[kb][(sq ^ flip) - 8];
+#endif
+            }
+            for (int pt = 0; pt < 4; ++pt) {
+                for (int sq = 0; sq < 64; ++sq) {
+#ifdef HAS_HCE_V11_KING_BUCKETS
+                    KPST_WK[st][1 + pt][sq] = gen::V11_OWN_KPST_NP_SWAR[kb][pt][sq ^ flip];
+                    KPST_BK[st][1 + pt][sq] = gen::V11_ENE_KPST_NP_SWAR[kb][pt][sq ^ flip];
+#else
+                    KPST_WK[st][1 + pt][sq] = gen::V8_OWN_KPST_NP_SWAR[pt][sq ^ flip];
+                    KPST_BK[st][1 + pt][sq] = gen::V8_ENE_KPST_NP_SWAR[pt][sq ^ flip];
+#endif
+                }
+            }
+            for (int sq = 0; sq < 64; ++sq) {
+#ifdef HAS_HCE_V11_KING_BUCKETS
+                KPST_BK[st][5][sq] = gen::V11_KING_REL_K_SWAR[kb][sq ^ flip];
+#else
+                KPST_BK[st][5][sq] = gen::V8_KING_REL_K_SWAR[sq ^ flip];
+#endif
+            }
+            for (int sq = 8; sq < 56; ++sq) {
+                const int rsq = sq ^ 56;
+#ifdef HAS_HCE_V11_KING_BUCKETS
+                KPST_BK[st][6][sq] = uint64_t(0) - gen::V11_OWN_KPST_P_SWAR[kb][(rsq ^ flip) - 8];
+                KPST_WK[st][6][sq] = uint64_t(0) - gen::V11_ENE_KPST_P_SWAR[kb][(rsq ^ flip) - 8];
+#else
+                KPST_BK[st][6][sq] = uint64_t(0) - gen::V8_OWN_KPST_P_SWAR[kb][(rsq ^ flip) - 8];
+                KPST_WK[st][6][sq] = uint64_t(0) - gen::V8_ENE_KPST_P_SWAR[kb][(rsq ^ flip) - 8];
+#endif
+            }
+            for (int pt = 0; pt < 4; ++pt) {
+                for (int sq = 0; sq < 64; ++sq) {
+                    const int rsq = sq ^ 56;
+#ifdef HAS_HCE_V11_KING_BUCKETS
+                    KPST_BK[st][7 + pt][sq] = uint64_t(0) - gen::V11_OWN_KPST_NP_SWAR[kb][pt][rsq ^ flip];
+                    KPST_WK[st][7 + pt][sq] = uint64_t(0) - gen::V11_ENE_KPST_NP_SWAR[kb][pt][rsq ^ flip];
+#else
+                    KPST_BK[st][7 + pt][sq] = uint64_t(0) - gen::V8_OWN_KPST_NP_SWAR[pt][rsq ^ flip];
+                    KPST_WK[st][7 + pt][sq] = uint64_t(0) - gen::V8_ENE_KPST_NP_SWAR[pt][rsq ^ flip];
+#endif
+                }
+            }
+            for (int sq = 0; sq < 64; ++sq) {
+                const int rsq = sq ^ 56;
+#ifdef HAS_HCE_V11_KING_BUCKETS
+                KPST_WK[st][11][sq] = uint64_t(0) - gen::V11_KING_REL_K_SWAR[kb][rsq ^ flip];
+#else
+                KPST_WK[st][11][sq] = uint64_t(0) - gen::V8_KING_REL_K_SWAR[rsq ^ flip];
+#endif
+            }
+        }
+    }
+}
+#endif
+
 inline void xor_hash_keys(int side, int pt, uint64_t diff, uint64_t& pawn_key, uint64_t& minor_key,
                           uint64_t* np_key) {
     const uint64_t is_p = uint64_t(pt == PAWN);
@@ -100,6 +199,9 @@ void zobrist_init() {
         std::fprintf(stderr, "Expected 3668 cuckoo entries, got %d\n", count);
         std::abort();
     }
+#ifdef HAS_HCE_V8_STRUCTURAL
+    kpst_init();
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -191,8 +293,29 @@ bool Position::set_fen(const std::string& fen_str) {
             xor_hash_keys(color, pt, PIECE_SQUARE_KEYS[p][sq], pawn_key, minor_key, np_key);
         }
     }
+#ifdef HAS_HCE_V8_STRUCTURAL
+    kpst = compute_kpst();
+#endif
     return true;
 }
+
+#ifdef HAS_HCE_V8_STRUCTURAL
+uint64_t Position::compute_kpst() const {
+    if (!pieces[5] || !pieces[11]) return 0;
+    const auto& wk = KPST_WK[KPST_KSTATE[WHITE][lsb(pieces[5])]];
+    const auto& bk = KPST_BK[KPST_KSTATE[BLACK][lsb(pieces[11])]];
+    uint64_t acc = 0;
+    for (int p = 0; p < 12; ++p) {
+        const uint64_t* wtp = wk[p];
+        const uint64_t* btp = bk[p];
+        for (Bitboard b = pieces[p]; b; b &= b - 1) {
+            const int sq = lsb(b);
+            acc += wtp[sq] + btp[sq];
+        }
+    }
+    return acc;
+}
+#endif
 
 std::string Position::fen() const {
     const char* pc = "PNBRQKpnbrqk";
@@ -257,6 +380,15 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
     u.np_key_w = np_key[WHITE];
     u.np_key_b = np_key[BLACK];
     if constexpr (UPDATE_PSQT) u.psqt = psqt;
+#ifdef HAS_HCE_V8_STRUCTURAL
+    const uint64_t (*kp_w)[64] = nullptr;
+    const uint64_t (*kp_b)[64] = nullptr;
+    if constexpr (UPDATE_PSQT) {
+        u.kpst = kpst;
+        kp_w = KPST_WK[KPST_KSTATE[WHITE][lsb(pieces[5])]];
+        kp_b = KPST_BK[KPST_KSTATE[BLACK][lsb(pieces[11])]];
+    }
+#endif
     u.halfmove = halfmove;
     u.castling = uint8_t(castling);
     u.ep = uint8_t(ep);
@@ -275,7 +407,13 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
     occ[2] ^= from_bit;
     mailbox[from] = -1;
     mailbox[to] = int8_t(moving_idx);
-    if constexpr (UPDATE_PSQT) psqt = psqt - PST_PACKED[moving_idx][from] + PST_PACKED[moving_idx][to];
+    if constexpr (UPDATE_PSQT) {
+        psqt = psqt - PST_PACKED[moving_idx][from] + PST_PACKED[moving_idx][to];
+#ifdef HAS_HCE_V8_STRUCTURAL
+        kpst += (kp_w[moving_idx][to] - kp_w[moving_idx][from]) +
+                (kp_b[moving_idx][to] - kp_b[moving_idx][from]);
+#endif
+    }
     xor_hash_keys(us, moving_pt, zdiff, pawn_key, minor_key, np_key);
 
     bool is_capture = false;
@@ -286,7 +424,12 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
         pieces[cap_idx] &= ~to_bit;
         occ[them] &= ~to_bit;
         key ^= ck;
-        if constexpr (UPDATE_PSQT) psqt -= PST_PACKED[cap_idx][to];
+        if constexpr (UPDATE_PSQT) {
+            psqt -= PST_PACKED[cap_idx][to];
+#ifdef HAS_HCE_V8_STRUCTURAL
+            kpst -= kp_w[cap_idx][to] + kp_b[cap_idx][to];
+#endif
+        }
         xor_hash_keys(them, captured_pt, ck, pawn_key, minor_key, np_key);
     } else {
         occ[2] ^= to_bit;
@@ -302,7 +445,13 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
             const uint64_t from_k = PIECE_SQUARE_KEYS[moving_idx][to];
             const uint64_t promo_k = PIECE_SQUARE_KEYS[promo_idx][to];
             key ^= from_k ^ promo_k;
-            if constexpr (UPDATE_PSQT) psqt = psqt - PST_PACKED[moving_idx][to] + PST_PACKED[promo_idx][to];
+            if constexpr (UPDATE_PSQT) {
+                psqt = psqt - PST_PACKED[moving_idx][to] + PST_PACKED[promo_idx][to];
+#ifdef HAS_HCE_V8_STRUCTURAL
+                kpst += (kp_w[promo_idx][to] - kp_w[moving_idx][to]) +
+                        (kp_b[promo_idx][to] - kp_b[moving_idx][to]);
+#endif
+            }
             pawn_key ^= from_k;
             xor_hash_keys(us, promo_pt, promo_k, pawn_key, minor_key, np_key);
         } else if (flag == FLAG_EN_PASSANT) {
@@ -318,7 +467,12 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
             const uint64_t ep_k = PIECE_SQUARE_KEYS[cap_pawn_idx][cap_sq];
             key ^= ep_k;
             pawn_key ^= ep_k;
-            if constexpr (UPDATE_PSQT) psqt -= PST_PACKED[cap_pawn_idx][cap_sq];
+            if constexpr (UPDATE_PSQT) {
+                psqt -= PST_PACKED[cap_pawn_idx][cap_sq];
+#ifdef HAS_HCE_V8_STRUCTURAL
+                kpst -= kp_w[cap_pawn_idx][cap_sq] + kp_b[cap_pawn_idx][cap_sq];
+#endif
+            }
         } else {  // FLAG_CASTLING
             int r_from, r_to;
             castle_rook_squares(us, to > from, r_from, r_to);
@@ -335,6 +489,14 @@ MoveResult Position::make_move(Move m, UndoEntry& u) {
             xor_hash_keys(us, ROOK, r_zdiff, pawn_key, minor_key, np_key);
         }
     }
+
+#ifdef HAS_HCE_V8_STRUCTURAL
+    if constexpr (UPDATE_PSQT) {
+        if (__builtin_expect(moving_pt == KING && (KPST_KSTATE[us][from] != KPST_KSTATE[us][to] || flag == FLAG_CASTLING), 0)) {
+            kpst = compute_kpst();
+        }
+    }
+#endif
 
     if (castling) {
         const int new_castle = castling & CASTLING_UPDATE[from] & CASTLING_UPDATE[to];
@@ -437,7 +599,12 @@ void Position::unmake_move(Move m, const UndoEntry& u) {
     minor_key = u.minor_key;
     np_key[WHITE] = u.np_key_w;
     np_key[BLACK] = u.np_key_b;
-    if constexpr (UPDATE_PSQT) psqt = u.psqt;
+    if constexpr (UPDATE_PSQT) {
+        psqt = u.psqt;
+#ifdef HAS_HCE_V8_STRUCTURAL
+        kpst = u.kpst;
+#endif
+    }
 }
 
 template MoveResult Position::make_move<true>(Move, UndoEntry&);
@@ -497,5 +664,8 @@ std::string Position::verify_incremental() const {
     if (mk != minor_key) return "minor_key";
     if (npk[0] != np_key[0] || npk[1] != np_key[1]) return "non_pawn_key";
     if (ps != psqt) return "psqt";
+#ifdef HAS_HCE_V8_STRUCTURAL
+    if (compute_kpst() != kpst) return "kpst";
+#endif
     return "";
 }

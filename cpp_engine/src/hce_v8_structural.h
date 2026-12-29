@@ -446,14 +446,11 @@ inline uint64_t eval_v8_kpst_side(const Position& pos, int own_ksq, int e_ksq) {
 inline void eval_v8_add_scores(const Position& pos, int w_ksq, int b_ksq,
                                const V8SideInput& w_in, const V8SideInput& b_in,
                                int32_t total_pawns, int32_t& mg_score, int32_t& eg_score) {
-    // Tier 1: King-Relative Mirrored Piece-Square Tables (pure L1 SWAR lookups, ~12 ns)
-    const uint64_t w_kpst = eval_v8_kpst_side<true>(pos, w_ksq, b_ksq);
-    const uint64_t b_kpst = eval_v8_kpst_side<false>(pos, b_ksq, w_ksq);
-    int32_t w_mg = 0, w_eg = 0, b_mg = 0, b_eg = 0;
-    unpack_swar(w_kpst, w_mg, w_eg);
-    unpack_swar(b_kpst, b_mg, b_eg);
-    mg_score += w_mg - b_mg;
-    eg_score += w_eg - b_eg;
+    // Tier 1: O(1) incremental King-Relative Mirrored Piece-Square Tables (exact pos.kpst!)
+    int32_t k_mg = 0, k_eg = 0;
+    unpack_swar(pos.kpst, k_mg, k_eg);
+    mg_score += k_mg;
+    eg_score += k_eg;
 
     // Tier 2: Compile-time fast path — only evaluates active nonzero structural features (~3 ns)
     constexpr bool ANY_HEAVY_KS =

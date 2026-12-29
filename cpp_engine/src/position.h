@@ -26,6 +26,7 @@ struct alignas(64) UndoEntry {
     int8_t moving_pt, captured_pt;
     uint8_t castling, ep;
     uint64_t psqt;  // at tail so make_move<false>/unmake_move<false> skips it cleanly
+    uint64_t kpst;  // incremental v8/v11 KPST SWAR accumulator (uses trailing 8B of CL)
 };
 static_assert(sizeof(UndoEntry) == 64, "UndoEntry must be 64 bytes");
 
@@ -51,7 +52,8 @@ struct alignas(64) Position {
     uint64_t minor_key;
     uint64_t np_key[2];
     uint64_t psqt;  // packed (eg << 32) + mg, wrap-around arithmetic like Python
-    uint64_t pad2_[2];
+    uint64_t kpst;  // incremental v8/v11 KPST SWAR (w_kpst - b_kpst); 0 when unused
+    uint64_t pad2_;
 
     bool set_fen(const std::string& fen);
     std::string fen() const;
@@ -71,6 +73,9 @@ struct alignas(64) Position {
     std::string verify_incremental() const;
 
     uint64_t compute_hash() const;
+#ifdef HAS_HCE_V8_STRUCTURAL
+    uint64_t compute_kpst() const;
+#endif
 };
 static_assert(sizeof(Position) == 256, "Position must be 4 exact 64-byte cache lines");
 static_assert(offsetof(Position, mailbox) == 128, "mailbox must be 64B-aligned in CL 2");
