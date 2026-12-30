@@ -55,3 +55,20 @@ python tournament_analysis/calc_sprt.py --bounds "0:10,0:5,0:3,-3:1" --plot tour
 | **DW** | 執黑反擊強但白棋未擴大優勢 | **LD** | 執白敗、執黑和（警訊：白方進攻或時間管理有缺陷） |
 
 **SPRT 狀態**：`Continue`（LLR 尚未碰觸 `[-2.94, +2.94]`，原理見 [`sprt_tutorial.md`](sprt_tutorial.md)）、`H1 Accepted`（達到目標 Elo 增益，可停機）、`H0 Accepted`（無顯著進步或退步，提早止損）。
+
+---
+
+## 4. PGN 訓練資料分類目錄 (`tournament_analysis/pgns/`)
+
+所有歷史對戰棋譜已依來源與調參適用性分類至 `tournament_analysis/pgns/`，並附機器可讀索引 [`pgns/manifest.json`](pgns/manifest.json)（根目錄僅保留 `tournament_results.pgn` 供分析腳本預設讀取）：
+
+| 子目錄 | 層級 / 調參建議 | 檔案數 | 局數 | 容量 | 內容摘要 |
+| :--- | :---: | ---: | ---: | ---: | :--- |
+| `pgns/v11_hce/` | **Tier-1A (`tune=true`)** | 7 | 18,818 | 140.66 MB | `v11` 4-Bucket KB PST + NNUE 蒸餾對戰（Colab `t300ms`/`n200k` vs `v5b` + 本機 `n300k` 內戰） |
+| `pgns/v10_hce/` | **Tier-1B (`tune=true`)** | 3 | 6,870 | 51.39 MB | `v10` 9.86M 離線 CUDA 變體 vs `v5b`（`n200k`） |
+| `pgns/hce_redesign_v1_v9/` | **Tier-1C (`tune=true`)** | 12 | 11,630 | 88.47 MB | C++ HCE Redesign `v1`–`v9b`（含官方 `v5b` 驗收與 `v6`–`v9b` 實驗，`n100k`/`n200k`） |
+| `pgns/nnue_matches/` | **Tier-1+ (`tune=true`)** | 5 | 2,208 | 15.54 MB | C++ SCReLU NNUE Stage 1/2 對戰 HCE、SF11、SF19（高品質走法與局面分布） |
+| `pgns/external_engines/` | **Tier-2 (`tune=true`)** | 16 | 5,870 | 38.80 MB | 對外引擎標準時控對戰（SF11、Stash-37、Ethereal-12.75、Weiss-2.0；皆 `≥250ms` / `d10` / `n100k+`，打破自對弈同溫層） |
+| `pgns/hce_pre_v5_legacy/` | **Tier-2 (`tune=true`)** | 23 | 34,632 | 217.81 MB | `v5b` 以前高節點/定時 HCE 對戰（`200ms–500ms`、`n100k–n200k`、`material_imb_v2`、C++ PGO vs Numba） |
+| `pgns/search_experiments/` | Tier-3 封存 (`tune=false`) | 36 | 27,872 | 197.84 MB | 早期搜尋剪枝 A/B 與單參數掃描（`E31`–`E71`、`param_tune`、SMP、舊版 `tournament_results_*`） |
+| `pgns/shallow_eval_only/` | **嚴禁訓練 (`tune=false`)** | 13 | 23,800 | 37.57 MB | 深度 1–3 / 純靜態評估測試局（`eval_only_*`、`vs_sf11_d1..d3`），隔離以防污染調參 |

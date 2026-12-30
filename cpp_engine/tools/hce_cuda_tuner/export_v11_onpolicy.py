@@ -151,9 +151,9 @@ def main() -> None:
 
     # 1. On-policy quiet positions from v10 vs v5b @ 200k-node matches!
     pgn_list = [
-        Path("tournament_analysis/v10_core_only_vs_v5b_n200k.pgn"),
-        Path("v10_joint_v8_vs_v5b_n200k.pgn"),
-        Path("v10_joint_all_vs_v5b_n200k.pgn"),
+        Path("tournament_analysis/pgns/v10_hce/v10_core_only_vs_v5b_n200k.pgn"),
+        Path("tournament_analysis/pgns/v10_hce/v10_joint_v8_vs_v5b_n200k.pgn"),
+        Path("tournament_analysis/pgns/v10_hce/v10_joint_all_vs_v5b_n200k.pgn"),
     ]
     onpol = extract_onpolicy_from_pgns(pgn_list, rng, max_per_game=56)
     if len(onpol):
