@@ -157,17 +157,19 @@ python -u tools/run_eval_param_match.py \
 
 ---
 
-## 7. 現代 SOTA C++ 對局調參架構（`Adam-Ortho SPSA` + `Active Mirrored CRN CMA-ES`，2026-12-30）
+## 7. 現代校準版 C++ 分區塊對局 SPSA 架構（2026-12-30，捨棄 CMA-ES）
 
-針對 `v11` / `v12` 等現代 C++ HCE 標頭檔（`cpp_engine/src/v11_headers/`、`v12_headers/`）新增完全零 Numba 匯入負擔的 C++ `match-worker` 雙引擎調參架構：
+針對 `v11` / `v12` 等現代 C++ HCE 標頭檔（`cpp_engine/src/hce_params_redesign.h`）建立零 Numba 匯入負擔的純 C++ `match-worker` 分區塊 SPSA 調參架構（經統計數學與旋轉病態峽谷 Monte Carlo 實測，相同 30,000 盤對戰預算下直接對戰 SPSA 的 Fisher Information 比 `vs_mean` Rank CMA-ES 高 **`6.44×`**，故全面捨棄 CMA-ES 改走分區塊校準 SPSA）：
 
-* **[`header_sync.py`](header_sync.py)**：直接由任意 C++ HCE 標頭檔（`--base-header`）解析精確 `DEFAULT_EVAL_WEIGHTS[128]` 作為初始點（不再誤讀舊版 Python `constants.py`），並透過 `--export-header` 自動輸出防 CRCRLF 且守衛 `static_assert` 的修補後標頭檔；同時提供純 Python `load_openings_epd()`，徹底切斷對 Numba 的啟動依賴。
-* **[`sota_spsa.py`](sota_spsa.py)**（`--spsa-algo adam_ortho`，同時掛載於 [`spsa_match.py`](spsa_match.py) 與 [`../tune_search/search_tuner.py`](../tune_search/search_tuner.py)）：
+* **[`header_sync.py`](header_sync.py)**：直接由任意 C++ HCE 標頭檔（`--base-header`）解析精確 `DEFAULT_EVAL_WEIGHTS[128]` 作為初始點，透過 `--export-header` 自動輸出防 CRCRLF 且守衛 `static_assert` 的修補後標頭檔，並預設載入 Stockfish 官方 `UHO_Lichess_4852_v1.epd` 開局庫。
+* **[`sota_spsa.py`](sota_spsa.py)**（`--spsa-algo adam` / `adam_ortho`，同時掛載於 [`spsa_match.py`](spsa_match.py) 與 [`../tune_search/search_tuner.py`](../tune_search/search_tuner.py)）：
   1. **正規化座標空間**（$u_i = (\theta_i - \theta_{i,0})/c_i$，尺度不變）
-  2. **正交區塊 QR 擾動（Orthogonal Block-Rademacher）**（連續 $d$ 對構成精確正交基，大幅降低維度串擾變異數）
+  2. **Rademacher `±1` 預設擾動**（峰度 $\kappa=1$ 最低，高雜訊西洋棋下 SNR 優於 Haar QR；仍保留 `--ortho-probes` 選配）
   3. **無偏隨機捨入 + 邊界精確有效步長補償**（消除 `c=1` 小整數死區）
-  4. **Adam-SPSA 自適應前處理（$\beta_1=0.85, \beta_2=0.99$＋梯度裁剪）**
-  5. **Polyak-Ruppert EMA 尾端平均（`theta_ema` / `ema_params`）**
-* **[`cmaes_tuner.py`](cmaes_tuner.py)**（Active Mirrored CRN CMA-ES，純 NumPy 零外部套件依賴）：
-  * 專攻高度非線性負相關的 **`king_danger_core`（22 維）**，實作 Hansen (2016) Active CMA-ES（完整共變異數矩陣 $C$、負權主動壓縮、CSA 步長自適應）、**鏡像採樣（`±z_k`）**、**CRN 同開局 `vs_mean` 評分**、**週期 L2 SPRT 驗證門檻**與完整斷點續跑（`--resume`）。
-* **新增現代動態區塊**：`king_danger_core`（22 維，CMA-ES 首選）、`dynamic_non_ks`（52 維：Tempo + 34 Threats + Passed Path/Dyn + Space + Imbalance，Adam-Ortho SPSA 首選）、`dynamic_all`（74 維全凍結動態項）。
+  4. **Robbins-Monro 校準 Adam-SPSA v2**（`lr=0.014`、平方可和衰減指數 `0.85*alpha≈0.512`、`beta1=0.85`、`beta2=0.997` + 跨軸 `0.5*mean(v_hat)` 下界護欄防貼牆放大）
+  5. **長窗 Polyak-Ruppert EMA**（`ema_decay=0.9997`，有效窗 ~3,333 對）與 [`../tools/analyze_spsa_log.py`](../tools/analyze_spsa_log.py) 精確 AR(1) 長期變異數修正（$\frac{1+\beta_1}{1-\beta_1}$）
+* **4 階段乾淨無共線、無炸彈 `HCE_v12` 專用區塊**（搭配新工作台 [`hce_v12_spsa_blocks_colab_runner.ipynb`](hce_v12_spsa_blocks_colab_runner.ipynb) 逐階段串接調優）：
+  1. `v12_stage1_king_danger`（16 維，核心二次王安全，凍結死軸與 `c=1` 整數軸）
+  2. `v12_stage2_threats_mg_scales`（18 維，高頻中局威脅 + Tempo + Imbalance 尺度 + 單一空間尺度，凍結共線 `SPACE_SCALE_DIVISOR` 與 `IMBALANCE_DIVISOR`）
+  3. `v12_stage3_threats_eg`（14 維，高頻殘局威脅）
+  4. `v12_stage4_passed_path`（7 維，選配通路兵路徑微調，凍結乘數炸彈 `PASSED_DYNAMICS_MULT/OFFSET` 與 `KING_PROX_FRIENDLY_MULT`）

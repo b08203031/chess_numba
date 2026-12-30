@@ -1391,15 +1391,16 @@ def main():
     parser.add_argument("--resume", action="store_true", help="resume a compatible SPSA checkpoint")
     parser.add_argument(
         "--spsa-algo",
-        choices=("classic", "adam_ortho"),
+        choices=("classic", "adam", "adam_ortho"),
         default="classic",
-        help="SPSA algorithm: classic (Fishtest) or adam_ortho (SOTA Normalized Adam-SPSA + Orthogonal Probes + EMA; requires --async-spsa)",
+        help="SPSA algorithm: classic (Fishtest) or adam / adam_ortho (Calibrated Normalized Adam-SPSA + EMA; requires --async-spsa)",
     )
-    parser.add_argument("--lr", type=float, default=0.012, help="Normalized learning rate for --spsa-algo adam_ortho (default: 0.012)")
-    parser.add_argument("--beta1", type=float, default=0.85, help="Adam beta1 for --spsa-algo adam_ortho")
-    parser.add_argument("--beta2", type=float, default=0.99, help="Adam beta2 for --spsa-algo adam_ortho")
-    parser.add_argument("--ema-decay", type=float, default=0.999, help="Polyak-Ruppert EMA decay for --spsa-algo adam_ortho (default: 0.999)")
-    parser.add_argument("--no-ortho-probes", action="store_true", help="Disable orthogonal QR probes in adam_ortho mode")
+    parser.add_argument("--lr", type=float, default=0.014, help="Normalized learning rate for Adam-SPSA (default: 0.014)")
+    parser.add_argument("--beta1", type=float, default=0.85, help="Adam beta1 for Adam-SPSA")
+    parser.add_argument("--beta2", type=float, default=0.997, help="Adam beta2 for Adam-SPSA (default: 0.997)")
+    parser.add_argument("--ema-decay", type=float, default=0.9997, help="Polyak-Ruppert EMA decay for Adam-SPSA (default: 0.9997)")
+    parser.add_argument("--ortho-probes", action="store_true", help="Enable orthogonal QR probes (default: off, Rademacher +-1)")
+    parser.add_argument("--no-ortho-probes", action="store_true", help="Force Rademacher +-1 probes (default)")
 
     args = parser.parse_args()
 
@@ -1476,11 +1477,14 @@ def main():
         parser.error("--r-scale must be positive")
 
     initial_params = get_default_params(names=param_names, use_nnue=use_nnue)
-    if args.spsa_algo == "adam_ortho":
+    if args.spsa_algo in ("adam", "adam_ortho"):
         if not args.async_spsa:
-            parser.error("--spsa-algo adam_ortho requires --async-spsa")
+            parser.error(f"--spsa-algo {args.spsa_algo} requires --async-spsa")
         from tune_eval_match.sota_spsa import AdamOrthogonalSPSA
 
+        use_ortho = bool(getattr(args, "ortho_probes", False)) and not bool(
+            getattr(args, "no_ortho_probes", False)
+        )
         specs_map = {n: get_spec(n) for n in param_names}
         optimizer = AdamOrthogonalSPSA(
             param_names,
@@ -1493,7 +1497,7 @@ def main():
             beta1=float(args.beta1),
             beta2=float(args.beta2),
             ema_decay=float(args.ema_decay),
-            ortho_probes=not bool(args.no_ortho_probes),
+            ortho_probes=use_ortho,
             stochastic_round=(args.rounding == "stochastic"),
             quantizer=(lambda n, v: quantize_integer_value(n, v) if args.scale_mode == "integer" else quantize_value(n, v)),
             rng=random.Random(args.seed if args.seed is not None else 42),

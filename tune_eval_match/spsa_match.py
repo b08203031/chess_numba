@@ -304,7 +304,7 @@ def _save_async_state(
         "async_spsa": True,
         "spsa_algo": spsa_algo,
         "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE if spsa_algo == "classic" else optimizer.ALGO_NAME,
-        "spsa_schedule": "fishtest_classic" if spsa_algo == "classic" else "adam_ortho_ema",
+        "spsa_schedule": "fishtest_classic" if spsa_algo == "classic" else "adam_spsa_ema",
         "iteration": int(optimizer.iteration),
         "spsa_iteration": int(optimizer.spsa_iteration),
         "schedule_total_pairs": int(optimizer.total_pairs),
@@ -473,9 +473,13 @@ def _run_async_hce_spsa(args) -> int:
     initial = default_params(base_header=base_header)
     initial_int = {n: int(round(initial[n])) for n in names}
     spsa_algo = str(getattr(args, "spsa_algo", "classic") or "classic")
-    if spsa_algo == "adam_ortho":
+    is_adam = spsa_algo in ("adam", "adam_ortho")
+    if is_adam:
         from tune_eval_match.sota_spsa import AdamOrthogonalSPSA
 
+        use_ortho = bool(getattr(args, "ortho_probes", False)) and not bool(
+            getattr(args, "no_ortho_probes", False)
+        )
         optimizer = AdamOrthogonalSPSA(
             names,
             initial,
@@ -485,11 +489,11 @@ def _run_async_hce_spsa(args) -> int:
             A_ratio=float(args.spsa_a_ratio),
             alpha=float(args.alpha),
             gamma=float(args.gamma),
-            lr=float(getattr(args, "lr", 0.08)),
+            lr=float(getattr(args, "lr", 0.014)),
             beta1=float(getattr(args, "beta1", 0.85)),
-            beta2=float(getattr(args, "beta2", 0.99)),
-            ema_decay=float(getattr(args, "ema_decay", 0.992)),
-            ortho_probes=not bool(getattr(args, "no_ortho_probes", False)),
+            beta2=float(getattr(args, "beta2", 0.997)),
+            ema_decay=float(getattr(args, "ema_decay", 0.9997)),
+            ortho_probes=use_ortho,
             stochastic_round=True,
             rng=rng,
         )
@@ -599,7 +603,7 @@ def _run_async_hce_spsa(args) -> int:
         "r_scale": float(getattr(optimizer, "r_scale", getattr(args, "r_scale", 1.5))),
         "spsa_algo": spsa_algo,
         "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE if spsa_algo == "classic" else optimizer.ALGO_NAME,
-        "spsa_schedule": "fishtest_classic" if spsa_algo == "classic" else "adam_ortho_ema",
+        "spsa_schedule": "fishtest_classic" if spsa_algo == "classic" else "adam_spsa_ema",
         "base_header": base_header or "",
         "schedule_total_pairs": int(optimizer.total_pairs),
         "spsa_iteration": int(optimizer.spsa_iteration),
@@ -615,6 +619,13 @@ def _run_async_hce_spsa(args) -> int:
         "log": str(log_path),
         "current_params": dict(optimizer.current_params),
     }
+    if is_adam:
+        start_record["lr"] = float(optimizer.lr)
+        start_record["lr_exp"] = float(optimizer.lr_exp)
+        start_record["beta1"] = float(optimizer.beta1)
+        start_record["beta2"] = float(optimizer.beta2)
+        start_record["ema_decay"] = float(optimizer.ema_decay)
+        start_record["ortho_probes"] = bool(optimizer.ortho_probes)
     if movetime_ms > 0:
         start_record["movetime_ms"] = movetime_ms
     _append_jsonl(log_path, start_record)
@@ -625,7 +636,7 @@ def _run_async_hce_spsa(args) -> int:
         f"[async-hce-spsa] algo={spsa_algo} backend={log_backend} block={block_name} ({len(names)} params) "
         f"pairs={pairs_to_run} schedule={optimizer.total_pairs} {tc_str} "
         f"c={args.concurrency} book={openings_path.name}({len(openings)}) "
-        f"{'lr=' + str(optimizer.lr) if spsa_algo == 'adam_ortho' else 'r_scale=' + str(optimizer.r_scale)} "
+        f"{'lr=' + str(optimizer.lr) + f' b1={optimizer.beta1} b2={optimizer.beta2} ema={optimizer.ema_decay} ortho={optimizer.ortho_probes}' if is_adam else 'r_scale=' + str(optimizer.r_scale)} "
         f"adjudicate={bool(args.adjudicate)}"
         f"{' base_hdr=' + base_header if base_header else ''}",
         flush=True,
@@ -841,18 +852,20 @@ def main(argv=None) -> int:
     # Async Fishtest SPSA options
     p.add_argument("--async-spsa", action="store_true",
                    help="Fishtest-style async pair-wise SPSA (1 color-swapped pair per update)")
-    p.add_argument("--spsa-algo", type=str, default="classic", choices=("classic", "adam_ortho"),
-                   help="Async SPSA algorithm: classic (Fishtest) or adam_ortho (SOTA Normalized Adam-SPSA + Orthogonal Probes + EMA)")
-    p.add_argument("--lr", type=float, default=0.012,
-                   help="Normalized learning rate for --spsa-algo adam_ortho (default: 0.012 -> RW1sigma ~1.3c @ N=20k)")
+    p.add_argument("--spsa-algo", type=str, default="classic", choices=("classic", "adam", "adam_ortho"),
+                   help="Async SPSA algorithm: classic (Fishtest) or adam / adam_ortho (Calibrated Normalized Adam-SPSA + Stochastic Rounding + EMA)")
+    p.add_argument("--lr", type=float, default=0.014,
+                   help="Normalized learning rate for Adam-SPSA (default: 0.014 -> RW1sigma ~0.96c @ N=20k)")
     p.add_argument("--beta1", type=float, default=0.85,
-                   help="Adam momentum beta1 for --spsa-algo adam_ortho (default: 0.85)")
-    p.add_argument("--beta2", type=float, default=0.99,
-                   help="Adam RMSProp beta2 for --spsa-algo adam_ortho (default: 0.99)")
-    p.add_argument("--ema-decay", type=float, default=0.999,
-                   help="Polyak-Ruppert EMA decay for --spsa-algo adam_ortho (default: 0.999 -> ~1000-pair tail)")
+                   help="Adam momentum beta1 (default: 0.85)")
+    p.add_argument("--beta2", type=float, default=0.997,
+                   help="Adam RMSProp beta2 (default: 0.997 -> ~333-pair variance window)")
+    p.add_argument("--ema-decay", type=float, default=0.9997,
+                   help="Polyak-Ruppert EMA decay (default: 0.9997 -> ~3,333-pair tail window)")
+    p.add_argument("--ortho-probes", action="store_true",
+                   help="Enable orthogonal block-QR perturbations (default: off, Rademacher +-1 preferred under high match noise)")
     p.add_argument("--no-ortho-probes", action="store_true",
-                   help="Disable orthogonal block-QR perturbations in adam_ortho mode (fall back to Rademacher +-1)")
+                   help="Force Rademacher +-1 perturbations (default behavior; kept for CLI compatibility)")
     p.add_argument("--base-header", type=str, default="",
                    help="Optional C++ HCE header (e.g. cpp_engine/src/v11_headers/hce_params_v11_kb_lam80.h) to read exact initial DEFAULT_EVAL_WEIGHTS")
     p.add_argument("--export-header", type=str, default="",

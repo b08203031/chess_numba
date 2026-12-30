@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Modern SOTA SPSA Optimizer (`AdamOrthogonalSPSA`) for noisy chess match tuning.
+"""Modern Calibrated SPSA Optimizer (`AdamOrthogonalSPSA`) for noisy chess match tuning.
 
-Upgrades over classic Fishtest SPSA:
+Upgrades over classic Fishtest SPSA (statistically calibrated for high-noise chess matches):
   1. Scale-invariant normalized coordinates: u_i = (theta_i - theta0_i) / c_end_i.
-  2. Orthogonal Block-Rademacher perturbations: generates batches of d mutually
-     orthogonal unit-variance directions via QR decomposition, cutting cross-dimension
-     aliasing variance by 2-4x compared to independent Bernoulli +-1 probes.
-  3. Unbiased stochastic rounding + boundary-exact effective step (c_eff) compensation:
-     eliminates dead-zones on small-integer parameters (c_end=1) and wall bias.
-  4. Adaptive Adam-SPSA preconditioning (beta1 momentum + beta2 RMSProp with bias
-     correction, gradient clipping, and scheduled learning rate decay).
-  5. Polyak-Ruppert / EMA iterate averaging (theta_ema) for lower-variance deployment.
+  2. Rademacher +-1 probes by default (minimum kurtosis = 1 under high match noise),
+     with optional Orthogonal Block-QR perturbations (`ortho_probes=True`).
+  3. Unbiased stochastic rounding + boundary-exact effective step (actual_half)
+     compensation: eliminates dead-zones on small-integer parameters (c_end=1).
+  4. Calibrated Adam-SPSA preconditioning:
+     - Robbins-Monro square-summable decay lr_k ~ (A+k)^(-0.85*alpha) (~k^-0.512)
+       so late-stage random-walk variance converges cleanly.
+     - Long-horizon beta2=0.997 + cross-axis v_hat floor (0.5 * mean(v_hat)) to
+       prevent denominator estimation noise and wall-clipped step inflation.
+     - Automatic draw-rate / perturbation-scale normalization across UHO/standard books.
+  5. Long-window Polyak-Ruppert EMA iterate averaging (ema_decay=0.9997, ~3.3k pairs).
 
 Compatible with both `tune_eval_match/spsa_match.py` and `tune_search/search_tuner.py`.
 """
@@ -33,9 +36,9 @@ def stochastic_round_clipped(val: float, lo: float, hi: float, rng: random.Rando
 
 
 class AdamOrthogonalSPSA:
-    """Normalized Adam-SPSA with Orthogonal Perturbations and EMA Iterate Averaging."""
+    """Calibrated Normalized Adam-SPSA with Rademacher/Orthogonal probes and EMA."""
 
-    ALGO_NAME = "adam_ortho_spsa_v1"
+    ALGO_NAME = "adam_spsa_v2"
 
     def __init__(
         self,
@@ -48,13 +51,14 @@ class AdamOrthogonalSPSA:
         A_ratio: float = 0.1,
         alpha: float = 0.602,
         gamma: float = 0.101,
-        lr: float = 0.08,
+        lr: float = 0.014,
+        lr_exp: float | None = None,
         beta1: float = 0.85,
-        beta2: float = 0.99,
+        beta2: float = 0.997,
         eps: float = 1e-4,
         grad_clip: float = 3.0,
-        ema_decay: float = 0.992,
-        ortho_probes: bool = True,
+        ema_decay: float = 0.9997,
+        ortho_probes: bool = False,
         stochastic_round: bool = True,
         quantizer: Callable[[str, float], int] | None = None,
         rng: random.Random | None = None,
@@ -80,6 +84,8 @@ class AdamOrthogonalSPSA:
         self.alpha = float(alpha)
         self.gamma = float(gamma)
         self.lr = float(lr)
+        # Robbins-Monro square-summable exponent (> 0.5): 0.85 * 0.602 = 0.5117
+        self.lr_exp = float(lr_exp) if lr_exp is not None else float(0.85 * self.alpha)
         self.beta1 = float(beta1)
         self.beta2 = float(beta2)
         self.eps = float(eps)
@@ -121,8 +127,8 @@ class AdamOrthogonalSPSA:
 
     def _lr_k(self, k: float) -> float:
         kk = max(1.0, float(k))
-        # Normalized step schedule: smoothly decays from lr -> ~0.25*lr at total_pairs
-        return self.lr * (((self.A + 1.0) / (self.A + kk)) ** (0.5 * self.alpha))
+        # Robbins-Monro square-summable decay: lr -> ~0.30*lr at total_pairs (exp ~ 0.512)
+        return self.lr * (((self.A + 1.0) / (self.A + kk)) ** self.lr_exp)
 
     def _next_direction(self) -> np.ndarray:
         """Return a d-vector perturbation direction with E[u_i^2] == 1."""
@@ -219,15 +225,17 @@ class AdamOrthogonalSPSA:
         if g_norm > max_norm and g_norm > 0.0:
             g_u *= max_norm / g_norm
 
-        # Adam moments + bias correction
+        # Adam moments + bias correction + cross-axis floor (prevents wall-clipped inflation)
         t = self.iteration
         self.m = self.beta1 * self.m + (1.0 - self.beta1) * g_u
         self.v = self.beta2 * self.v + (1.0 - self.beta2) * (g_u * g_u)
         m_hat = self.m / (1.0 - (self.beta1 ** t))
         v_hat = self.v / (1.0 - (self.beta2 ** t))
+        v_floor = 0.5 * float(np.mean(v_hat))
+        v_eff = np.maximum(v_hat, v_floor)
 
         lr_k = self._lr_k(k)
-        step_u = lr_k * m_hat / (np.sqrt(v_hat) + self.eps)
+        step_u = lr_k * m_hat / (np.sqrt(v_eff) + self.eps)
 
         # Update theta & bias-corrected EMA (Polyak-Ruppert averaging)
         # Warm-up EMA decay smoothly: faster early, approaching self.ema_decay later
@@ -256,7 +264,12 @@ class AdamOrthogonalSPSA:
             "probe_k": int(probe["k_probe"]),
             "match_pairs": int(n_pairs),
             "total_pairs": int(self.total_pairs),
+            "lr": float(self.lr),
+            "lr_exp": float(self.lr_exp),
             "lr_k": float(lr_k),
+            "beta1": float(self.beta1),
+            "beta2": float(self.beta2),
+            "ema_decay": float(self.ema_decay),
             "c_k": {n: float(c_probe[n]) for n in self.param_names},
             "delta": {n: round(float(delta[n]), 4) for n in self.param_names},
             "theta_minus": {n: int(v) for n, v in tm.items()},
@@ -285,6 +298,7 @@ class AdamOrthogonalSPSA:
             "alpha": float(self.alpha),
             "gamma": float(self.gamma),
             "lr": float(self.lr),
+            "lr_exp": float(self.lr_exp),
             "beta1": float(self.beta1),
             "beta2": float(self.beta2),
             "eps": float(self.eps),
@@ -303,6 +317,8 @@ class AdamOrthogonalSPSA:
     def restore_state(self, st: Mapping) -> None:
         self.iteration = int(st["iteration"])
         self.spsa_iteration = int(st["spsa_iteration"])
+        if "lr_exp" in st:
+            self.lr_exp = float(st["lr_exp"])
         self.theta = {n: float(st["theta"][n]) for n in self.param_names}
         self.theta_ema = {n: float(st["theta_ema"][n]) for n in self.param_names}
         self.m = np.array(st["m"], dtype=np.float64)

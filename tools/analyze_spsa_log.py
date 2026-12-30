@@ -755,6 +755,35 @@ def compute_deep_stats(
     r_scale_val = float(last_row.get("r_scale", hdr_last.get("r_scale", 1.0)))
     k_now = int(iter_nums[-1])
 
+    spsa_algo_val = str(
+        last_row.get("spsa_algo", hdr_last.get("spsa_algo", "classic")) or "classic"
+    ).strip().lower()
+    algo_tag = str(last_row.get("algo", "") or "").strip().lower()
+    is_adam_spsa = (
+        spsa_algo_val in ("adam", "adam_ortho")
+        or algo_tag.startswith("adam_")
+        or ("lr_k" in last_row and not has_ak)
+    )
+    adam_beta1 = float(last_row.get("beta1", hdr_last.get("beta1", 0.85))) if is_adam_spsa else 0.0
+    adam_lr0 = float(last_row.get("lr", hdr_last.get("lr", 0.014))) if is_adam_spsa else 0.0
+    adam_lr_exp = (
+        float(
+            last_row.get(
+                "lr_exp",
+                hdr_last.get(
+                    "lr_exp",
+                    0.5 * alpha_val if algo_tag == "adam_ortho_spsa_v1" else 0.85 * alpha_val,
+                ),
+            )
+        )
+        if is_adam_spsa
+        else 0.0
+    )
+    # Exact AR(1) long-run variance factor for Adam momentum m_t = b1*m_{t-1} + (1-b1)*g_t:
+    # Var(sum_t step_t) = ((1 + b1) / (1 - b1)) * sum_t Var(step_t).
+    # Without this factor, drift_z is inflated by sqrt((1+b1)/(1-b1)) (~3.51x at b1=0.85)!
+    lrv_factor = ((1.0 + adam_beta1) / max(1e-6, 1.0 - adam_beta1)) if is_adam_spsa else 1.0
+
     tail_n = max(1, int(round(T * float(tail_fraction))))
     tail_slice = theta_mat[-tail_n:, :]
     if weight_mode == "linear":
@@ -767,13 +796,13 @@ def compute_deep_stats(
     sum_raw = np.sum(raw_upd_mat, axis=0)
     sum_raw2 = np.sum(raw_upd_mat * raw_upd_mat, axis=0)
     with np.errstate(divide="ignore", invalid="ignore"):
-        dz_full = np.where(sum_raw2 > 0.0, sum_raw / np.sqrt(sum_raw2), 0.0)
+        dz_full = np.where(sum_raw2 > 0.0, sum_raw / np.sqrt(lrv_factor * sum_raw2), 0.0)
         sum_h1 = np.sum(raw_upd_mat[:mid_idx], axis=0)
         sum_h1_2 = np.sum(raw_upd_mat[:mid_idx] ** 2, axis=0)
-        dz_h1 = np.where(sum_h1_2 > 0.0, sum_h1 / np.sqrt(sum_h1_2), 0.0)
+        dz_h1 = np.where(sum_h1_2 > 0.0, sum_h1 / np.sqrt(lrv_factor * sum_h1_2), 0.0)
         sum_h2 = np.sum(raw_upd_mat[mid_idx:], axis=0)
         sum_h2_2 = np.sum(raw_upd_mat[mid_idx:] ** 2, axis=0)
-        dz_h2 = np.where(sum_h2_2 > 0.0, sum_h2 / np.sqrt(sum_h2_2), 0.0)
+        dz_h2 = np.where(sum_h2_2 > 0.0, sum_h2 / np.sqrt(lrv_factor * sum_h2_2), 0.0)
 
     p_vals = [float(2.0 * sp_stats.norm.sf(abs(float(z)))) for z in dz_full]
     q_vals = _bh_fdr(p_vals)
@@ -801,19 +830,33 @@ def compute_deep_stats(
         averaged_params[name] = tavg_i
         significant_params[name] = tavg_i if sig_ok else int(round(t0))
 
-        obs_step2 = float(np.sum((a_k_mat[:, j] / np.maximum(1e-12, c_k_mat[:, j])) ** 2)) if has_ak else None
-        rw1s_now, rw1s_full, s2_now, s2_full = _schedule_rw_variance(
-            N=N_total,
-            k_now=k_now,
-            A=A_val,
-            alpha=alpha_val,
-            gamma=gamma_val,
-            r_scale=r_scale_val,
-            c_end=meta.step_c_end,
-            canonical_r_end=meta.canonical_r_end,
-            var_wl=var_wl,
-            obs_sum_step2=obs_step2,
-        )
+        if is_adam_spsa:
+            k_arr = np.arange(1, max(1, N_total) + 1, dtype=np.float64)
+            lr_arr = adam_lr0 * np.power((A_val + 1.0) / (A_val + k_arr), adam_lr_exp)
+            s2_full_arr = (lr_arr * meta.step_c_end) ** 2
+            s2_full = float(np.sum(s2_full_arr))
+            obs_lr_arr = np.array([float(r.get("lr_k", 0.0)) for r in iters], dtype=np.float64)
+            if np.all(obs_lr_arr > 0.0):
+                s2_now = float(np.sum((obs_lr_arr * meta.step_c_end) ** 2))
+            else:
+                k_eff = max(1, min(k_now, len(s2_full_arr)))
+                s2_now = float(np.sum(s2_full_arr[:k_eff]))
+            rw1s_now = math.sqrt(max(0.0, s2_now))
+            rw1s_full = math.sqrt(max(0.0, s2_full))
+        else:
+            obs_step2 = float(np.sum((a_k_mat[:, j] / np.maximum(1e-12, c_k_mat[:, j])) ** 2)) if has_ak else None
+            rw1s_now, rw1s_full, s2_now, s2_full = _schedule_rw_variance(
+                N=N_total,
+                k_now=k_now,
+                A=A_val,
+                alpha=alpha_val,
+                gamma=gamma_val,
+                r_scale=r_scale_val,
+                c_end=meta.step_c_end,
+                canonical_r_end=meta.canonical_r_end,
+                var_wl=var_wl,
+                obs_sum_step2=obs_step2,
+            )
         rw1s_now_pct = 100.0 * rw1s_now / span
         rw1s_full_pct = 100.0 * rw1s_full / span
         budget_pct = 100.0 * s2_now / max(1e-12, s2_full)
@@ -826,7 +869,10 @@ def compute_deep_stats(
         bflag = "MIN" if last_v <= meta.minimum + 1e-6 else ("MAX" if last_v >= meta.maximum - 1e-6 else "")
 
         raw_rms = float(np.sqrt(np.mean(raw_upd_mat[:, j] ** 2))) if has_raw else 0.0
-        step_last = abs(float(a_k_mat[-1, j] / max(1e-12, c_k_mat[-1, j]))) if has_ak else 0.0
+        if is_adam_spsa:
+            step_last = abs(float(last_row.get("lr_k", 0.0)) * meta.step_c_end)
+        else:
+            step_last = abs(float(a_k_mat[-1, j] / max(1e-12, c_k_mat[-1, j]))) if has_ak else 0.0
         traj_sum_app = float(np.sum(app_upd_mat[:, j]))
         traj_discrepancy = delta_t0 - traj_sum_app
 
@@ -930,7 +976,7 @@ def compute_deep_stats(
     with np.errstate(divide="ignore", invalid="ignore"):
         cum_dz_eval = np.where(
             cum_raw2[eval_indices] > 0.0,
-            cum_raw[eval_indices] / np.sqrt(cum_raw2[eval_indices]),
+            cum_raw[eval_indices] / np.sqrt(lrv_factor * cum_raw2[eval_indices]),
             0.0,
         )
     cum_chi2_eval = np.sum(cum_dz_eval ** 2, axis=1)
@@ -952,15 +998,22 @@ def compute_deep_stats(
     k_arr_full = np.arange(1, N_total + 1, dtype=np.float64)
     k_now_clamped = np.clip(iter_nums, 1, N_total)
     s2_cum_by_axis = np.zeros((T, D), dtype=np.float64)
-    for j, n in enumerate(names):
-        meta = metas[n]
-        c_arr = meta.step_c_end * np.power(N_total / k_arr_full, gamma_val)
-        r_eff = meta.canonical_r_end * r_scale_val
-        a_base = (r_eff * (meta.step_c_end ** 2)) * ((A_val + N_total) ** alpha_val)
-        a_arr = a_base / np.power(A_val + k_arr_full, alpha_val)
-        s2_arr = (a_arr / np.maximum(1e-12, c_arr)) ** 2
-        s2_cum = np.cumsum(s2_arr)
-        s2_cum_by_axis[:, j] = np.sqrt(var_wl * s2_cum[k_now_clamped - 1])
+    if is_adam_spsa:
+        lr_arr_full = adam_lr0 * np.power((A_val + 1.0) / (A_val + k_arr_full), adam_lr_exp)
+        lr2_cum = np.cumsum(lr_arr_full * lr_arr_full)
+        lr_env = np.sqrt(lr2_cum[k_now_clamped - 1])
+        for j, n in enumerate(names):
+            s2_cum_by_axis[:, j] = lr_env * metas[n].step_c_end
+    else:
+        for j, n in enumerate(names):
+            meta = metas[n]
+            c_arr = meta.step_c_end * np.power(N_total / k_arr_full, gamma_val)
+            r_eff = meta.canonical_r_end * r_scale_val
+            a_base = (r_eff * (meta.step_c_end ** 2)) * ((A_val + N_total) ** alpha_val)
+            a_arr = a_base / np.power(A_val + k_arr_full, alpha_val)
+            s2_arr = (a_arr / np.maximum(1e-12, c_arr)) ** 2
+            s2_cum = np.cumsum(s2_arr)
+            s2_cum_by_axis[:, j] = np.sqrt(var_wl * s2_cum[k_now_clamped - 1])
 
     global_budget_pct = float(np.mean([r["budget_spent_pct"] for r in param_rows])) if param_rows else 0.0
     sig_z20_count = sum(1 for r in param_rows if abs(r["drift_z"]) >= 2.0)

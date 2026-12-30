@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Unit tests for SOTA AdamOrthogonalSPSA, ActiveMirroredCMAES, and C++ header sync."""
+"""Unit tests for Calibrated Adam-SPSA v2, clean v12 parameter blocks, AR(1) diagnostics, and C++ header sync."""
 from __future__ import annotations
 
+import json
 import math
 import random
 import tempfile
@@ -10,69 +11,112 @@ from pathlib import Path
 
 import numpy as np
 
-from tune_eval_match.cmaes_tuner import ActiveMirroredCMAES
+from tools.analyze_spsa_log import compute_deep_stats, load_and_clean_log
+from tune_eval_match.eval_weights import EVAL_PARAM_INDEX
 from tune_eval_match.header_sync import (
+    default_cpp_header,
     export_patched_header,
     params_from_header,
     parse_ew_from_header,
 )
-from tune_eval_match.param_config import BLOCKS, bounds, set_active_block, step_c
+from tune_eval_match.param_config import BLOCKS
 from tune_eval_match.sota_spsa import AdamOrthogonalSPSA, stochastic_round_clipped
 
 ROOT = Path(__file__).resolve().parents[1]
-V11_LAM80_HDR = ROOT / "cpp_engine" / "src" / "v11_headers" / "hce_params_v11_kb_lam80.h"
+V12_DEFAULT_HDR = default_cpp_header(ROOT)
 
 
-class TestHeaderSync(unittest.TestCase):
+class TestHeaderSyncAndBlocks(unittest.TestCase):
     def test_parse_and_patch_header_roundtrip(self):
-        if not V11_LAM80_HDR.is_file():
-            self.skipTest("v11_kb_lam80 header not present")
-        ew = parse_ew_from_header(V11_LAM80_HDR)
+        if not V12_DEFAULT_HDR.is_file():
+            self.skipTest("hce_params_redesign.h not present")
+        ew = parse_ew_from_header(V12_DEFAULT_HDR)
         self.assertEqual(len(ew), 128)
-        p = params_from_header(V11_LAM80_HDR, ["KING_DANGER_THRESHOLD", "KING_DANGER_OUT_MG_NUM", "TEMPO_BONUS"])
+        p = params_from_header(V12_DEFAULT_HDR, ["KING_DANGER_OFFSET", "KING_DANGER_OUT_MG_NUM", "TEMPO_BONUS"])
         self.assertEqual(len(p), 3)
 
         with tempfile.TemporaryDirectory() as td:
             out_h = Path(td) / "patched.h"
             updated = {
-                "KING_DANGER_THRESHOLD": int(p["KING_DANGER_THRESHOLD"]) + 5,
+                "KING_DANGER_OFFSET": int(p["KING_DANGER_OFFSET"]) + 5,
                 "TEMPO_BONUS": int(p["TEMPO_BONUS"]) + 2,
             }
-            export_patched_header(V11_LAM80_HDR, updated, out_h, banner_note="unit_test")
+            export_patched_header(V12_DEFAULT_HDR, updated, out_h, banner_note="unit_test")
             raw = out_h.read_bytes()
             self.assertEqual(raw.count(b"\r\r\n"), 0)
-            p2 = params_from_header(out_h, ["KING_DANGER_THRESHOLD", "KING_DANGER_OUT_MG_NUM", "TEMPO_BONUS"])
-            self.assertEqual(int(p2["KING_DANGER_THRESHOLD"]), updated["KING_DANGER_THRESHOLD"])
+            p2 = params_from_header(out_h, ["KING_DANGER_OFFSET", "KING_DANGER_OUT_MG_NUM", "TEMPO_BONUS"])
+            self.assertEqual(int(p2["KING_DANGER_OFFSET"]), updated["KING_DANGER_OFFSET"])
             self.assertEqual(int(p2["TEMPO_BONUS"]), updated["TEMPO_BONUS"])
             self.assertEqual(int(p2["KING_DANGER_OUT_MG_NUM"]), int(p["KING_DANGER_OUT_MG_NUM"]))
 
     def test_coupled_material_guard(self):
-        if not V11_LAM80_HDR.is_file():
-            self.skipTest("v11_kb_lam80 header not present")
+        if not V12_DEFAULT_HDR.is_file():
+            self.skipTest("hce_params_redesign.h not present")
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(ValueError):
-                export_patched_header(V11_LAM80_HDR, {"MAT_N_MG": 999}, Path(td) / "bad.h")
+                export_patched_header(V12_DEFAULT_HDR, {"MAT_N_MG": 999}, Path(td) / "bad.h")
 
-    def test_new_dynamic_blocks_clean(self):
-        self.assertEqual(len(BLOCKS["king_danger_core"]), 22)
-        self.assertGreaterEqual(len(BLOCKS["dynamic_non_ks"]), 45)
-        self.assertEqual(
-            len(BLOCKS["dynamic_all"]),
-            len(BLOCKS["king_danger_core"]) + len(BLOCKS["dynamic_non_ks"]),
+    def test_v12_stage_blocks_clean_and_non_collinear(self):
+        stages = (
+            "v12_stage1_king_danger",
+            "v12_stage2_threats_mg_scales",
+            "v12_stage3_threats_eg",
+            "v12_stage4_passed_path",
         )
-        # Ensure zero overlap with static material/passed rank tables
-        for k in BLOCKS["dynamic_all"]:
-            self.assertFalse(k.startswith("MAT_"))
-            self.assertFalse(k.startswith("PASSED_RANK"))
+        seen: set[str] = set()
+        ew = parse_ew_from_header(V12_DEFAULT_HDR) if V12_DEFAULT_HDR.is_file() else None
+        for bname in stages:
+            blk = BLOCKS[bname]
+            self.assertGreaterEqual(len(blk), 7)
+            self.assertLessEqual(len(blk), 18)
+            # Zero exact algebraic collinearity inside each stage
+            self.assertFalse(
+                "SPACE_BONUS_DIVISOR" in blk and "SPACE_SCALE_DIVISOR" in blk,
+                f"Collinear space divisors in {bname}",
+            )
+            self.assertFalse(
+                "IMBALANCE_DIVISOR" in blk and ("IMBALANCE_SCALE_MG" in blk or "IMBALANCE_SCALE_EG" in blk),
+                f"Collinear imbalance divisor/scale in {bname}",
+            )
+            self.assertNotIn("PASSED_DYNAMICS_MULT", blk)
+            self.assertNotIn("KING_PROX_FRIENDLY_MULT", blk)
+            for pname, (_fb, lo, hi, c, _r) in blk.items():
+                self.assertNotIn(pname, seen, f"Duplicate param {pname} across stages")
+                seen.add(pname)
+                self.assertFalse(pname.startswith("MAT_"))
+                self.assertFalse(pname.startswith("PASSED_RANK"))
+                self.assertGreater(c, 0)
+                if ew is not None:
+                    cur = ew[EVAL_PARAM_INDEX[pname]]
+                    self.assertGreaterEqual(cur, lo, f"{pname}={cur} < lo={lo}")
+                    self.assertLessEqual(cur, hi, f"{pname}={cur} > hi={hi}")
 
 
-class TestAdamOrthogonalSPSA(unittest.TestCase):
+class TestCalibratedAdamSPSA(unittest.TestCase):
     def test_stochastic_rounding_unbiased(self):
         rng = random.Random(123)
         draws = [stochastic_round_clipped(3.3, 0.0, 10.0, rng) for _ in range(4000)]
         self.assertAlmostEqual(sum(draws) / len(draws), 3.3, delta=0.03)
 
-    def test_orthogonal_probe_basis(self):
+    def test_rademacher_default_and_robbins_monro_exponent(self):
+        names = [f"p{i}" for i in range(6)]
+        opt = AdamOrthogonalSPSA(
+            names,
+            {n: 50.0 for n in names},
+            bounds_map={n: (0.0, 100.0) for n in names},
+            c_end_map={n: 4.0 for n in names},
+            total_pairs=20000,
+            rng=random.Random(7),
+        )
+        self.assertFalse(opt.ortho_probes)
+        self.assertGreater(opt.lr_exp, 0.5)
+        self.assertAlmostEqual(opt.beta2, 0.997, places=6)
+        self.assertAlmostEqual(opt.ema_decay, 0.9997, places=6)
+        pr = opt.sample_pair_probe()
+        for n in names:
+            self.assertIn(pr["delta"][n], (-1.0, 1.0))
+
+    def test_optional_orthogonal_probe_basis(self):
         names = [f"p{i}" for i in range(8)]
         opt = AdamOrthogonalSPSA(
             names,
@@ -98,6 +142,7 @@ class TestAdamOrthogonalSPSA(unittest.TestCase):
             c_end_map={n: 2.0 for n in names},
             total_pairs=400,
             lr=0.25,
+            ema_decay=0.98,
             rng=random.Random(99),
         )
         noise_rng = np.random.default_rng(99)
@@ -109,16 +154,13 @@ class TestAdamOrthogonalSPSA(unittest.TestCase):
             lp = float(np.sum((vp - target) ** 2))
             diff = (lm - lp) / 400.0
             p_win = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, diff))))
-            # Simulate 2-game noisy pair outcome in {0, 0.5, 1.0, 1.5, 2.0}
-            s = sum(1.0 if noise_rng.random() < p_win else 0.0 for _ in range(2))
-            return s
+            return sum(1.0 if noise_rng.random() < p_win else 0.0 for _ in range(2))
 
         init_err = float(np.linalg.norm(target))
         for k in range(1, 201):
             pr = opt.sample_pair_probe(k_pair=k)
             opt.apply_pair_outcome(pr, eval_pair(pr["theta_minus"], pr["theta_plus"]))
 
-        # Round-trip checkpoint
         saved = opt.export_state()
         opt2 = AdamOrthogonalSPSA(
             names,
@@ -127,6 +169,7 @@ class TestAdamOrthogonalSPSA(unittest.TestCase):
             c_end_map={n: 2.0 for n in names},
             total_pairs=400,
             lr=0.25,
+            ema_decay=0.98,
             rng=random.Random(1),
         )
         opt2.restore_state(saved)
@@ -138,68 +181,68 @@ class TestAdamOrthogonalSPSA(unittest.TestCase):
         final_err = float(np.linalg.norm(final_v - target))
         self.assertLess(final_err, init_err * 0.45)
 
-
-class TestActiveMirroredCMAES(unittest.TestCase):
-    def test_mirrored_and_coupled_valley_convergence(self):
-        set_active_block("king_danger_core")
-        names = [f"k{i}" for i in range(12)]
-        opt = ActiveMirroredCMAES(
+    def test_analyze_spsa_log_ar1_calibration_under_pure_noise(self):
+        """Under pure zero-signal noise, AR(1)-corrected Adam Omnibus chi2/dof must stay ~1 (not ~12)."""
+        names = list(BLOCKS["v12_stage1_king_danger"].keys())
+        init = {n: 100.0 for n in names}
+        bmap = {n: (-500.0, 500.0) for n in names}
+        cmap = {n: 10.0 for n in names}
+        N = 1200
+        opt = AdamOrthogonalSPSA(
             names,
-            {n: 0.0 for n in names},
-            bounds_map={n: (-40.0, 40.0) for n in names},
-            scale_map={n: 2.0 for n in names},
-            popsize=14,
-            sigma0=1.5,
-            seed=42,
+            init,
+            bounds_map=bmap,
+            c_end_map=cmap,
+            total_pairs=N,
+            lr=0.014,
+            beta1=0.85,
+            beta2=0.997,
+            ema_decay=0.9997,
+            rng=random.Random(2026),
         )
-        cands0 = opt.ask()
-        self.assertEqual(len(cands0), 14)
-        for i in range(0, 14, 2):
-            np.testing.assert_allclose(cands0[i]["z"], -cands0[i + 1]["z"], atol=1e-12)
+        noise_rng = random.Random(777)
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "spsa_log.jsonl"
+            with log_path.open("w", encoding="utf-8", newline="\n") as f:
+                start_rec = {
+                    "event": "start",
+                    "timestamp": 1000.0,
+                    "spsa_algo": "adam",
+                    "block": "v12_stage1_king_danger",
+                    "params": names,
+                    "schedule_total_pairs": N,
+                    "A": opt.A,
+                    "alpha": opt.alpha,
+                    "gamma": opt.gamma,
+                    "lr": opt.lr,
+                    "lr_exp": opt.lr_exp,
+                    "beta1": opt.beta1,
+                    "beta2": opt.beta2,
+                    "ema_decay": opt.ema_decay,
+                    "current_params": dict(opt.current_params),
+                }
+                f.write(json.dumps(start_rec) + "\n")
+                for k in range(1, N + 1):
+                    pr = opt.sample_pair_probe(k_pair=k)
+                    # Pure symmetric random pair outcome in {0.0, 0.5, 1.0, 1.5, 2.0}
+                    pts = noise_rng.choice((0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.0))
+                    rec = opt.apply_pair_outcome(pr, pts)
+                    rec["event"] = "iteration"
+                    rec["timestamp"] = 1000.0 + float(k)
+                    rec["params"] = names
+                    rec["spsa_algo"] = "adam"
+                    f.write(json.dumps(rec) + "\n")
 
-        # Coupled rotated ellipsoid target (like KING_DANGER_THRESHOLD x KING_DANGER_OUT_MG_NUM)
-        target = np.array([12.0, -10.0, 8.0, -14.0, 6.0, -8.0, 10.0, -6.0, 4.0, -12.0, 9.0, -7.0])
-        rng = np.random.default_rng(7)
-        Q, _ = np.linalg.qr(rng.standard_normal((12, 12)))
-        eig = np.geomspace(1.0, 25.0, 12)
-        H = (Q * eig) @ Q.T
-
-        def loss(v):
-            d = v - target
-            return float(d @ H @ d)
-
-        init_dist = float(np.linalg.norm(target))
-        for g in range(35):
-            if g == 18:
-                # Test checkpoint restore mid-flight
-                st = opt.export_state()
-                opt2 = ActiveMirroredCMAES(
-                    names,
-                    {n: 0.0 for n in names},
-                    bounds_map={n: (-40.0, 40.0) for n in names},
-                    scale_map={n: 2.0 for n in names},
-                    popsize=14,
-                    sigma0=1.5,
-                    seed=1,
-                )
-                opt2.restore_state(st)
-                opt = opt2
-            m_vec = np.array([opt.mean_params_int()[n] for n in names], dtype=np.float64)
-            lm = loss(m_vec)
-            cs = opt.ask()
-            scores = []
-            for c in cs:
-                v = np.array([c["params_int"][n] for n in names], dtype=np.float64)
-                diff = (lm - loss(v)) / 2000.0
-                p = 1.0 / (1.0 + math.exp(-max(-8.0, min(8.0, diff))))
-                # 16 noisy games per candidate
-                sc = float(rng.binomial(16, p)) / 16.0
-                scores.append(sc)
-            info = opt.tell(cs, scores)
-            self.assertGreater(info["cond"], 0.99)
-
-        final_v = np.array([opt.mean_params_int()[n] for n in names], dtype=np.float64)
-        self.assertLess(float(np.linalg.norm(final_v - target)), init_dist * 0.45)
+            cleaned = load_and_clean_log(log_path, warn=False)
+            stats = compute_deep_stats(cleaned)
+            ratio = float(stats["chi2_ratio"])
+            # Without AR(1) correction, beta1=0.85 inflates chi2/dof to ~12.3!
+            # With exact AR(1) correction, chi2/dof on 16 dims stays near 1.0 (< 2.5).
+            self.assertLess(ratio, 2.5, f"AR(1) calibration failed: chi2/dof={ratio:.2f}")
+            self.assertGreater(ratio, 0.25)
+            # Also verify cumulative curve & RW1sigma envelope exist and match Adam scale
+            self.assertEqual(len(stats["param_rows"]), len(names))
+            self.assertGreater(float(stats["rw1s_curve"][-1, 0]), 0.0)
 
 
 if __name__ == "__main__":
