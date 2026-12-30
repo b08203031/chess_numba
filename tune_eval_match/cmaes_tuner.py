@@ -455,6 +455,8 @@ def _evaluate_population_crn(
     nodes: int,
     movetime_ms: int,
     adjudicate: bool,
+    gen_label: str = "",
+    log_interval_s: float = 20.0,
 ) -> tuple[list[float], list[list[int]], int, float]:
     """Evaluate all lambda candidates against mean_params on the IDENTICAL CRN openings."""
     ew_mean = format_overrides(EVAL_PARAM_INDEX, mean_params)
@@ -464,10 +466,14 @@ def _evaluate_population_crn(
     gen_fens = [openings[(opening_offset + p) % len(openings)] for p in range(pairs_per_cand)]
     # Dispatch all (cand_idx, pair_idx) jobs across the persistent CppWorkerPool!
     tasks = [(ci, pi) for pi in range(pairs_per_cand) for ci in range(len(cands))]
+    total_pairs = len(tasks)
+    total_games_target = 2 * total_pairs
     pts_b = [0.0] * len(cands)
     pentas = [[0, 0, 0, 0, 0] for _ in range(len(cands))]
     total_nodes = 0
+    done_pairs = 0
     t0 = time.time()
+    last_log = t0
 
     def _run_job(job: tuple[int, int]):
         ci, pi = job
@@ -486,11 +492,28 @@ def _evaluate_population_crn(
         return ci, pb, nd
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=pool.concurrency) as ex:
-        for ci, pb, nd in ex.map(_run_job, tasks):
+        futs = [ex.submit(_run_job, job) for job in tasks]
+        for fut in concurrent.futures.as_completed(futs):
+            ci, pb, nd = fut.result()
             pts_b[ci] += pb
             total_nodes += nd
             bi = min(4, max(0, int(round(pb * 2.0))))
             pentas[ci][bi] += 1
+            done_pairs += 1
+            now = time.time()
+            if log_interval_s > 0 and done_pairs < total_pairs and (now - last_log >= log_interval_s):
+                el = max(1e-6, now - t0)
+                done_g = 2 * done_pairs
+                gps = done_g / el
+                eta_s = (total_games_target - done_g) / max(1e-6, gps)
+                mnps = (total_nodes / el) / 1e6
+                prefix = f"  [{gen_label}] " if gen_label else "  [cmaes] "
+                print(
+                    f"{prefix}{done_g}/{total_games_target}g ({100.0 * done_pairs / total_pairs:4.1f}%) | "
+                    f"{gps:.2f} g/s | {mnps:.2f} MNPS | ETA {eta_s / 60.0:.1f}m",
+                    flush=True,
+                )
+                last_log = now
 
     games_per = 2 * pairs_per_cand
     scores = [p / max(1, games_per) for p in pts_b]
@@ -671,6 +694,7 @@ def main(argv=None) -> int:
                 nodes=int(args.nodes),
                 movetime_ms=int(args.movetime_ms),
                 adjudicate=bool(args.adjudicate),
+                gen_label=f"gen {opt.generation + 1}/{target_gen}",
             )
             l1_off += int(args.pairs_per_cand)
 
