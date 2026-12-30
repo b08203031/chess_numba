@@ -116,8 +116,9 @@ class ActiveMirroredCMAES:
         scale_map: dict[str, float],
         popsize: int = 0,
         sigma0: float = 1.25,
-        sigma_min: float = 0.12,
+        sigma_min: float = 0.20,
         sigma_max: float = 4.0,
+        cm: float = 0.60,
         active_cov: bool = True,
         mirrored: bool = True,
         seed: int = 20261231,
@@ -145,6 +146,7 @@ class ActiveMirroredCMAES:
         self.mirrored = bool(mirrored)
         self.sigma_min = float(sigma_min)
         self.sigma_max = float(sigma_max)
+        self.cm = float(max(0.1, min(1.0, cm)))
 
         # Recombination weights (Hansen 2016 Table 1, positive + active negative)
         raw_w = np.array(
@@ -284,7 +286,8 @@ class ActiveMirroredCMAES:
         y_ordered = np.array([(cands[int(i)]["u_eff"] - old_mean) / self.sigma for i in order], dtype=np.float64)
         y_w = np.sum(self.weights[: self.mu, None] * y_ordered[: self.mu], axis=0)
 
-        self.mean = np.clip(old_mean + self.sigma * y_w, self.lo_u, self.hi_u)
+        # Hansen (2016) noisy-objective mean learning rate cm < 1 cuts random-walk variance by cm^2
+        self.mean = np.clip(old_mean + self.cm * self.sigma * y_w, self.lo_u, self.hi_u)
 
         # C^{-1/2} * y_w
         inv_sqrt_C_yw = self.B @ ((self.B.T @ y_w) / self.D)
@@ -348,6 +351,7 @@ class ActiveMirroredCMAES:
         return {
             "param_names": list(self.param_names),
             "lam": int(self.lam),
+            "cm": float(self.cm),
             "generation": int(self.generation),
             "total_evals": int(self.total_evals),
             "sigma": float(self.sigma),
@@ -366,6 +370,8 @@ class ActiveMirroredCMAES:
             raise ValueError(f"CMA-ES checkpoint popsize={st['lam']} != {self.lam}")
         self.generation = int(st["generation"])
         self.total_evals = int(st["total_evals"])
+        if "cm" in st:
+            self.cm = float(st["cm"])
         self.sigma = float(st["sigma"])
         self.mean = np.array(st["mean"], dtype=np.float64)
         self.pc = np.array(st["pc"], dtype=np.float64)
@@ -514,12 +520,13 @@ def main(argv=None) -> int:
     ap.add_argument("--export-header", type=str, default="",
                     help="Optional output C++ header path auto-patched with current/best CMA-ES mean")
     # CMA-ES hyperparameters
-    ap.add_argument("--popsize", type=int, default=16, help="Population size lambda (even, recommended 14-20 for d=22)")
+    ap.add_argument("--popsize", type=int, default=24, help="Population size lambda (even, 24 recommended for d=22 noisy chess)")
     ap.add_argument("--sigma0", type=float, default=1.25, help="Initial normalized step size in units of step_c (default: 1.25)")
-    ap.add_argument("--sigma-min", type=float, default=0.12)
+    ap.add_argument("--sigma-min", type=float, default=0.20, help="Floor on normalized sigma to prevent integer dead-zones (default: 0.20)")
     ap.add_argument("--sigma-max", type=float, default=4.0)
-    ap.add_argument("--generations", type=int, default=60, help="Number of CMA-ES generations to run")
-    ap.add_argument("--pairs-per-cand", type=int, default=12,
+    ap.add_argument("--cm", type=float, default=0.60, help="Hansen (2016) noisy-objective mean learning rate in (0, 1] (default: 0.60)")
+    ap.add_argument("--generations", type=int, default=35, help="Number of CMA-ES generations to run")
+    ap.add_argument("--pairs-per-cand", type=int, default=16,
                     help="CRN color-swapped pairs per candidate per generation (2*P games/cand)")
     ap.add_argument("--no-active", action="store_true", help="Disable active negative covariance weights")
     ap.add_argument("--no-mirrored", action="store_true", help="Disable mirrored +-z sampling")
@@ -536,9 +543,9 @@ def main(argv=None) -> int:
     ap.add_argument("--adjudicate", action="store_true", default=True)
     ap.add_argument("--no-adjudicate", action="store_true")
     # L2 Validation Gate vs initial baseline
-    ap.add_argument("--l2-every", type=int, default=10, help="Run L2 verification vs baseline every N gens (0=off)")
-    ap.add_argument("--l2-nodes", type=int, default=60000, help="Fixed nodes per move for L2 gate")
-    ap.add_argument("--l2-games", type=int, default=400, help="Max games for L2 gate (even)")
+    ap.add_argument("--l2-every", type=int, default=17, help="Run L2 verification vs baseline every N gens (0=off)")
+    ap.add_argument("--l2-nodes", type=int, default=150000, help="Fixed nodes per move for L2 gate")
+    ap.add_argument("--l2-games", type=int, default=800, help="Max games for L2 gate (even)")
     ap.add_argument("--l2-batch-games", type=int, default=80)
     ap.add_argument("--l2-sprt", type=str, default="0,5", help="Pentanomial SPRT bounds ELO0,ELO1 for L2")
     # State / IO
@@ -605,6 +612,7 @@ def main(argv=None) -> int:
         sigma0=float(args.sigma0),
         sigma_min=float(args.sigma_min),
         sigma_max=float(args.sigma_max),
+        cm=float(args.cm),
         active_cov=not bool(args.no_active),
         mirrored=not bool(args.no_mirrored),
         seed=int(args.seed),
@@ -627,8 +635,8 @@ def main(argv=None) -> int:
         print(f"[cmaes] resumed gen={opt.generation} sigma={opt.sigma:.3f} l1_off={l1_off}", flush=True)
 
     print(
-        f"[cmaes] block={block_name} (d={opt.d}) lam={opt.lam} mu={opt.mu} "
-        f"active={opt.active_cov} mirrored={opt.mirrored} sigma0={opt.sigma:.3f}\n"
+        f"[cmaes] block={block_name} (d={opt.d}) lam={opt.lam} mu={opt.mu} cm={opt.cm:.2f} "
+        f"active={opt.active_cov} mirrored={opt.mirrored} sigma0={opt.sigma:.3f} smin={opt.sigma_min:.2f}\n"
         f"        exe={exe_path.name} base_hdr={base_header or '(python constants)'}\n"
         f"        L1: {args.pairs_per_cand} pairs/cand ({2*args.pairs_per_cand*opt.lam} g/gen) "
         f"@ {'nodes=' + str(args.nodes) if args.movetime_ms <= 0 else 'mt=' + str(args.movetime_ms) + 'ms'} "

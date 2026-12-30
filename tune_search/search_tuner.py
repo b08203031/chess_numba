@@ -1395,10 +1395,10 @@ def main():
         default="classic",
         help="SPSA algorithm: classic (Fishtest) or adam_ortho (SOTA Normalized Adam-SPSA + Orthogonal Probes + EMA; requires --async-spsa)",
     )
-    parser.add_argument("--lr", type=float, default=0.08, help="Normalized learning rate for --spsa-algo adam_ortho")
+    parser.add_argument("--lr", type=float, default=0.012, help="Normalized learning rate for --spsa-algo adam_ortho (default: 0.012)")
     parser.add_argument("--beta1", type=float, default=0.85, help="Adam beta1 for --spsa-algo adam_ortho")
     parser.add_argument("--beta2", type=float, default=0.99, help="Adam beta2 for --spsa-algo adam_ortho")
-    parser.add_argument("--ema-decay", type=float, default=0.992, help="Polyak-Ruppert EMA decay for --spsa-algo adam_ortho")
+    parser.add_argument("--ema-decay", type=float, default=0.999, help="Polyak-Ruppert EMA decay for --spsa-algo adam_ortho (default: 0.999)")
     parser.add_argument("--no-ortho-probes", action="store_true", help="Disable orthogonal QR probes in adam_ortho mode")
 
     args = parser.parse_args()

@@ -843,14 +843,14 @@ def main(argv=None) -> int:
                    help="Fishtest-style async pair-wise SPSA (1 color-swapped pair per update)")
     p.add_argument("--spsa-algo", type=str, default="classic", choices=("classic", "adam_ortho"),
                    help="Async SPSA algorithm: classic (Fishtest) or adam_ortho (SOTA Normalized Adam-SPSA + Orthogonal Probes + EMA)")
-    p.add_argument("--lr", type=float, default=0.08,
-                   help="Normalized learning rate for --spsa-algo adam_ortho (default: 0.08)")
+    p.add_argument("--lr", type=float, default=0.012,
+                   help="Normalized learning rate for --spsa-algo adam_ortho (default: 0.012 -> RW1sigma ~1.3c @ N=20k)")
     p.add_argument("--beta1", type=float, default=0.85,
                    help="Adam momentum beta1 for --spsa-algo adam_ortho (default: 0.85)")
     p.add_argument("--beta2", type=float, default=0.99,
                    help="Adam RMSProp beta2 for --spsa-algo adam_ortho (default: 0.99)")
-    p.add_argument("--ema-decay", type=float, default=0.992,
-                   help="Polyak-Ruppert EMA decay for --spsa-algo adam_ortho (default: 0.992)")
+    p.add_argument("--ema-decay", type=float, default=0.999,
+                   help="Polyak-Ruppert EMA decay for --spsa-algo adam_ortho (default: 0.999 -> ~1000-pair tail)")
     p.add_argument("--no-ortho-probes", action="store_true",
                    help="Disable orthogonal block-QR perturbations in adam_ortho mode (fall back to Rademacher +-1)")
     p.add_argument("--base-header", type=str, default="",
