@@ -58,6 +58,9 @@ tuner/tuned_*.py
 !nnue_trainer/bullet_colab_runner.ipynb
 ag-*.json
 
+# Large opening books (downloaded locally from official-stockfish/books)
+data/UHO_Lichess_4852_v1.epd
+
 # C++ engine (self-contained package; keep parity test references tracked)
 !cpp_engine/tests/*.txt
 cpp_engine/chess_cpp

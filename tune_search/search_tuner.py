@@ -99,10 +99,7 @@ def _build_inprocess_runner(args, param_names, start_batch=0):
             + ", ".join(compile_time)
         )
 
-    if args.openings:
-        openings_path = Path(args.openings)
-    else:
-        openings_path = ROOT / "data" / "openings.epd"
+    openings_path = _resolve_default_openings_epd(args.openings)
     # --openings-limit lets a long campaign draw a fresh opening for every pair
     # (e.g. 600 batches x 7 pairs) instead of wrapping a 500-position list.
     # Keep it constant across --resume runs: it fixes the shuffled opening order.
@@ -117,7 +114,7 @@ def _build_inprocess_runner(args, param_names, start_batch=0):
     n_pairs_per_batch = max(1, int(args.games) // 2)
     batch_counter = {"n": int(start_batch)}
     print(
-        f"[inprocess] openings={len(openings)} nodes={args.nodes} "
+        f"[inprocess] openings={len(openings)} ({openings_path.name}) nodes={args.nodes} "
         f"concurrency={args.concurrency} tt={args.tt_mb}MB",
         flush=True,
     )
@@ -175,6 +172,7 @@ def _save_state(path: Path, optimizer, *, backend, profile, param_names, args, l
     nnue_spec = getattr(args, "nnue", None)
     eval_mode = "nnue" if _is_nnue_spec_enabled(nnue_spec) else "hce"
     path.parent.mkdir(parents=True, exist_ok=True)
+    spsa_algo = str(getattr(args, "spsa_algo", "classic") or "classic")
     state = {
         "iteration": int(optimizer.iteration),
         "theta": {name: float(value) for name, value in optimizer.theta.items()},
@@ -188,27 +186,32 @@ def _save_state(path: Path, optimizer, *, backend, profile, param_names, args, l
         "nodes": int(args.nodes),
         "concurrency": int(args.concurrency),
         "log": str(log_path) if log_path is not None else None,
-        "match_games": int(optimizer.match_games),
-        "spsa_update_mode": SPSA_UPDATE_MODE,
-        "spsa_schedule": "fishtest_classic",
+        "match_games": int(getattr(optimizer, "match_games", int(args.games))),
+        "spsa_algo": spsa_algo,
+        "spsa_update_mode": SPSA_UPDATE_MODE if spsa_algo == "classic" else optimizer.ALGO_NAME,
+        "spsa_schedule": "fishtest_classic" if spsa_algo == "classic" else "adam_ortho_ema",
         "async_spsa": bool(getattr(args, "async_spsa", False)),
         "movetime_ms": int(getattr(args, "movetime_ms", 0)),
-        "r_scale": float(optimizer.r_scale),
+        "r_scale": float(getattr(optimizer, "r_scale", getattr(args, "r_scale", 1.0))),
         "spsa_iteration": int(optimizer.spsa_iteration),
-        "schedule_total_batches": int(optimizer.total_batches),
-        "match_pairs": int(optimizer.match_pairs),
+        "schedule_total_batches": int(getattr(optimizer, "total_batches", optimizer.total_pairs)),
+        "match_pairs": int(getattr(optimizer, "match_pairs", 1)),
         "total_pairs": int(optimizer.total_pairs),
         "A_ratio": float(optimizer.A_ratio),
         "A": float(optimizer.A),
         "alpha": float(optimizer.alpha),
         "gamma": float(optimizer.gamma),
-        "scale_mode": optimizer.scale_mode,
-        "rounding_mode": str(optimizer.rounding_mode),
+        "scale_mode": str(getattr(optimizer, "scale_mode", args.scale_mode)),
+        "rounding_mode": str(getattr(optimizer, "rounding_mode", args.rounding)),
         # ``random`` drives both SPSA Bernoulli signs and opening selection.
         # Saving it prevents a resumed campaign from silently replaying a
         # different/randomly shifted sequence of perturbations.
         "random_state": _jsonable_random_state(random.getstate()),
     }
+    if hasattr(optimizer, "export_state"):
+        state["adam_state"] = optimizer.export_state()
+        state["ema_params"] = dict(optimizer.ema_params)
+        state["theta_ema"] = {name: float(v) for name, v in optimizer.theta_ema.items()}
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as handle:
         json.dump(state, handle, indent=2, ensure_ascii=False)
@@ -272,6 +275,7 @@ def _load_state(
     expected_movetime_ms=None,
     expected_rounding_mode=None,
     expected_eval_mode=None,
+    expected_spsa_algo="classic",
 ):
     """Restore a compatible state file; never silently mix campaigns."""
     with path.open("r", encoding="utf-8") as handle:
@@ -282,10 +286,20 @@ def _load_state(
         raise ValueError(
             "checkpoint eval_mode differs (hce vs nnue); choose a new --state path"
         )
-    if expected_backend is not None and state.get("spsa_update_mode") != SPSA_UPDATE_MODE:
+    saved_algo = str(state.get("spsa_algo", "classic"))
+    if saved_algo != str(expected_spsa_algo):
         raise ValueError(
-            "checkpoint uses an older SPSA update scale; choose a new --state path"
+            f"checkpoint spsa_algo={saved_algo!r} differs from {expected_spsa_algo!r}; choose a new --state path"
         )
+    if saved_algo == "classic":
+        if expected_backend is not None and state.get("spsa_update_mode") != SPSA_UPDATE_MODE:
+            raise ValueError(
+                "checkpoint uses an older SPSA update scale; choose a new --state path"
+            )
+        if state.get("spsa_schedule") != "fishtest_classic":
+            raise ValueError(
+                "checkpoint uses a non-canonical SPSA schedule; choose a new --state path"
+            )
     if expected_scale_mode is not None and state.get("scale_mode", "registry") != expected_scale_mode:
         raise ValueError(
             "checkpoint uses a different SPSA scale mode; choose a new --state path"
@@ -293,10 +307,6 @@ def _load_state(
     if expected_rounding_mode is not None and state.get("rounding_mode", "deterministic") != expected_rounding_mode:
         raise ValueError(
             "checkpoint uses a different SPSA rounding mode; choose a new --state path"
-        )
-    if state.get("spsa_schedule") != "fishtest_classic":
-        raise ValueError(
-            "checkpoint uses a non-canonical SPSA schedule; choose a new --state path"
         )
     if expected_schedule_total_batches is not None:
         saved_batches = int(state.get("schedule_total_batches", 0))
@@ -340,11 +350,14 @@ def _load_state(
                 f"checkpoint {key}={state[key]!r} differs from requested {expected!r}; "
                 "choose a new --state path"
             )
-    for name in param_names:
-        optimizer.theta[name] = float(state["theta"][name])
-        optimizer.current_params[name] = int(state["current_params"][name])
-    optimizer.iteration = int(state.get("iteration", 0))
-    optimizer.spsa_iteration = int(state.get("spsa_iteration", 0))
+    if hasattr(optimizer, "restore_state") and isinstance(state.get("adam_state"), dict):
+        optimizer.restore_state(state["adam_state"])
+    else:
+        for name in param_names:
+            optimizer.theta[name] = float(state["theta"][name])
+            optimizer.current_params[name] = int(state["current_params"][name])
+        optimizer.iteration = int(state.get("iteration", 0))
+        optimizer.spsa_iteration = int(state.get("spsa_iteration", 0))
     # Older checkpoints did not contain a random state; keep them resumable,
     # but new checkpoints resume the exact SPSA/opening stream.
     if "random_state" in state:
@@ -913,10 +926,26 @@ def _resolve_cpp_backend(cpp_exe_arg: str | None = None) -> Path | None:
     return resolve_cpp_engine_exe(cpp_exe_arg or None)
 
 
+def _resolve_default_openings_epd(explicit_path: str | Path | None) -> Path:
+    """Resolve openings EPD path: explicit -> UHO_Lichess_4852_v1 -> uho_30k -> openings.epd."""
+    if explicit_path is not None and str(explicit_path).strip() != "":
+        return Path(explicit_path)
+    for candidate in (
+        ROOT / "data" / "UHO_Lichess_4852_v1.epd",
+        ROOT / "data" / "uho_30k.epd",
+        ROOT / "data" / "openings.epd",
+    ):
+        if candidate.exists():
+            return candidate
+    return ROOT / "data" / "openings.epd"
+
+
 def _load_openings_epd(path: Path | None, limit: int) -> list[str]:
-    """Pure-Python EPD/FEN loader matching inprocess_match.load_openings without importing Numba."""
+    """Streaming pure-Python EPD/FEN loader preferring Stockfish UHO_Lichess_4852_v1.epd without Numba."""
     if path is None or not path.exists():
         for candidate in (
+            ROOT / "data" / "UHO_Lichess_4852_v1.epd",
+            ROOT / "data" / "uho_30k.epd",
             ROOT / "data" / "openings.epd",
             ROOT / "data" / "hist_diag_openings_500.epd",
             ROOT / "data" / "hist_diag_puzzles_500.epd",
@@ -933,20 +962,21 @@ def _load_openings_epd(path: Path | None, limit: int) -> list[str]:
             "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4",
         ][:limit]
 
+    eff_limit = int(limit) if int(limit) > 0 else 200_000
     fens: list[str] = []
-    text = path.read_text(encoding="utf-8", errors="replace")
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split()
-        if len(parts) >= 4:
-            fen = " ".join(parts[:4])
-            if len(parts) >= 6 and parts[4].isdigit():
-                fen = " ".join(parts[:6])
-            fens.append(fen)
-        if limit > 0 and len(fens) >= limit:
-            break
+    with path.open("r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if ";" in line:
+                line = line.split(";", 1)[0].strip()
+            parts = line.split()
+            if len(parts) >= 4:
+                fen = " ".join(parts[:6]) if (len(parts) >= 6 and parts[4].isdigit()) else (" ".join(parts[:4]) + " 0 1")
+                fens.append(fen)
+            if eff_limit > 0 and len(fens) >= eff_limit:
+                break
     return fens or ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"]
 
 
@@ -960,7 +990,7 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
     opening_seed = int(getattr(args, "opening_seed", OPENING_SHUFFLE_SEED))
     adjudicate = {} if getattr(args, "adjudicate", False) else None
 
-    openings_path = Path(args.openings) if args.openings else (ROOT / "data" / "openings.epd")
+    openings_path = _resolve_default_openings_epd(args.openings)
     openings = _load_openings_epd(
         openings_path,
         limit=max(500, int(optimizer.total_pairs), int(getattr(args, "openings_limit", 0) or 0)),
@@ -996,7 +1026,7 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
         log_backend = spsa_pool.backend_label
         print(
             f"[async-spsa] backend={log_backend} exe={spsa_pool.exe_path.name} "
-            f"nnue={nnue_spec or 'off'} openings={len(openings)} nodes={args.nodes} "
+            f"nnue={nnue_spec or 'off'} openings={len(openings)} ({openings_path.name}) nodes={args.nodes} "
             f"movetime_ms={movetime_ms} concurrency={concurrency} tt={args.tt_mb}MB "
             f"pair_mode=2_games_per_update",
             flush=True,
@@ -1010,7 +1040,7 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
         )
 
         print(
-            f"[async-spsa] backend={backend} openings={len(openings)} nodes={args.nodes} "
+            f"[async-spsa] backend={backend} openings={len(openings)} ({openings_path.name}) nodes={args.nodes} "
             f"concurrency={concurrency} tt={args.tt_mb}MB pair_mode=2_games_per_update",
             flush=True,
         )
@@ -1139,11 +1169,12 @@ def _run_async_spsa(args, optimizer, param_names, *, state_path, log_path):
                     pairs_per_s = done_now / elapsed
                     eta_s = (pairs_to_run - done_now) / pairs_per_s if pairs_per_s > 0 else 0.0
                     mean_recent = sum(recent_scores) / len(recent_scores)
+                    deploy_p = optimizer.ema_params if hasattr(optimizer, "ema_params") else optimizer.current_params
                     diffs = {
-                        n: int(optimizer.current_params[n])
+                        n: int(deploy_p[n])
                         - int(optimizer.specs[n].default_for(use_nnue=use_nnue))
                         for n in param_names
-                        if int(optimizer.current_params[n])
+                        if int(deploy_p[n])
                         != int(optimizer.specs[n].default_for(use_nnue=use_nnue))
                     }
                     top_diffs = dict(
@@ -1277,8 +1308,11 @@ def main():
     parser.add_argument(
         "--openings",
         type=str,
-        default=str(ROOT / "data" / "openings.epd"),
-        help="EPD/FEN source for inprocess matches (default: data/openings.epd)",
+        default=None,
+        help=(
+            "EPD/FEN source (default: auto data/UHO_Lichess_4852_v1.epd "
+            "-> data/uho_30k.epd -> data/openings.epd)"
+        ),
     )
     parser.add_argument(
         "--async-spsa",
@@ -1355,6 +1389,17 @@ def main():
         help="JSONL iteration log (default: timestamped tune_search/logs/ path; resume reuses it)",
     )
     parser.add_argument("--resume", action="store_true", help="resume a compatible SPSA checkpoint")
+    parser.add_argument(
+        "--spsa-algo",
+        choices=("classic", "adam_ortho"),
+        default="classic",
+        help="SPSA algorithm: classic (Fishtest) or adam_ortho (SOTA Normalized Adam-SPSA + Orthogonal Probes + EMA; requires --async-spsa)",
+    )
+    parser.add_argument("--lr", type=float, default=0.08, help="Normalized learning rate for --spsa-algo adam_ortho")
+    parser.add_argument("--beta1", type=float, default=0.85, help="Adam beta1 for --spsa-algo adam_ortho")
+    parser.add_argument("--beta2", type=float, default=0.99, help="Adam beta2 for --spsa-algo adam_ortho")
+    parser.add_argument("--ema-decay", type=float, default=0.992, help="Polyak-Ruppert EMA decay for --spsa-algo adam_ortho")
+    parser.add_argument("--no-ortho-probes", action="store_true", help="Disable orthogonal QR probes in adam_ortho mode")
 
     args = parser.parse_args()
 
@@ -1431,16 +1476,46 @@ def main():
         parser.error("--r-scale must be positive")
 
     initial_params = get_default_params(names=param_names, use_nnue=use_nnue)
-    optimizer = SPSAOptimizer(
-        param_names,
-        initial_params,
-        total_batches=int(schedule_batches),
-        A_ratio=float(args.spsa_a_ratio),
-        match_games=int(args.games),
-        scale_mode=args.scale_mode,
-        r_scale=float(args.r_scale),
-        rounding_mode=args.rounding,
-    )
+    if args.spsa_algo == "adam_ortho":
+        if not args.async_spsa:
+            parser.error("--spsa-algo adam_ortho requires --async-spsa")
+        from tune_eval_match.sota_spsa import AdamOrthogonalSPSA
+
+        specs_map = {n: get_spec(n) for n in param_names}
+        optimizer = AdamOrthogonalSPSA(
+            param_names,
+            initial_params,
+            bounds_map={n: (float(specs_map[n].minimum), float(specs_map[n].maximum)) for n in param_names},
+            c_end_map={n: float(specs_map[n].step) for n in param_names},
+            total_pairs=int(schedule_batches),
+            A_ratio=float(args.spsa_a_ratio),
+            lr=float(args.lr),
+            beta1=float(args.beta1),
+            beta2=float(args.beta2),
+            ema_decay=float(args.ema_decay),
+            ortho_probes=not bool(args.no_ortho_probes),
+            stochastic_round=(args.rounding == "stochastic"),
+            quantizer=(lambda n, v: quantize_integer_value(n, v) if args.scale_mode == "integer" else quantize_value(n, v)),
+            rng=random.Random(args.seed if args.seed is not None else 42),
+        )
+        optimizer.specs = specs_map
+        optimizer.scale_mode = str(args.scale_mode)
+        optimizer.rounding_mode = str(args.rounding)
+        optimizer.r_scale = float(args.r_scale)
+        optimizer.match_games = int(args.games)
+        optimizer.match_pairs = max(1, int(args.games) // 2)
+        optimizer.total_batches = int(schedule_batches)
+    else:
+        optimizer = SPSAOptimizer(
+            param_names,
+            initial_params,
+            total_batches=int(schedule_batches),
+            A_ratio=float(args.spsa_a_ratio),
+            match_games=int(args.games),
+            scale_mode=args.scale_mode,
+            r_scale=float(args.r_scale),
+            rounding_mode=args.rounding,
+        )
     log_path = Path(args.log) if args.log else _default_log_path(state_path, args.resume)
     if args.resume:
         if state_path is None or not state_path.exists():
@@ -1463,6 +1538,7 @@ def main():
                 expected_movetime_ms=int(args.movetime_ms),
                 expected_rounding_mode=args.rounding,
                 expected_eval_mode=eval_mode,
+                expected_spsa_algo=args.spsa_algo,
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(f"cannot resume checkpoint: {exc}")

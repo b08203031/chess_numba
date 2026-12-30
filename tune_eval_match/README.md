@@ -154,3 +154,20 @@ python -u tools/run_eval_param_match.py \
   * **子集診斷**（`19,912 / 20,000` updates）：全域 `χ²/dof=0.85`（`H1/H2 r=-0.411`），拆解發現 `PAWN_PST` 6 軸純屬雜訊（`χ²/dof=0.324, r=-0.734`），訊號集中於 `PASSED_RANK5/6`（`PASSED_RANK5_EG` 4/4 四分位全負、`full_z=-2.31`）。
   * **四組候選 @ `400k nodes`**：`latest` 12 軸 `-3.2 ± 12.3`（982g, ❌）、`omni_peak` 12 軸 `-7.5 ± 13.1`（832g, ❌）、單軸 `PASSED_RANK5_EG=89` `-10.1 ± 16.4`（514g, ❌）、**`h1h2_consistent` 3 軸（`PASSED_PAWN_BONUS[5]=[63, 91], [6]=[126, 91]`）2,080 局 `377W-1400D-303L`（`51.78%` / `+74`）、`+12.37 ± 8.01 Elo`（`[+4.36, +20.38]`）、`SPRT[0,+5]=+2.96` H1✅、`[0,+10]=+4.42` H1✅、`[-5,0]=+4.46` H1✅（`51-80` 步長局 `+58` 局貢獻 78% 淨勝）**。已完整同步 `classical_old/`、`tuner/constants_snapshot.py` 與 `cpp_engine/`。
   * **新紀律**：未來 SPSA 結案檢定必並列測試 **`h1h2_consistent`（過濾後 `tail50`）** 與整包 `tail50`，避免高原雜訊軸稀釋少數真實正向軸。
+
+---
+
+## 7. 現代 SOTA C++ 對局調參架構（`Adam-Ortho SPSA` + `Active Mirrored CRN CMA-ES`，2026-12-30）
+
+針對 `v11` / `v12` 等現代 C++ HCE 標頭檔（`cpp_engine/src/v11_headers/`、`v12_headers/`）新增完全零 Numba 匯入負擔的 C++ `match-worker` 雙引擎調參架構：
+
+* **[`header_sync.py`](header_sync.py)**：直接由任意 C++ HCE 標頭檔（`--base-header`）解析精確 `DEFAULT_EVAL_WEIGHTS[128]` 作為初始點（不再誤讀舊版 Python `constants.py`），並透過 `--export-header` 自動輸出防 CRCRLF 且守衛 `static_assert` 的修補後標頭檔；同時提供純 Python `load_openings_epd()`，徹底切斷對 Numba 的啟動依賴。
+* **[`sota_spsa.py`](sota_spsa.py)**（`--spsa-algo adam_ortho`，同時掛載於 [`spsa_match.py`](spsa_match.py) 與 [`../tune_search/search_tuner.py`](../tune_search/search_tuner.py)）：
+  1. **正規化座標空間**（$u_i = (\theta_i - \theta_{i,0})/c_i$，尺度不變）
+  2. **正交區塊 QR 擾動（Orthogonal Block-Rademacher）**（連續 $d$ 對構成精確正交基，大幅降低維度串擾變異數）
+  3. **無偏隨機捨入 + 邊界精確有效步長補償**（消除 `c=1` 小整數死區）
+  4. **Adam-SPSA 自適應前處理（$\beta_1=0.85, \beta_2=0.99$＋梯度裁剪）**
+  5. **Polyak-Ruppert EMA 尾端平均（`theta_ema` / `ema_params`）**
+* **[`cmaes_tuner.py`](cmaes_tuner.py)**（Active Mirrored CRN CMA-ES，純 NumPy 零外部套件依賴）：
+  * 專攻高度非線性負相關的 **`king_danger_core`（22 維）**，實作 Hansen (2016) Active CMA-ES（完整共變異數矩陣 $C$、負權主動壓縮、CSA 步長自適應）、**鏡像採樣（`±z_k`）**、**CRN 同開局 `vs_mean` 評分**、**週期 L2 SPRT 驗證門檻**與完整斷點續跑（`--resume`）。
+* **新增現代動態區塊**：`king_danger_core`（22 維，CMA-ES 首選）、`dynamic_non_ks`（52 維：Tempo + 34 Threats + Passed Path/Dyn + Space + Imbalance，Adam-Ortho SPSA 首選）、`dynamic_all`（74 維全凍結動態項）。

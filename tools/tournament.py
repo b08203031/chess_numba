@@ -34,6 +34,7 @@ from tools.match_core import (
     close_engine_pairs,
     create_engine_pairs,
     load_openings,
+    resolve_default_openings_epd,
     parse_info_line,
     parse_limit_token,
     run_stage,
@@ -64,7 +65,16 @@ def _load_param_dict(path_str: Optional[str]) -> dict[str, float]:
     if not path_str:
         return {}
     obj = json.loads(Path(path_str).read_text(encoding="utf-8"))
-    for key in ("theta_int", "best_theta_int", "current_params", "theta"):
+    for key in (
+        "params_int",
+        "mean_params_int",
+        "best_l2_params",
+        "ema_params",
+        "theta_int",
+        "best_theta_int",
+        "current_params",
+        "theta",
+    ):
         if isinstance(obj, dict) and isinstance(obj.get(key), dict):
             return {k: float(v) for k, v in obj[key].items()}
     if isinstance(obj, dict):
@@ -350,6 +360,7 @@ def run_tournament(
     own_book2: bool = False,
     use_openings: bool = True,
     use_sprt: bool = True,
+    openings_epd: Optional[str] = None,
     openings_pgn: Optional[str] = None,
     opening_plies: int = 16,
     stages: Optional[Sequence[Mapping[str, object]]] = None,
@@ -532,20 +543,27 @@ def run_tournament(
             affinity_masks=pcore_masks,
         )
 
-    epd = str(ROOT / "data" / "openings.epd")
+    max_pairs = max(int(stage["games"]) // 2 for stage in normalized)
+    epd = resolve_default_openings_epd(ROOT, openings_epd) if (use_openings and not openings_pgn) else None
     openings = load_openings(
         epd_path=epd,
         pgn_path=openings_pgn,
         pgn_plies=opening_plies,
         enabled=use_openings,
+        limit=max(max_pairs + 1024, 50_000),
+        seed=seed,
     )
     random.Random(seed).shuffle(openings)
-    max_pairs = max(int(stage["games"]) // 2 for stage in normalized)
     actual_concurrency = min(int(concurrency), max_pairs)
+    book_label = (
+        "startpos"
+        if not use_openings
+        else (Path(openings_pgn).name if openings_pgn else (Path(epd).name if epd else "none"))
+    )
     print(
         f"Backend: {selected}; workers={actual_concurrency}; "
         f"threads={engine1_name}:{threads1} vs {engine2_name}:{threads2}; "
-        f"TT={tt_mb} MB/context; openings={len(openings)}; seed={seed}",
+        f"TT={tt_mb} MB/context; openings={len(openings)} ({book_label}); seed={seed}",
         flush=True,
     )
     if engine1_name == engine2_name:
@@ -780,6 +798,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--own-book1", action="store_true", help="UCI backend only")
     parser.add_argument("--own-book2", action="store_true", help="UCI backend only")
     parser.add_argument("--no-openings", action="store_true")
+    parser.add_argument(
+        "--openings-epd",
+        metavar="PATH",
+        default=None,
+        help="custom openings EPD file (default: auto data/UHO_Lichess_4852_v1.epd -> data/uho_30k.epd -> data/openings.epd)",
+    )
     parser.add_argument("--openings-pgn", metavar="PATH")
     parser.add_argument("--opening-moves", type=int, default=8)
     parser.add_argument("--seed", type=int, default=time.time_ns(), help="deterministic opening shuffle seed")
@@ -847,8 +871,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error("--clear-cache conflicts with --no-clear-cache")
         if args.clear_cache:
             clear_numba_cache(str(ROOT))
-        if args.no_openings and args.openings_pgn:
-            parser.error("--no-openings conflicts with --openings-pgn")
+        if args.no_openings and (args.openings_pgn or args.openings_epd):
+            parser.error("--no-openings conflicts with --openings-epd/--openings-pgn")
+        if args.openings_epd and args.openings_pgn:
+            parser.error("--openings-epd conflicts with --openings-pgn")
         if args.opening_moves < 0:
             parser.error("--opening-moves must be >= 0")
         if args.stages and any(
@@ -930,6 +956,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             own_book2=args.own_book2,
             use_openings=not args.no_openings,
             use_sprt=not args.no_sprt,
+            openings_epd=args.openings_epd,
             openings_pgn=args.openings_pgn,
             opening_plies=args.opening_moves * 2,
             stages=stages,

@@ -1680,12 +1680,53 @@ def run_stage(
     return StageResult(played, wins, draws, losses, points, status, llr, str(pgn))
 
 
+def resolve_default_openings_epd(root: Path, epd_path: Optional[str] = None) -> str:
+    """Resolve opening EPD path: explicit -> UHO_Lichess_4852_v1 -> uho_30k -> openings.epd."""
+    if epd_path is not None and str(epd_path).strip() != "":
+        resolved = Path(epd_path)
+        if not resolved.exists():
+            raise FileNotFoundError(f"Openings EPD not found: {resolved}")
+        return str(resolved)
+    for candidate in (
+        root / "data" / "UHO_Lichess_4852_v1.epd",
+        root / "data" / "uho_30k.epd",
+        root / "data" / "openings.epd",
+    ):
+        if candidate.exists():
+            return str(candidate)
+    return str(root / "data" / "openings.epd")
+
+
+def _parse_epd_line_fast(raw: str) -> Optional[str]:
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        return None
+    if ";" in line:
+        line = line.split(";", 1)[0].strip()
+    parts = line.split()
+    if len(parts) < 4:
+        return None
+    if parts[0].count("/") == 7 and parts[1] in ("w", "b"):
+        if len(parts) >= 6 and parts[4].isdigit() and parts[5].isdigit():
+            return " ".join(parts[:6])
+        return " ".join(parts[:4]) + " 0 1"
+    try:
+        return chess.Board(line).fen()
+    except ValueError:
+        try:
+            return chess.Board(" ".join(parts[:4]) + " 0 1").fen()
+        except ValueError:
+            return None
+
+
 def load_openings(
     *,
     epd_path: Optional[str] = None,
     pgn_path: Optional[str] = None,
     pgn_plies: int = 16,
     enabled: bool = True,
+    limit: int = 0,
+    seed: Optional[int] = None,
 ) -> list[Optional[str]]:
     if not enabled:
         return [None]
@@ -1707,23 +1748,43 @@ def load_openings(
                 if key not in seen:
                     seen.add(key)
                     positions.append(fen)
+                    if limit > 0 and len(positions) >= limit:
+                        break
     elif epd_path and os.path.exists(epd_path):
-        with open(epd_path, "r", encoding="utf-8", errors="replace") as stream:
-            for raw in stream:
-                line = raw.strip()
-                if not line or line.startswith("#"):
+        file_size = os.path.getsize(epd_path)
+        start_offset = 0
+        if limit > 0 and seed is not None and file_size > 5_000_000:
+            import random as _random
+
+            start_offset = _random.Random(seed).randrange(file_size)
+
+        def _consume(stream, *, stop_at: Optional[int] = None) -> None:
+            while True:
+                if stop_at is not None and stream.tell() >= stop_at:
+                    break
+                raw_bytes = stream.readline()
+                if not raw_bytes:
+                    break
+                fen = _parse_epd_line_fast(raw_bytes.decode("utf-8", errors="replace"))
+                if fen is None:
                     continue
-                try:
-                    fen = chess.Board(line).fen()
-                except ValueError:
-                    parts = line.split()
-                    if len(parts) < 4:
-                        continue
-                    fen = chess.Board(" ".join(parts[:4]) + " 0 1").fen()
                 key = " ".join(fen.split()[:4])
                 if key not in seen:
                     seen.add(key)
                     positions.append(fen)
+                    if limit > 0 and len(positions) >= limit:
+                        return
+
+        with open(epd_path, "rb") as stream:
+            if start_offset > 0:
+                stream.seek(start_offset)
+                stream.readline()  # discard partial line
+                _consume(stream)
+                if limit <= 0 or len(positions) < limit:
+                    stream.seek(0)
+                    _consume(stream, stop_at=start_offset)
+            else:
+                _consume(stream)
     return positions or [None]
 
 

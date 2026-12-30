@@ -299,10 +299,12 @@ def _save_async_state(
     log_path: Path,
 ) -> None:
     """Atomically checkpoint Async HCE SPSA state for seamless --resume."""
+    spsa_algo = str(getattr(args, "spsa_algo", "classic") or "classic")
     payload = {
         "async_spsa": True,
-        "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE,
-        "spsa_schedule": "fishtest_classic",
+        "spsa_algo": spsa_algo,
+        "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE if spsa_algo == "classic" else optimizer.ALGO_NAME,
+        "spsa_schedule": "fishtest_classic" if spsa_algo == "classic" else "adam_ortho_ema",
         "iteration": int(optimizer.iteration),
         "spsa_iteration": int(optimizer.spsa_iteration),
         "schedule_total_pairs": int(optimizer.total_pairs),
@@ -313,15 +315,20 @@ def _save_async_state(
         "nodes": int(args.nodes),
         "concurrency": int(args.concurrency),
         "tt_mb": int(args.tt_mb),
-        "r_scale": float(optimizer.r_scale),
+        "r_scale": float(getattr(optimizer, "r_scale", getattr(args, "r_scale", 1.5))),
         "A_ratio": float(optimizer.A_ratio),
         "A": float(optimizer.A),
         "alpha": float(optimizer.alpha),
         "gamma": float(optimizer.gamma),
         "opening_seed": int(args.opening_seed),
+        "base_header": str(getattr(args, "base_header", "") or ""),
         "log": str(log_path),
         "rng_state": _rng_state_to_json(optimizer.rng),
     }
+    if hasattr(optimizer, "export_state"):
+        payload["adam_state"] = optimizer.export_state()
+        payload["ema_params"] = dict(optimizer.ema_params)
+        payload["theta_ema"] = {n: float(v) for n, v in optimizer.theta_ema.items()}
     mt_ms = int(getattr(args, "movetime_ms", 0) or 0)
     if mt_ms > 0:
         payload["movetime_ms"] = mt_ms
@@ -330,7 +337,7 @@ def _save_async_state(
 
 def _load_async_state(
     path: Path,
-    optimizer: HCEAsyncSPSAOptimizer,
+    optimizer,
     *,
     expected_block: str,
     param_names_seq: list[str],
@@ -339,9 +346,13 @@ def _load_async_state(
 ) -> dict:
     """Restore an Async HCE SPSA checkpoint after strict compatibility checks."""
     state = load_checkpoint(path)
+    spsa_algo = str(getattr(args, "spsa_algo", "classic") or "classic")
     if not bool(state.get("async_spsa", False)):
         raise ValueError("checkpoint is batch-mode (not async_spsa); choose a new --state path")
-    if state.get("spsa_update_mode") != ASYNC_SPSA_UPDATE_MODE:
+    saved_algo = str(state.get("spsa_algo", "classic"))
+    if saved_algo != spsa_algo:
+        raise ValueError(f"checkpoint spsa_algo={saved_algo!r} differs from {spsa_algo!r}; choose a new --state path")
+    if spsa_algo == "classic" and state.get("spsa_update_mode") != ASYNC_SPSA_UPDATE_MODE:
         raise ValueError("checkpoint spsa_update_mode differs; choose a new --state path")
     if tuple(state.get("params", ())) != tuple(param_names_seq):
         raise ValueError("checkpoint parameter list differs; choose a new --state path")
@@ -354,7 +365,7 @@ def _load_async_state(
         raise ValueError("checkpoint schedule_total_pairs differs; choose a new --state path")
     if not math.isclose(float(state.get("A_ratio", float("nan"))), float(args.spsa_a_ratio), rel_tol=0.0, abs_tol=1e-12):
         raise ValueError("checkpoint A_ratio differs; choose a new --state path")
-    if not math.isclose(float(state.get("r_scale", float("nan"))), float(args.r_scale), rel_tol=0.0, abs_tol=1e-12):
+    if spsa_algo == "classic" and not math.isclose(float(state.get("r_scale", float("nan"))), float(args.r_scale), rel_tol=0.0, abs_tol=1e-12):
         raise ValueError("checkpoint r_scale differs; choose a new --state path")
     for key, expected in (("nodes", int(args.nodes)), ("concurrency", int(args.concurrency))):
         if key in state and int(state[key]) != expected:
@@ -362,12 +373,15 @@ def _load_async_state(
                 f"checkpoint {key}={state[key]!r} differs from requested {expected!r}; "
                 "choose a new --state path"
             )
-    for n in param_names_seq:
-        optimizer.theta[n] = float(state["theta"][n])
-    optimizer.current_params = quantize_params(clip_params_float(optimizer.theta))
-    optimizer.iteration = int(state.get("iteration", 0))
-    optimizer.spsa_iteration = int(state.get("spsa_iteration", optimizer.iteration))
-    _restore_rng(optimizer.rng, state, int(args.seed), optimizer.iteration)
+    if hasattr(optimizer, "restore_state") and isinstance(state.get("adam_state"), dict):
+        optimizer.restore_state(state["adam_state"])
+    else:
+        for n in param_names_seq:
+            optimizer.theta[n] = float(state["theta"][n])
+        optimizer.current_params = quantize_params(clip_params_float(optimizer.theta))
+        optimizer.iteration = int(state.get("iteration", 0))
+        optimizer.spsa_iteration = int(state.get("spsa_iteration", optimizer.iteration))
+        _restore_rng(optimizer.rng, state, int(args.seed), optimizer.iteration)
     return state
 
 
@@ -449,17 +463,47 @@ def _run_async_hce_spsa(args) -> int:
         raise ValueError("--r-scale must be positive")
 
     rng = random.Random(int(args.seed))
-    initial = default_params()
-    optimizer = HCEAsyncSPSAOptimizer(
-        names,
-        initial,
-        total_pairs=schedule_pairs,
-        A_ratio=float(args.spsa_a_ratio),
-        alpha=float(args.alpha),
-        gamma=float(args.gamma),
-        r_scale=float(args.r_scale),
-        rng=rng,
-    )
+    base_header = str(getattr(args, "base_header", "") or "").strip() or None
+    if base_header is None and backend == "cpp":
+        from tune_eval_match.header_sync import default_cpp_header
+
+        def_hdr = default_cpp_header(ROOT)
+        if def_hdr.is_file():
+            base_header = str(def_hdr)
+    initial = default_params(base_header=base_header)
+    initial_int = {n: int(round(initial[n])) for n in names}
+    spsa_algo = str(getattr(args, "spsa_algo", "classic") or "classic")
+    if spsa_algo == "adam_ortho":
+        from tune_eval_match.sota_spsa import AdamOrthogonalSPSA
+
+        optimizer = AdamOrthogonalSPSA(
+            names,
+            initial,
+            bounds_map={n: bounds(n) for n in names},
+            c_end_map={n: async_c_end(n) for n in names},
+            total_pairs=schedule_pairs,
+            A_ratio=float(args.spsa_a_ratio),
+            alpha=float(args.alpha),
+            gamma=float(args.gamma),
+            lr=float(getattr(args, "lr", 0.08)),
+            beta1=float(getattr(args, "beta1", 0.85)),
+            beta2=float(getattr(args, "beta2", 0.99)),
+            ema_decay=float(getattr(args, "ema_decay", 0.992)),
+            ortho_probes=not bool(getattr(args, "no_ortho_probes", False)),
+            stochastic_round=True,
+            rng=rng,
+        )
+    else:
+        optimizer = HCEAsyncSPSAOptimizer(
+            names,
+            initial,
+            total_pairs=schedule_pairs,
+            A_ratio=float(args.spsa_a_ratio),
+            alpha=float(args.alpha),
+            gamma=float(args.gamma),
+            r_scale=float(args.r_scale),
+            rng=rng,
+        )
     if is_resume:
         if not state_path.exists():
             raise FileNotFoundError(f"--resume requires an existing state file: {state_path}")
@@ -477,12 +521,10 @@ def _run_async_hce_spsa(args) -> int:
             flush=True,
         )
 
-    from tune_eval_match.inprocess_match import (  # noqa: E402
-        load_openings,
-    )
+    from tune_eval_match.header_sync import load_openings_epd, resolve_default_openings_path  # noqa: E402
 
-    openings_path = Path(args.openings) if args.openings else None
-    openings = list(load_openings(openings_path, limit=int(args.openings_limit)))
+    openings_path = resolve_default_openings_path(args.openings or None, prefer_uho=True, repo_root=ROOT)
+    openings = list(load_openings_epd(openings_path, limit=int(args.openings_limit)))
     openings_seed = int(args.opening_seed) if int(args.opening_seed) != 20261119 else ASYNC_OPENING_SHUFFLE_SEED
     random.Random(openings_seed).shuffle(openings)
 
@@ -554,9 +596,11 @@ def _run_async_hce_spsa(args) -> int:
         "games": 2,
         "nodes": int(args.nodes),
         "concurrency": int(args.concurrency),
-        "r_scale": float(optimizer.r_scale),
-        "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE,
-        "spsa_schedule": "fishtest_classic",
+        "r_scale": float(getattr(optimizer, "r_scale", getattr(args, "r_scale", 1.5))),
+        "spsa_algo": spsa_algo,
+        "spsa_update_mode": ASYNC_SPSA_UPDATE_MODE if spsa_algo == "classic" else optimizer.ALGO_NAME,
+        "spsa_schedule": "fishtest_classic" if spsa_algo == "classic" else "adam_ortho_ema",
+        "base_header": base_header or "",
         "schedule_total_pairs": int(optimizer.total_pairs),
         "spsa_iteration": int(optimizer.spsa_iteration),
         "total_pairs": int(optimizer.total_pairs),
@@ -578,10 +622,12 @@ def _run_async_hce_spsa(args) -> int:
         f"movetime={movetime_ms}ms" if int(args.nodes) <= 0 else f"nodes={args.nodes},movetime={movetime_ms}ms"
     )
     print(
-        f"[async-hce-spsa] backend={log_backend} block={block_name} ({len(names)} params) "
+        f"[async-hce-spsa] algo={spsa_algo} backend={log_backend} block={block_name} ({len(names)} params) "
         f"pairs={pairs_to_run} schedule={optimizer.total_pairs} {tc_str} "
-        f"c={args.concurrency} openings={len(openings)} r_scale={optimizer.r_scale} "
-        f"adjudicate={bool(args.adjudicate)}",
+        f"c={args.concurrency} book={openings_path.name}({len(openings)}) "
+        f"{'lr=' + str(optimizer.lr) if spsa_algo == 'adam_ortho' else 'r_scale=' + str(optimizer.r_scale)} "
+        f"adjudicate={bool(args.adjudicate)}"
+        f"{' base_hdr=' + base_header if base_header else ''}",
         flush=True,
     )
 
@@ -603,17 +649,31 @@ def _run_async_hce_spsa(args) -> int:
             args=args,
             log_path=log_path,
         )
-        save_json(
-            out_dir / "latest_params.json",
-            {
-                "block": block_name,
-                "async_spsa": True,
-                "iter": int(optimizer.iteration),
-                "spsa_iteration": int(optimizer.spsa_iteration),
-                "theta": dict(optimizer.theta),
-                "theta_int": dict(optimizer.current_params),
-            },
-        )
+        latest_payload = {
+            "block": block_name,
+            "async_spsa": True,
+            "spsa_algo": spsa_algo,
+            "base_header": base_header or "",
+            "iter": int(optimizer.iteration),
+            "spsa_iteration": int(optimizer.spsa_iteration),
+            "theta": dict(optimizer.theta),
+            "theta_int": dict(optimizer.current_params),
+        }
+        if hasattr(optimizer, "ema_params"):
+            latest_payload["theta_ema"] = dict(optimizer.theta_ema)
+            latest_payload["ema_params"] = dict(optimizer.ema_params)
+        save_json(out_dir / "latest_params.json", latest_payload)
+        export_hdr = str(getattr(args, "export_header", "") or "").strip()
+        if export_hdr and base_header:
+            from tune_eval_match.header_sync import export_patched_header
+
+            deploy_params = optimizer.ema_params if hasattr(optimizer, "ema_params") else optimizer.current_params
+            export_patched_header(
+                base_header,
+                deploy_params,
+                export_hdr,
+                banner_note=f"spsa({spsa_algo}) block={block_name} iter={optimizer.iteration}",
+            )
 
     def _worker_loop(worker_id: int) -> None:
         while not stop_event.is_set():
@@ -710,10 +770,11 @@ def _run_async_hce_spsa(args) -> int:
                     rate_ps = done_now / elapsed
                     eta_m = ((pairs_to_run - done_now) / rate_ps) / 60.0 if rate_ps > 0 else 0.0
                     mean_recent = sum(recent_scores) / len(recent_scores)
+                    deploy_p = optimizer.ema_params if hasattr(optimizer, "ema_params") else optimizer.current_params
                     diffs = {
-                        n: int(optimizer.current_params[n]) - int(optimizer.specs[n].default)
+                        n: int(deploy_p[n]) - int(initial_int[n])
                         for n in names
-                        if int(optimizer.current_params[n]) != int(optimizer.specs[n].default)
+                        if int(deploy_p[n]) != int(initial_int[n])
                     }
                     top_diffs = dict(
                         sorted(diffs.items(), key=lambda kv: abs(kv[1]), reverse=True)[:5]
@@ -721,8 +782,8 @@ def _run_async_hce_spsa(args) -> int:
                     at_bounds = [
                         n
                         for n in names
-                        if optimizer.theta[n] <= optimizer.specs[n].minimum + 1e-6
-                        or optimizer.theta[n] >= optimizer.specs[n].maximum - 1e-6
+                        if optimizer.theta[n] <= bounds(n)[0] + 1e-6
+                        or optimizer.theta[n] >= bounds(n)[1] - 1e-6
                     ]
                     bnd_str = f" bounds={at_bounds}" if at_bounds else ""
                     print(
@@ -780,6 +841,22 @@ def main(argv=None) -> int:
     # Async Fishtest SPSA options
     p.add_argument("--async-spsa", action="store_true",
                    help="Fishtest-style async pair-wise SPSA (1 color-swapped pair per update)")
+    p.add_argument("--spsa-algo", type=str, default="classic", choices=("classic", "adam_ortho"),
+                   help="Async SPSA algorithm: classic (Fishtest) or adam_ortho (SOTA Normalized Adam-SPSA + Orthogonal Probes + EMA)")
+    p.add_argument("--lr", type=float, default=0.08,
+                   help="Normalized learning rate for --spsa-algo adam_ortho (default: 0.08)")
+    p.add_argument("--beta1", type=float, default=0.85,
+                   help="Adam momentum beta1 for --spsa-algo adam_ortho (default: 0.85)")
+    p.add_argument("--beta2", type=float, default=0.99,
+                   help="Adam RMSProp beta2 for --spsa-algo adam_ortho (default: 0.99)")
+    p.add_argument("--ema-decay", type=float, default=0.992,
+                   help="Polyak-Ruppert EMA decay for --spsa-algo adam_ortho (default: 0.992)")
+    p.add_argument("--no-ortho-probes", action="store_true",
+                   help="Disable orthogonal block-QR perturbations in adam_ortho mode (fall back to Rademacher +-1)")
+    p.add_argument("--base-header", type=str, default="",
+                   help="Optional C++ HCE header (e.g. cpp_engine/src/v11_headers/hce_params_v11_kb_lam80.h) to read exact initial DEFAULT_EVAL_WEIGHTS")
+    p.add_argument("--export-header", type=str, default="",
+                   help="Optional output C++ header path to auto-patch with tuned DEFAULT_EVAL_WEIGHTS (requires --base-header)")
     p.add_argument("--backend", type=str, default="auto", choices=("auto", "cpp", "inprocess"),
                    help="Match execution backend: auto (prefer cpp_engine when built, else Numba inprocess), cpp, or inprocess")
     p.add_argument("--movetime-ms", type=int, default=0,

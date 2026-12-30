@@ -523,7 +523,60 @@ BLOCK_MATERIAL_IMB_V2 = _block_with_overrides(
     },
 )
 
+BLOCK_KING_DANGER_CORE = _block([
+    "KING_ATTACK_WEIGHT_N",
+    "KING_ATTACK_WEIGHT_B",
+    "KING_ATTACK_WEIGHT_R",
+    "KING_ATTACK_WEIGHT_Q",
+    "SAFE_CHECK_QUEEN",
+    "SAFE_CHECK_ROOK",
+    "SAFE_CHECK_BISHOP",
+    "SAFE_CHECK_KNIGHT",
+    "KING_DANGER_WEAK_SQ",
+    "KING_DANGER_UNSAFE_CHECK",
+    "KING_DANGER_BLOCKERS",
+    "KING_DANGER_ATTACK_ON_KING_SQ",
+    "KING_DANGER_NO_QUEEN",
+    "KING_DANGER_NO_QUEEN_ROOKLESS",
+    "KING_DANGER_KNIGHT_DEF",
+    "KING_DANGER_OFFSET",
+    "KING_DANGER_THRESHOLD",
+    "KING_FLANK_ATTACK_NUM",
+    "KING_FLANK_DEFENSE_MULT",
+    "KING_SHELTER_FEEDBACK_NUM",
+    "KING_DANGER_OUT_MG_NUM",
+    "KING_DANGER_OUT_EG_NUM",
+])
+
+BLOCK_DYNAMIC_NON_KS = _block([
+    "TEMPO_BONUS",
+    "EG_SAFETY_SCALE",
+    "FLANK_ATTACKS_MG",
+    "FLANK_ATTACKS_EG",
+    "SPACE_THRESHOLD",
+    "SPACE_BONUS_DIVISOR",
+    "SPACE_SCALE_DIVISOR",
+    "IMBALANCE_DIVISOR",
+    "IMBALANCE_SCALE_MG",
+    "IMBALANCE_SCALE_EG",
+    "PASSED_PATH_SAFE_NONE_ATTACK",
+    "PASSED_PATH_SAFE_EDGE_ATTACK",
+    "PASSED_PATH_SAFE_BLOCK_ONLY",
+    "PASSED_PATH_SUPPORT_BONUS",
+    "PASSED_DYNAMICS_MULT",
+    "PASSED_DYNAMICS_OFFSET",
+    "KING_PROX_ENEMY_MULT",
+    "KING_PROX_FRIENDLY_MULT",
+    *BLOCK_THREATS_MG.keys(),
+    *BLOCK_THREATS_EG.keys(),
+])
+
+BLOCK_DYNAMIC_ALL = {**BLOCK_KING_DANGER_CORE, **BLOCK_DYNAMIC_NON_KS}
+
 BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
+    "king_danger_core": BLOCK_KING_DANGER_CORE,
+    "dynamic_non_ks": BLOCK_DYNAMIC_NON_KS,
+    "dynamic_all": BLOCK_DYNAMIC_ALL,
     "material_imb_v2": BLOCK_MATERIAL_IMB_V2,
     "ks_danger_v2": BLOCK_KS_DANGER_V2,
     "threats_core_v1": BLOCK_THREATS_CORE_V1,
@@ -549,6 +602,9 @@ BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
 }
 
 BLOCK_ORDER = (
+    "king_danger_core",
+    "dynamic_non_ks",
+    "dynamic_all",
     "material_imb_v2",
     "ks_danger_v2",
     "threats_core_v1",
@@ -611,9 +667,13 @@ def param_names():
     return list(EVAL_MATCH_PARAMS.keys())
 
 
-def default_params(constants_module=None) -> dict:
-    """Load live defaults for the active block from constants_module (current by default)."""
+def default_params(constants_module=None, base_header=None) -> dict:
+    """Load live defaults for the active block from a C++ header or constants_module."""
     names = param_names()
+    if base_header is not None:
+        from tune_eval_match.header_sync import params_from_header
+
+        return params_from_header(base_header, names)
     live = params_from_weights(default_eval_weights(constants_module), names)
     return {k: float(live[k]) for k in names}
 
