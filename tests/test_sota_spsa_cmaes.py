@@ -90,6 +90,9 @@ class TestHeaderSyncAndBlocks(unittest.TestCase):
                     cur = ew[EVAL_PARAM_INDEX[pname]]
                     self.assertGreaterEqual(cur, lo, f"{pname}={cur} < lo={lo}")
                     self.assertLessEqual(cur, hi, f"{pname}={cur} > hi={hi}")
+        core8 = BLOCKS["v12_stage1_king_danger_core"]
+        self.assertEqual(len(core8), 8)
+        self.assertTrue(set(core8.keys()).issubset(set(BLOCKS["v12_stage1_king_danger"].keys())))
 
 
 class TestCalibratedAdamSPSA(unittest.TestCase):

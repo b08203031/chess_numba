@@ -562,6 +562,31 @@ BLOCK_V12_STAGE1_KING_DANGER = _block_with_overrides(
     },
 )
 
+# Focused 8-dim high-SNR King Safety core (drops the 8 low-z/noisy axes from the
+# 16-dim stage1 block while preserving internal kd^2 scale/offset compensation).
+BLOCK_V12_STAGE1_KING_DANGER_CORE = _block_with_overrides(
+    [
+        "KING_ATTACK_WEIGHT_N",
+        "KING_ATTACK_WEIGHT_B",
+        "KING_ATTACK_WEIGHT_R",
+        "SAFE_CHECK_QUEEN",
+        "SAFE_CHECK_ROOK",
+        "KING_DANGER_UNSAFE_CHECK",
+        "KING_DANGER_OFFSET",
+        "KING_DANGER_OUT_MG_NUM",
+    ],
+    overrides={
+        "KING_ATTACK_WEIGHT_N": (15, 130, 4),
+        "KING_ATTACK_WEIGHT_B": (5, 90, 3),
+        "KING_ATTACK_WEIGHT_R": (5, 100, 4),
+        "SAFE_CHECK_QUEEN": (150, 850, 25),
+        "SAFE_CHECK_ROOK": (150, 900, 25),
+        "KING_DANGER_UNSAFE_CHECK": (15, 220, 8),
+        "KING_DANGER_OFFSET": (-150, 150, 12),
+        "KING_DANGER_OUT_MG_NUM": (60, 280, 6),
+    },
+)
+
 BLOCK_V12_STAGE2_THREATS_MG_SCALES = _block_with_overrides(
     [
         "TEMPO_BONUS",
@@ -712,6 +737,7 @@ BLOCK_DYNAMIC_NON_KS = _block([
 BLOCK_DYNAMIC_ALL = {**BLOCK_KING_DANGER_CORE, **BLOCK_DYNAMIC_NON_KS}
 
 BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
+    "v12_stage1_king_danger_core": BLOCK_V12_STAGE1_KING_DANGER_CORE,
     "v12_stage1_king_danger": BLOCK_V12_STAGE1_KING_DANGER,
     "v12_stage2_threats_mg_scales": BLOCK_V12_STAGE2_THREATS_MG_SCALES,
     "v12_stage3_threats_eg": BLOCK_V12_STAGE3_THREATS_EG,
