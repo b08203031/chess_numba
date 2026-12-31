@@ -462,7 +462,15 @@ def classify_early_stop_verdict(
     if dof > 0 and dof < 3:
         notes.append(f"dof={dof} < 3: H1/H2 Pearson r is fixed at 0.0 (too few dimensions).")
 
-    has_clear_signal = (sig_cnt >= 1) or (ratio >= 1.35 and r_val >= 0.25)
+    # Multiple-testing-guarded signal criterion:
+    # A single |z|>=2.0 axis has 1 - 0.9545^16 = 52.5% false-positive rate on 16 dims,
+    # so require BH-FDR q<0.10, OR strong omnibus+replication (chi2/dof>=1.55 & r>=0.30),
+    # OR >=2 significant axes with positive omnibus & H1/H2 replication.
+    has_clear_signal = (
+        (fdr_cnt >= 1)
+        or (ratio >= 1.55 and r_val >= 0.30)
+        or (sig_cnt >= 2 and ratio >= 1.25 and r_val >= 0.20)
+    )
 
     if budget >= 0.65 and ratio <= 1.0 and sig_cnt == 0 and r_val <= 0.10:
         code = "STOP_PLATEAU"
@@ -505,10 +513,12 @@ def classify_early_stop_verdict(
             "Clear signal in late budget phase; keep running to schedule end "
             "or run full-vector latest_candidate SPRT verification (>= 1,000-2,000 games)."
         )
-        if sig_cnt >= 1:
-            triggered.append(f"sig_z20_count={sig_cnt} >= 1")
-        if ratio >= 1.35 and r_val >= 0.25:
-            triggered.append(f"chi2_ratio={ratio:.2f} >= 1.35 & half_split_r={r_val:+.3f} >= +0.25")
+        if fdr_cnt >= 1:
+            triggered.append(f"fdr_q10_count={fdr_cnt} >= 1")
+        if ratio >= 1.55 and r_val >= 0.30:
+            triggered.append(f"chi2_ratio={ratio:.2f} >= 1.55 & half_split_r={r_val:+.3f} >= +0.30")
+        if sig_cnt >= 2 and ratio >= 1.25 and r_val >= 0.20:
+            triggered.append(f"sig_z20_count={sig_cnt} >= 2 & chi2_ratio={ratio:.2f} >= 1.25 & r={r_val:+.3f} >= +0.20")
         triggered.append(f"rw_budget_spent={budget_pct:.1f}% >= 65%")
         if sig_cnt >= 1 and r_val <= 0.0 and dof >= 3:
             notes.append(
@@ -600,7 +610,11 @@ def compute_deep_stats(
     hdr_first = starts[0] if starts else {}
     hdr_last = starts[-1] if starts else hdr_first
 
-    names = list(iters[0]["params"])
+    raw_names = iters[0].get("params") or hdr_first.get("params") or hdr_last.get("params")
+    if not raw_names:
+        theta_obj = iters[0].get("theta") or iters[0].get("updated_params") or {}
+        raw_names = list(theta_obj.keys())
+    names = list(raw_names)
     D = len(names)
     start_params = hdr_first.get("start_params") or hdr_first.get("current_params") or hdr_first.get("theta") or {}
     block_name = hdr_first.get("block") or hdr_last.get("block")
@@ -812,6 +826,8 @@ def compute_deep_stats(
     latest_sig_params: dict[str, int] = {}
     averaged_params: dict[str, int] = {}
     significant_params: dict[str, int] = {}
+    ema_params: dict[str, int] = {}
+    last_theta_ema = last_row.get("theta_ema") if isinstance(last_row.get("theta_ema"), dict) else {}
     scale_moves: list[tuple[str, float]] = []
 
     for j, name in enumerate(names):
@@ -829,6 +845,9 @@ def compute_deep_stats(
         latest_sig_params[name] = last_i if sig_ok else int(round(t0))
         averaged_params[name] = tavg_i
         significant_params[name] = tavg_i if sig_ok else int(round(t0))
+        if name in last_theta_ema:
+            ev = float(last_theta_ema[name])
+            ema_params[name] = int(round(min(meta.maximum, max(meta.minimum, ev))))
 
         if is_adam_spsa:
             k_arr = np.arange(1, max(1, N_total) + 1, dtype=np.float64)
@@ -1128,6 +1147,7 @@ def compute_deep_stats(
         "latest_significant_params": latest_sig_params,
         "averaged_params": averaged_params,
         "significant_params": significant_params,
+        "ema_params": ema_params,
         "scale_shift_pct": (sum(v for _, v in scale_moves) / len(scale_moves)) if scale_moves else 0.0,
     }
 
@@ -2054,6 +2074,8 @@ def _json_safe_summary(info: dict[str, Any], consensus: dict[str, Any] | None = 
         "averaged_params": info["averaged_params"],
         "significant_params": info["significant_params"],
     }
+    if info.get("ema_params"):
+        out["ema_params"] = info["ema_params"]
     if consensus is not None:
         out["consensus"] = consensus
     return out

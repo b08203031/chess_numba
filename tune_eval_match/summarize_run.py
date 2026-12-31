@@ -116,9 +116,28 @@ def summarize(
     """Summarize iteration rows into drift statistics and Polyak-Ruppert candidates."""
     if not iterations:
         raise ValueError("log contains no iteration records")
-    names = list(iterations[0]["params"])
+    first_row = iterations[0]
+    last_row = iterations[-1]
+    raw_names = first_row.get("params")
+    if not raw_names:
+        theta_obj = first_row.get("theta") or first_row.get("updated_params") or {}
+        raw_names = list(theta_obj.keys())
+    names = list(raw_names)
     scores = [float(r["score_plus"]) for r in iterations]
-    pairs_per_batch = int(iterations[0].get("match_pairs", max(1, int(iterations[0]["games"]) // 2)))
+    pairs_per_batch = int(first_row.get("match_pairs", max(1, int(first_row["games"]) // 2)))
+
+    # Detect Adam-SPSA momentum and apply exact AR(1) long-run variance factor:
+    # Var(sum_t step_t) = ((1 + beta1) / (1 - beta1)) * sum_t Var(step_t).
+    # Without this factor, drift_z is inflated by sqrt((1+b1)/(1-b1)) (~3.51x at b1=0.85).
+    algo_tag = str(last_row.get("algo", "") or first_row.get("algo", "") or "").strip().lower()
+    spsa_algo_val = str(last_row.get("spsa_algo", "") or first_row.get("spsa_algo", "") or "").strip().lower()
+    is_adam_spsa = (
+        spsa_algo_val in ("adam", "adam_ortho")
+        or algo_tag.startswith("adam_")
+        or ("lr_k" in last_row and "a_k" not in last_row)
+    )
+    adam_beta1 = float(last_row.get("beta1", first_row.get("beta1", 0.85))) if is_adam_spsa else 0.0
+    lrv_sqrt = math.sqrt((1.0 + adam_beta1) / max(1e-6, 1.0 - adam_beta1)) if is_adam_spsa else 1.0
 
     penta_parts = [r["match"]["penta"] for r in iterations if r.get("match", {}).get("penta")]
     if penta_parts:
@@ -136,6 +155,8 @@ def summarize(
     significant: dict[str, int] = {}
     latest: dict[str, int] = {}
     latest_sig: dict[str, int] = {}
+    ema_out: dict[str, int] = {}
+    has_theta_ema = isinstance(last_row.get("theta_ema"), dict)
     report: list[dict[str, Any]] = []
     scale_moves: list[tuple[str, float]] = []
 
@@ -152,23 +173,28 @@ def summarize(
         averaged[name] = avg_i
 
         updates = [float(r["raw_updates"][name]) for r in iterations if "raw_updates" in r]
-        dz = drift_z(updates) if updates else 0.0
-        significant[name] = avg_i if abs(dz) >= float(z_threshold) else int(spec.default)
+        dz = (drift_z(updates) / lrv_sqrt) if updates else 0.0
 
         first = (
-            _theta_of(iterations[0], names)[name] - float(iterations[0]["raw_updates"][name])
-            if "raw_updates" in iterations[0]
+            _theta_of(first_row, names)[name] - float(first_row["raw_updates"][name])
+            if "raw_updates" in first_row
             else float(spec.default)
         )
-        last = _theta_of(iterations[-1], names)[name]
+        t0_i = int(round(min(spec.maximum, max(spec.minimum, first))))
+        significant[name] = avg_i if abs(dz) >= float(z_threshold) else t0_i
+
+        last = _theta_of(last_row, names)[name]
         last_i = int(round(min(spec.maximum, max(spec.minimum, last))))
         latest[name] = last_i
-        latest_sig[name] = last_i if abs(dz) >= float(z_threshold) else int(spec.default)
+        latest_sig[name] = last_i if abs(dz) >= float(z_threshold) else t0_i
+        if has_theta_ema and name in last_row["theta_ema"]:
+            ev = float(last_row["theta_ema"][name])
+            ema_out[name] = int(round(min(spec.maximum, max(spec.minimum, ev))))
         span = float(spec.maximum - spec.minimum) or 1.0
         bflag = _bound_flag(last, spec.minimum, spec.maximum)
 
-        if name.startswith(SCALE_DRIFT_PREFIXES) and abs(spec.default) > 0:
-            scale_moves.append((name, 100.0 * (avg - float(spec.default)) / abs(float(spec.default))))
+        if name.startswith(SCALE_DRIFT_PREFIXES) and abs(first) > 0:
+            scale_moves.append((name, 100.0 * (avg - float(first)) / abs(float(first))))
 
         report.append(
             {
@@ -190,7 +216,7 @@ def summarize(
         "axes": {k: round(v, 2) for k, v in scale_moves},
         "mean_pct_shift": (sum(v for _, v in scale_moves) / len(scale_moves)) if scale_moves else 0.0,
     }
-    return {
+    out_summary = {
         "iterations": len(iterations),
         "games": games,
         "mean_score": sum(scores) / len(scores),
@@ -201,6 +227,8 @@ def summarize(
         "tail_iterations": tail_n,
         "weight_mode": weight_mode,
         "z_threshold": float(z_threshold),
+        "is_adam_spsa": is_adam_spsa,
+        "ar1_lrv_factor": round(lrv_sqrt * lrv_sqrt, 4),
         "averaged_params": averaged,
         "significant_params": significant,
         "latest_params": latest,
@@ -209,6 +237,9 @@ def summarize(
         "params": report,
         "penta_total": total_penta,
     }
+    if ema_out:
+        out_summary["ema_params"] = ema_out
+    return out_summary
 
 
 def analyze_run(

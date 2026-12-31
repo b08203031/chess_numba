@@ -48,7 +48,7 @@ class AdamOrthogonalSPSA:
         bounds_map: Mapping[str, tuple[float, float]],
         c_end_map: Mapping[str, float],
         total_pairs: int,
-        A_ratio: float = 0.1,
+        A_ratio: float = 0.15,
         alpha: float = 0.602,
         gamma: float = 0.101,
         lr: float = 0.014,
@@ -57,7 +57,7 @@ class AdamOrthogonalSPSA:
         beta2: float = 0.997,
         eps: float = 1e-4,
         grad_clip: float = 3.0,
-        ema_decay: float = 0.9997,
+        ema_decay: float = 0.9995,
         ortho_probes: bool = False,
         stochastic_round: bool = True,
         quantizer: Callable[[str, float], int] | None = None,
@@ -98,6 +98,10 @@ class AdamOrthogonalSPSA:
         # Adam state in normalized coordinates (1 unit == c_end[n])
         self.m = np.zeros(self.d, dtype=np.float64)
         self.v = np.zeros(self.d, dtype=np.float64)
+        # Exact bias-corrected Polyak-Ruppert EMA accumulators:
+        # s_t = rho * s_{t-1} + (1 - rho) * theta_t,  w_t = rho * w_{t-1} + (1 - rho) = 1 - rho^t
+        # theta_ema_t = s_t / w_t  (zero initial-condition shrinkage bias toward theta_0)
+        self.ema_accum = np.zeros(self.d, dtype=np.float64)
         self.ema_weight_sum = 0.0
         self._ortho_queue: list[np.ndarray] = []
 
@@ -237,9 +241,13 @@ class AdamOrthogonalSPSA:
         lr_k = self._lr_k(k)
         step_u = lr_k * m_hat / (np.sqrt(v_eff) + self.eps)
 
-        # Update theta & bias-corrected EMA (Polyak-Ruppert averaging)
-        # Warm-up EMA decay smoothly: faster early, approaching self.ema_decay later
-        eff_decay = min(self.ema_decay, 1.0 - 1.0 / (t + 5.0))
+        # Update theta & exact bias-corrected Polyak-Ruppert EMA (zero initial bias toward theta_0):
+        # s_t = rho * s_{t-1} + (1 - rho) * theta_t,  w_t = rho * w_{t-1} + (1 - rho)
+        # theta_ema_t = s_t / w_t  (pure exponential forgetting of early burn-in iterates)
+        rho = self.ema_decay
+        one_minus_rho = 1.0 - rho
+        self.ema_weight_sum = rho * self.ema_weight_sum + one_minus_rho
+        inv_w = 1.0 / max(1e-12, self.ema_weight_sum)
         raw_updates: dict[str, float] = {}
         applied_updates: dict[str, float] = {}
         for i, n in enumerate(self.param_names):
@@ -248,11 +256,10 @@ class AdamOrthogonalSPSA:
             prev = self.theta[n]
             nxt = float(max(lo, min(hi, prev + raw_upd)))
             self.theta[n] = nxt
-            self.theta_ema[n] = float(
-                max(lo, min(hi, eff_decay * self.theta_ema[n] + (1.0 - eff_decay) * nxt))
-            )
-            raw_updates[n] = raw_upd
-            applied_updates[n] = float(nxt - prev)
+            self.ema_accum[i] = rho * self.ema_accum[i] + one_minus_rho * nxt
+            self.theta_ema[n] = float(max(lo, min(hi, float(self.ema_accum[i] * inv_w))))
+            raw_updates[n] = round(raw_upd, 6)
+            applied_updates[n] = round(float(nxt - prev), 6)
 
         self.current_params = self._quantize_det(self.theta)
         self.ema_params = self._quantize_det(self.theta_ema)
@@ -265,12 +272,12 @@ class AdamOrthogonalSPSA:
             "match_pairs": int(n_pairs),
             "total_pairs": int(self.total_pairs),
             "lr": float(self.lr),
-            "lr_exp": float(self.lr_exp),
-            "lr_k": float(lr_k),
+            "lr_exp": round(float(self.lr_exp), 6),
+            "lr_k": round(float(lr_k), 8),
             "beta1": float(self.beta1),
             "beta2": float(self.beta2),
             "ema_decay": float(self.ema_decay),
-            "c_k": {n: float(c_probe[n]) for n in self.param_names},
+            "c_k": {n: round(float(c_probe[n]), 4) for n in self.param_names},
             "delta": {n: round(float(delta[n]), 4) for n in self.param_names},
             "theta_minus": {n: int(v) for n, v in tm.items()},
             "theta_plus": {n: int(v) for n, v in tp.items()},
@@ -281,10 +288,8 @@ class AdamOrthogonalSPSA:
             "raw_updates": raw_updates,
             "applied_updates": applied_updates,
             "match": dict(match_metadata or {}),
-            "updated_params": dict(self.current_params),
-            "ema_params": dict(self.ema_params),
-            "theta": {n: float(v) for n, v in self.theta.items()},
-            "theta_ema": {n: float(v) for n, v in self.theta_ema.items()},
+            "theta": {n: round(float(v), 6) for n, v in self.theta.items()},
+            "theta_ema": {n: round(float(v), 6) for n, v in self.theta_ema.items()},
         }
 
     def export_state(self) -> dict:
@@ -295,6 +300,7 @@ class AdamOrthogonalSPSA:
             "spsa_iteration": int(self.spsa_iteration),
             "total_pairs": int(self.total_pairs),
             "A_ratio": float(self.A_ratio),
+            "A": float(self.A),
             "alpha": float(self.alpha),
             "gamma": float(self.gamma),
             "lr": float(self.lr),
@@ -304,6 +310,8 @@ class AdamOrthogonalSPSA:
             "eps": float(self.eps),
             "grad_clip": float(self.grad_clip),
             "ema_decay": float(self.ema_decay),
+            "ema_weight_sum": float(self.ema_weight_sum),
+            "ema_accum": [float(x) for x in self.ema_accum.tolist()],
             "ortho_probes": bool(self.ortho_probes),
             "stochastic_round": bool(self.stochastic_round),
             "theta": {n: float(v) for n, v in self.theta.items()},
@@ -317,10 +325,31 @@ class AdamOrthogonalSPSA:
     def restore_state(self, st: Mapping) -> None:
         self.iteration = int(st["iteration"])
         self.spsa_iteration = int(st["spsa_iteration"])
+        if "total_pairs" in st:
+            self.total_pairs = max(1, int(st["total_pairs"]))
+        if "A_ratio" in st:
+            self.A_ratio = float(st["A_ratio"])
+            self.A = float(st.get("A", self.total_pairs * self.A_ratio))
+        if "lr" in st:
+            self.lr = float(st["lr"])
         if "lr_exp" in st:
             self.lr_exp = float(st["lr_exp"])
+        if "beta1" in st:
+            self.beta1 = float(st["beta1"])
+        if "beta2" in st:
+            self.beta2 = float(st["beta2"])
+        if "ema_decay" in st:
+            self.ema_decay = float(st["ema_decay"])
         self.theta = {n: float(st["theta"][n]) for n in self.param_names}
         self.theta_ema = {n: float(st["theta_ema"][n]) for n in self.param_names}
+        if "ema_accum" in st and "ema_weight_sum" in st:
+            self.ema_accum = np.array(st["ema_accum"], dtype=np.float64)
+            self.ema_weight_sum = float(st["ema_weight_sum"])
+        else:
+            # Backward compatibility with legacy checkpoints saved before ema_accum existed
+            w_est = 1.0 - (self.ema_decay ** max(1, self.iteration)) if self.iteration > 0 else 0.0
+            self.ema_weight_sum = float(w_est)
+            self.ema_accum = np.array([self.theta_ema[n] * w_est for n in self.param_names], dtype=np.float64)
         self.m = np.array(st["m"], dtype=np.float64)
         self.v = np.array(st["v"], dtype=np.float64)
         self._ortho_queue = [np.array(q, dtype=np.float64) for q in st.get("ortho_queue", [])]

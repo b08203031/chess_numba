@@ -1398,7 +1398,7 @@ def main():
     parser.add_argument("--lr", type=float, default=0.014, help="Normalized learning rate for Adam-SPSA (default: 0.014)")
     parser.add_argument("--beta1", type=float, default=0.85, help="Adam beta1 for Adam-SPSA")
     parser.add_argument("--beta2", type=float, default=0.997, help="Adam beta2 for Adam-SPSA (default: 0.997)")
-    parser.add_argument("--ema-decay", type=float, default=0.9997, help="Polyak-Ruppert EMA decay for Adam-SPSA (default: 0.9997)")
+    parser.add_argument("--ema-decay", type=float, default=0.9995, help="Bias-corrected Polyak-Ruppert EMA decay for Adam-SPSA (default: 0.9995)")
     parser.add_argument("--ortho-probes", action="store_true", help="Enable orthogonal QR probes (default: off, Rademacher +-1)")
     parser.add_argument("--no-ortho-probes", action="store_true", help="Force Rademacher +-1 probes (default)")
 

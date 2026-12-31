@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import math
 import os
 import random
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -93,6 +96,11 @@ def save_json(path: Path, obj: dict) -> None:
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(obj, f, indent=2, ensure_ascii=False)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
     tmp.replace(path)
 
 
@@ -150,6 +158,70 @@ def _append_jsonl(path: Path, record: dict) -> None:
     with open(path, "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
         f.flush()
+
+
+def _is_fuse_drive_path(path: Path) -> bool:
+    """Detect Colab Google Drive FUSE mount paths prone to tail-write truncation."""
+    s = str(path).replace("\\", "/")
+    return s.startswith("/content/drive/")
+
+
+class DurableJsonlWriter:
+    """Persistent, crash-safe JSONL writer with automatic local spooling on Drive FUSE.
+
+    Avoids per-iteration open/close metadata storms on Google Drive FUSE (which can
+    cause malformed in-flight lines and multi-thousand-line tail truncation). When the
+    destination lives under ``/content/drive/``, writes append to a local ``/tmp`` spool
+    file seeded from any existing destination log and atomically sync to Drive on
+    ``sync()`` / ``close()``.
+    """
+
+    def __init__(self, target_path: Path, *, force_local_spool: bool | None = None) -> None:
+        self.target_path = Path(target_path)
+        self.target_path.parent.mkdir(parents=True, exist_ok=True)
+        use_spool = _is_fuse_drive_path(self.target_path) if force_local_spool is None else bool(force_local_spool)
+        self.spool_path: Path | None = None
+        if use_spool:
+            digest = hashlib.sha1(str(self.target_path).encode("utf-8")).hexdigest()[:12]
+            self.spool_path = Path(tempfile.gettempdir()) / f"spsa_spool_{digest}_{self.target_path.name}"
+            if self.target_path.is_file():
+                shutil.copy2(self.target_path, self.spool_path)
+            self._active_path = self.spool_path
+        else:
+            self._active_path = self.target_path
+        self._fp = open(self._active_path, "a", encoding="utf-8", newline="\n")
+        self._dirty = False
+
+    def append(self, record: dict) -> None:
+        self._fp.write(json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+        self._fp.flush()
+        self._dirty = True
+
+    def sync(self) -> None:
+        if self._fp.closed:
+            return
+        self._fp.flush()
+        try:
+            os.fsync(self._fp.fileno())
+        except OSError:
+            pass
+        if self.spool_path is not None and self._dirty:
+            tmp_dst = self.target_path.with_suffix(self.target_path.suffix + ".tmp")
+            shutil.copy2(self.spool_path, tmp_dst)
+            try:
+                with open(tmp_dst, "rb") as tf:
+                    os.fsync(tf.fileno())
+            except OSError:
+                pass
+            tmp_dst.replace(self.target_path)
+            self._dirty = False
+
+    def close(self) -> None:
+        try:
+            self.sync()
+        finally:
+            if not self._fp.closed:
+                self._fp.close()
 
 
 class HCEAsyncSPSAOptimizer:
@@ -367,6 +439,19 @@ def _load_async_state(
         raise ValueError("checkpoint A_ratio differs; choose a new --state path")
     if spsa_algo == "classic" and not math.isclose(float(state.get("r_scale", float("nan"))), float(args.r_scale), rel_tol=0.0, abs_tol=1e-12):
         raise ValueError("checkpoint r_scale differs; choose a new --state path")
+    if spsa_algo in ("adam", "adam_ortho") and isinstance(state.get("adam_state"), dict):
+        ast = state["adam_state"]
+        for key, req_val in (
+            ("lr", float(getattr(args, "lr", 0.014))),
+            ("beta1", float(getattr(args, "beta1", 0.85))),
+            ("beta2", float(getattr(args, "beta2", 0.997))),
+            ("ema_decay", float(getattr(args, "ema_decay", 0.9995))),
+        ):
+            if key in ast and not math.isclose(float(ast[key]), req_val, rel_tol=0.0, abs_tol=1e-12):
+                raise ValueError(
+                    f"checkpoint adam_state.{key}={ast[key]!r} differs from requested {req_val!r}; "
+                    "choose a new --state path"
+                )
     for key, expected in (("nodes", int(args.nodes)), ("concurrency", int(args.concurrency))):
         if key in state and int(state[key]) != expected:
             raise ValueError(
@@ -457,6 +542,10 @@ def _run_async_hce_spsa(args) -> int:
         schedule_pairs = int(args.iters) if int(args.iters) > 0 else 40000
     if schedule_pairs <= 0:
         raise ValueError("--schedule-iterations must be positive")
+    spsa_algo = str(getattr(args, "spsa_algo", "classic") or "classic")
+    is_adam = spsa_algo in ("adam", "adam_ortho")
+    if getattr(args, "spsa_a_ratio", None) is None:
+        args.spsa_a_ratio = 0.15 if is_adam else 0.1
     if float(args.spsa_a_ratio) < 0.0:
         raise ValueError("--spsa-a-ratio must be non-negative")
     if float(args.r_scale) <= 0.0:
@@ -472,8 +561,6 @@ def _run_async_hce_spsa(args) -> int:
             base_header = str(def_hdr)
     initial = default_params(base_header=base_header)
     initial_int = {n: int(round(initial[n])) for n in names}
-    spsa_algo = str(getattr(args, "spsa_algo", "classic") or "classic")
-    is_adam = spsa_algo in ("adam", "adam_ortho")
     if is_adam:
         from tune_eval_match.sota_spsa import AdamOrthogonalSPSA
 
@@ -492,7 +579,7 @@ def _run_async_hce_spsa(args) -> int:
             lr=float(getattr(args, "lr", 0.014)),
             beta1=float(getattr(args, "beta1", 0.85)),
             beta2=float(getattr(args, "beta2", 0.997)),
-            ema_decay=float(getattr(args, "ema_decay", 0.9997)),
+            ema_decay=float(getattr(args, "ema_decay", 0.9995)),
             ortho_probes=use_ortho,
             stochastic_round=True,
             rng=rng,
@@ -628,7 +715,9 @@ def _run_async_hce_spsa(args) -> int:
         start_record["ortho_probes"] = bool(optimizer.ortho_probes)
     if movetime_ms > 0:
         start_record["movetime_ms"] = movetime_ms
-    _append_jsonl(log_path, start_record)
+    log_writer = DurableJsonlWriter(log_path)
+    log_writer.append(start_record)
+    log_writer.sync()
     tc_str = f"nodes={args.nodes}" if movetime_ms <= 0 else (
         f"movetime={movetime_ms}ms" if int(args.nodes) <= 0 else f"nodes={args.nodes},movetime={movetime_ms}ms"
     )
@@ -636,9 +725,10 @@ def _run_async_hce_spsa(args) -> int:
         f"[async-hce-spsa] algo={spsa_algo} backend={log_backend} block={block_name} ({len(names)} params) "
         f"pairs={pairs_to_run} schedule={optimizer.total_pairs} {tc_str} "
         f"c={args.concurrency} book={openings_path.name}({len(openings)}) "
-        f"{'lr=' + str(optimizer.lr) + f' b1={optimizer.beta1} b2={optimizer.beta2} ema={optimizer.ema_decay} ortho={optimizer.ortho_probes}' if is_adam else 'r_scale=' + str(optimizer.r_scale)} "
+        f"{'lr=' + str(optimizer.lr) + f' b1={optimizer.beta1} b2={optimizer.beta2} ema={optimizer.ema_decay} A_ratio={optimizer.A_ratio} ortho={optimizer.ortho_probes}' if is_adam else 'r_scale=' + str(optimizer.r_scale)} "
         f"adjudicate={bool(args.adjudicate)}"
-        f"{' base_hdr=' + base_header if base_header else ''}",
+        f"{' base_hdr=' + base_header if base_header else ''}"
+        f"{' [fuse-spool]' if log_writer.spool_path is not None else ''}",
         flush=True,
     )
 
@@ -652,6 +742,7 @@ def _run_async_hce_spsa(args) -> int:
     start_time = time.time()
 
     def _persist_all() -> None:
+        log_writer.sync()
         _save_async_state(
             state_path,
             optimizer,
@@ -755,12 +846,11 @@ def _run_async_hce_spsa(args) -> int:
                 )
                 iter_record = {
                     "event": "iteration",
-                    "timestamp": time.time(),
+                    "timestamp": round(time.time(), 3),
                     "backend": log_backend,
                     "async_spsa": True,
                     "profile": block_name,
                     "block": block_name,
-                    "params": list(names),
                     "games": 2,
                     "nodes": int(args.nodes),
                     "concurrency": int(args.concurrency),
@@ -768,7 +858,7 @@ def _run_async_hce_spsa(args) -> int:
                 }
                 if movetime_ms > 0:
                     iter_record["movetime_ms"] = movetime_ms
-                _append_jsonl(log_path, iter_record)
+                log_writer.append(iter_record)
                 completed["count"] += 1
                 done_now = completed["count"]
                 recent_scores.append(step_record["score_plus"])
@@ -818,6 +908,7 @@ def _run_async_hce_spsa(args) -> int:
     finally:
         with state_lock:
             _persist_all()
+            log_writer.close()
         if spsa_pool is not None:
             spsa_pool.close()
 
@@ -860,8 +951,8 @@ def main(argv=None) -> int:
                    help="Adam momentum beta1 (default: 0.85)")
     p.add_argument("--beta2", type=float, default=0.997,
                    help="Adam RMSProp beta2 (default: 0.997 -> ~333-pair variance window)")
-    p.add_argument("--ema-decay", type=float, default=0.9997,
-                   help="Polyak-Ruppert EMA decay (default: 0.9997 -> ~3,333-pair tail window)")
+    p.add_argument("--ema-decay", type=float, default=0.9995,
+                   help="Bias-corrected Polyak-Ruppert EMA decay (default: 0.9995 -> ~2,000-pair tail window)")
     p.add_argument("--ortho-probes", action="store_true",
                    help="Enable orthogonal block-QR perturbations (default: off, Rademacher +-1 preferred under high match noise)")
     p.add_argument("--no-ortho-probes", action="store_true",
@@ -880,8 +971,8 @@ def main(argv=None) -> int:
                    help="Async SPSA schedule horizon N (keep fixed across --resume runs)")
     p.add_argument("--r-scale", type=float, default=1.5,
                    help="Multiplier on Fishtest canonical r_end=0.002 in --async-spsa mode")
-    p.add_argument("--spsa-a-ratio", type=float, default=0.1,
-                   help="Stability ratio A / N for --async-spsa (default: 0.1)")
+    p.add_argument("--spsa-a-ratio", type=float, default=None,
+                   help="Stability ratio A / N for --async-spsa (default: 0.15 for adam, 0.10 for classic)")
     p.add_argument("--checkpoint-every", type=int, default=20,
                    help="Checkpoint interval in completed pairs for --async-spsa")
     p.add_argument("--log-every", type=int, default=20,

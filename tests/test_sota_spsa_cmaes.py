@@ -110,8 +110,9 @@ class TestCalibratedAdamSPSA(unittest.TestCase):
         )
         self.assertFalse(opt.ortho_probes)
         self.assertGreater(opt.lr_exp, 0.5)
+        self.assertAlmostEqual(opt.A_ratio, 0.15, places=6)
         self.assertAlmostEqual(opt.beta2, 0.997, places=6)
-        self.assertAlmostEqual(opt.ema_decay, 0.9997, places=6)
+        self.assertAlmostEqual(opt.ema_decay, 0.9995, places=6)
         pr = opt.sample_pair_probe()
         for n in names:
             self.assertIn(pr["delta"][n], (-1.0, 1.0))
@@ -243,6 +244,112 @@ class TestCalibratedAdamSPSA(unittest.TestCase):
             # Also verify cumulative curve & RW1sigma envelope exist and match Adam scale
             self.assertEqual(len(stats["param_rows"]), len(names))
             self.assertGreater(float(stats["rw1s_curve"][-1, 0]), 0.0)
+            self.assertEqual(set(stats["ema_params"].keys()), set(names))
+
+    def test_bias_corrected_ema_zero_initial_shrinkage_and_resume(self):
+        """Bias-corrected EMA must put 0% weight on theta_0 at t=1 and round-trip cleanly."""
+        names = ["a", "b"]
+        opt = AdamOrthogonalSPSA(
+            names,
+            {"a": 100.0, "b": 200.0},
+            bounds_map={"a": (0.0, 500.0), "b": (0.0, 500.0)},
+            c_end_map={"a": 10.0, "b": 10.0},
+            total_pairs=1000,
+            ema_decay=0.9995,
+            rng=random.Random(11),
+        )
+        pr = opt.sample_pair_probe(k_pair=1)
+        opt.apply_pair_outcome(pr, 2.0)
+        # At t=1, theta_ema MUST equal theta_1 exactly (zero shrinkage toward theta_0!)
+        for n in names:
+            self.assertAlmostEqual(opt.theta_ema[n], opt.theta[n], places=9)
+
+        # Export & restore must preserve ema_accum / ema_weight_sum bit-identically
+        st = opt.export_state()
+        opt2 = AdamOrthogonalSPSA(
+            names,
+            {"a": 0.0, "b": 0.0},
+            bounds_map={"a": (0.0, 500.0), "b": (0.0, 500.0)},
+            c_end_map={"a": 10.0, "b": 10.0},
+            total_pairs=1000,
+            rng=random.Random(99),
+        )
+        opt2.restore_state(st)
+        pr2_a = opt.sample_pair_probe(k_pair=2)
+        pr2_b = opt2.sample_pair_probe(k_pair=2)
+        opt.apply_pair_outcome(pr2_a, 0.5)
+        opt2.apply_pair_outcome(pr2_b, 0.5)
+        for n in names:
+            self.assertAlmostEqual(opt.theta_ema[n], opt2.theta_ema[n], places=12)
+
+    def test_summarize_run_ar1_calibration_and_compact_jsonl(self):
+        """summarize_run must apply AR(1) LRV correction, anchor fallback to t0, and read compact JSONL."""
+        from tune_eval_match.param_config import BLOCKS, get_spec
+        from tune_eval_match.spsa_match import DurableJsonlWriter
+        from tune_eval_match.summarize_run import summarize
+        from tools.analyze_spsa_log import compute_deep_stats, load_and_clean_log
+
+        names = list(BLOCKS["v12_stage1_king_danger"].keys())[:4]
+        # Shift t0 away from constants.py default to verify t0 anchor on non-significant params
+        t0_map = {n: float(get_spec(n).default) + 11.0 for n in names}
+        opt = AdamOrthogonalSPSA(
+            names,
+            t0_map,
+            bounds_map={n: (get_spec(n).minimum, get_spec(n).maximum) for n in names},
+            c_end_map={n: get_spec(n).step for n in names},
+            total_pairs=600,
+            beta1=0.85,
+            rng=random.Random(123),
+        )
+        noise_rng = random.Random(456)
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "compact_spsa.jsonl"
+            writer = DurableJsonlWriter(log_path, force_local_spool=True)
+            writer.append({
+                "event": "start",
+                "timestamp": 1000.0,
+                "spsa_algo": "adam",
+                "block": "v12_stage1_king_danger",
+                "params": names,
+                "schedule_total_pairs": 600,
+                "A": opt.A,
+                "A_ratio": opt.A_ratio,
+                "alpha": opt.alpha,
+                "gamma": opt.gamma,
+                "lr": opt.lr,
+                "lr_exp": opt.lr_exp,
+                "beta1": opt.beta1,
+                "beta2": opt.beta2,
+                "ema_decay": opt.ema_decay,
+                "current_params": {n: int(round(t0_map[n])) for n in names},
+            })
+            iters = []
+            for k in range(1, 601):
+                pr = opt.sample_pair_probe(k_pair=k)
+                pts = noise_rng.choice((0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.0))
+                rec = opt.apply_pair_outcome(pr, pts)
+                # Intentionally omit per-row "params" (compact JSONL format)
+                rec["event"] = "iteration"
+                rec["timestamp"] = 1000.0 + float(k)
+                rec["games"] = 2
+                writer.append(rec)
+                iters.append(rec)
+            writer.close()
+
+            # Both analyze_spsa_log and summarize_run must parse compact JSONL seamlessly
+            cleaned = load_and_clean_log(log_path, warn=False)
+            deep = compute_deep_stats(cleaned)
+            self.assertEqual(deep["names"], names)
+            self.assertEqual(set(deep["ema_params"].keys()), set(names))
+
+            summ = summarize(iters, z_threshold=3.0, block="v12_stage1_king_danger")
+            self.assertTrue(summ["is_adam_spsa"])
+            self.assertGreater(summ["ar1_lrv_factor"], 10.0)
+            self.assertLess(summ["max_abs_drift_z"], 3.0)
+            self.assertEqual(set(summ["ema_params"].keys()), set(names))
+            # Non-significant params must fall back to t0 (not constants.py default!)
+            for n in names:
+                self.assertEqual(summ["latest_significant_params"][n], int(round(t0_map[n])))
 
 
 if __name__ == "__main__":
