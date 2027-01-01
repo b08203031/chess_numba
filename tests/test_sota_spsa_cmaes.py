@@ -67,7 +67,7 @@ class TestHeaderSyncAndBlocks(unittest.TestCase):
         ew = parse_ew_from_header(V12_DEFAULT_HDR) if V12_DEFAULT_HDR.is_file() else None
         for bname in stages:
             blk = BLOCKS[bname]
-            self.assertGreaterEqual(len(blk), 7)
+            self.assertGreaterEqual(len(blk), 6)
             self.assertLessEqual(len(blk), 18)
             # Zero exact algebraic collinearity inside each stage
             self.assertFalse(
@@ -80,6 +80,7 @@ class TestHeaderSyncAndBlocks(unittest.TestCase):
             )
             self.assertNotIn("PASSED_DYNAMICS_MULT", blk)
             self.assertNotIn("KING_PROX_FRIENDLY_MULT", blk)
+            self.assertNotIn("KING_PROX_ENEMY_MULT", blk)
             for pname, (_fb, lo, hi, c, _r) in blk.items():
                 self.assertNotIn(pname, seen, f"Duplicate param {pname} across stages")
                 seen.add(pname)

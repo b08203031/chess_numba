@@ -628,46 +628,44 @@ BLOCK_V12_STAGE2_THREATS_MG_SCALES = _block_with_overrides(
 
 BLOCK_V12_STAGE3_THREATS_EG = _block_with_overrides(
     [
+        # 10,000-position val_pgn.npz equal-sensitivity calibration (~0.70 cp, 1.37x max/min).
+        # Dropped 3 ultra-rare/dead EG axes (NZ < 0.75%, RMS(+-1) < 0.055 cp):
+        # THREAT_BY_MINOR_Q_EG (0.60%), THREAT_BY_ROOK_R_EG (0.70%), THREAT_BY_ROOK_Q_EG (0.42%).
         "THREAT_SAFE_PAWN_EG",
         "THREAT_BY_MINOR_P_EG",
         "THREAT_BY_MINOR_N_EG",
         "THREAT_BY_MINOR_B_EG",
         "THREAT_BY_MINOR_R_EG",
-        "THREAT_BY_MINOR_Q_EG",
         "THREAT_BY_ROOK_P_EG",
         "THREAT_BY_ROOK_N_EG",
         "THREAT_BY_ROOK_B_EG",
-        "THREAT_BY_ROOK_R_EG",
-        "THREAT_BY_ROOK_Q_EG",
         "THREAT_BY_KING_EG",
         "THREAT_HANGING_EG",
         "THREAT_PAWN_PUSH_EG",
     ],
     overrides={
-        "THREAT_SAFE_PAWN_EG": (10, 110, 4),
+        "THREAT_SAFE_PAWN_EG": (10, 110, 8),
         "THREAT_BY_MINOR_P_EG": (0, 55, 2),
-        "THREAT_BY_MINOR_N_EG": (5, 85, 3),
-        "THREAT_BY_MINOR_B_EG": (5, 85, 3),
-        "THREAT_BY_MINOR_R_EG": (10, 110, 4),
-        "THREAT_BY_MINOR_Q_EG": (20, 150, 5),
-        "THREAT_BY_ROOK_P_EG": (0, 65, 3),
-        "THREAT_BY_ROOK_N_EG": (5, 85, 3),
-        "THREAT_BY_ROOK_B_EG": (5, 85, 3),
-        "THREAT_BY_ROOK_R_EG": (0, 70, 3),
-        "THREAT_BY_ROOK_Q_EG": (0, 85, 3),
+        "THREAT_BY_MINOR_N_EG": (5, 85, 4),
+        "THREAT_BY_MINOR_B_EG": (5, 85, 7),
+        "THREAT_BY_MINOR_R_EG": (10, 110, 8),
+        "THREAT_BY_ROOK_P_EG": (0, 65, 2),
+        "THREAT_BY_ROOK_N_EG": (5, 85, 5),
+        "THREAT_BY_ROOK_B_EG": (5, 85, 5),
         "THREAT_BY_KING_EG": (5, 90, 3),
-        "THREAT_HANGING_EG": (0, 70, 3),
+        "THREAT_HANGING_EG": (0, 70, 2),
         "THREAT_PAWN_PUSH_EG": (0, 60, 3),
     },
 )
 
 BLOCK_V12_STAGE4_PASSED_PATH = _block_with_overrides(
     [
+        # 10,000-position val_pgn.npz equal-sensitivity calibration (~1.4 cp, 2.15x max/min).
+        # Dropped multiplier bomb KING_PROX_ENEMY_MULT (NZ=38.8%, RMS(+-1)=5.51 cp!).
         "PASSED_PATH_SAFE_NONE_ATTACK",
         "PASSED_PATH_SAFE_EDGE_ATTACK",
         "PASSED_PATH_SAFE_BLOCK_ONLY",
         "PASSED_PATH_SUPPORT_BONUS",
-        "KING_PROX_ENEMY_MULT",
         "PASSED_FILE_BONUS_MG",
         "PASSED_FILE_BONUS_EG",
     ],
@@ -676,8 +674,7 @@ BLOCK_V12_STAGE4_PASSED_PATH = _block_with_overrides(
         "PASSED_PATH_SAFE_EDGE_ATTACK": (2, 18, 1),
         "PASSED_PATH_SAFE_BLOCK_ONLY": (0, 10, 1),
         "PASSED_PATH_SUPPORT_BONUS": (0, 10, 1),
-        "KING_PROX_ENEMY_MULT": (2, 18, 1),
-        "PASSED_FILE_BONUS_MG": (0, 35, 2),
+        "PASSED_FILE_BONUS_MG": (0, 35, 3),
         "PASSED_FILE_BONUS_EG": (0, 20, 1),
     },
 )
