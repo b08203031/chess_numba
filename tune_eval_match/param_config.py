@@ -587,6 +587,10 @@ BLOCK_V12_STAGE1_KING_DANGER_CORE = _block_with_overrides(
     },
 )
 
+# 10,000-position val_pgn.npz sensitivity-calibrated Stage 2 block (14 dims):
+# Dropped 4 ultra-rare/dead axes (THREAT_BY_ROOK_Q_MG 0.3%/0.11cp, THREAT_BY_KING_MG 1.1%/0.10cp,
+# THREAT_BY_MINOR_Q_MG 0.8%/0.24cp, THREAT_BY_MINOR_R_MG 1.1%/0.20cp) and equalized c_end to ~0.7cp
+# (reducing max/min RMS imbalance from 18.9x -> ~2.2x).
 BLOCK_V12_STAGE2_THREATS_MG_SCALES = _block_with_overrides(
     [
         "TEMPO_BONUS",
@@ -599,33 +603,25 @@ BLOCK_V12_STAGE2_THREATS_MG_SCALES = _block_with_overrides(
         "THREAT_SLIDER_ON_QUEEN_MG",
         "THREAT_BY_MINOR_N_MG",
         "THREAT_BY_MINOR_B_MG",
-        "THREAT_BY_MINOR_R_MG",
-        "THREAT_BY_MINOR_Q_MG",
         "THREAT_BY_ROOK_N_MG",
         "THREAT_BY_ROOK_B_MG",
-        "THREAT_BY_ROOK_Q_MG",
-        "THREAT_BY_KING_MG",
         "THREAT_HANGING_MG",
         "THREAT_PAWN_PUSH_MG",
     ],
     overrides={
-        "TEMPO_BONUS": (5, 45, 2),
-        "EG_SAFETY_SCALE": (40, 200, 6),
-        "SPACE_THRESHOLD": (2000, 12000, 400),
+        "TEMPO_BONUS": (5, 45, 1),
+        "EG_SAFETY_SCALE": (40, 200, 4),
+        "SPACE_THRESHOLD": (2000, 12000, 350),
         "SPACE_BONUS_DIVISOR": (5, 25, 1),
-        "IMBALANCE_SCALE_MG": (20, 120, 5),
-        "IMBALANCE_SCALE_EG": (30, 140, 5),
-        "THREAT_SAFE_PAWN_MG": (20, 140, 5),
+        "IMBALANCE_SCALE_MG": (20, 120, 7),
+        "IMBALANCE_SCALE_EG": (30, 140, 4),
+        "THREAT_SAFE_PAWN_MG": (20, 140, 8),
         "THREAT_SLIDER_ON_QUEEN_MG": (5, 75, 3),
-        "THREAT_BY_MINOR_N_MG": (5, 80, 3),
-        "THREAT_BY_MINOR_B_MG": (10, 100, 4),
-        "THREAT_BY_MINOR_R_MG": (10, 120, 4),
-        "THREAT_BY_MINOR_Q_MG": (10, 120, 4),
-        "THREAT_BY_ROOK_N_MG": (5, 80, 3),
-        "THREAT_BY_ROOK_B_MG": (5, 80, 3),
-        "THREAT_BY_ROOK_Q_MG": (10, 110, 4),
-        "THREAT_BY_KING_MG": (0, 60, 3),
-        "THREAT_HANGING_MG": (5, 80, 3),
+        "THREAT_BY_MINOR_N_MG": (5, 80, 4),
+        "THREAT_BY_MINOR_B_MG": (10, 100, 7),
+        "THREAT_BY_ROOK_N_MG": (5, 80, 8),
+        "THREAT_BY_ROOK_B_MG": (5, 80, 8),
+        "THREAT_HANGING_MG": (5, 80, 4),
         "THREAT_PAWN_PUSH_MG": (5, 60, 3),
     },
 )

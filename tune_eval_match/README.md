@@ -169,9 +169,9 @@ python -u tools/run_eval_param_match.py \
   4. **Robbins-Monro 校準 Adam-SPSA v2**（`lr=0.014`、`A_ratio=0.15`、平方可和衰減指數 `0.85*alpha≈0.512`、`beta1=0.85`、`beta2=0.997` + 跨軸 `0.5*mean(v_hat)` 下界護欄防貼牆放大）
   5. **零初始偏差 Polyak-Ruppert EMA**（`ema_decay=0.9995`，有效尾窗 ~2,000 對，以 $s_t/(1-\rho^t)$ 精確去偏並持久化 `ema_accum`）與 [`../tools/analyze_spsa_log.py`](../tools/analyze_spsa_log.py) / [`summarize_run.py`](summarize_run.py) 同步套用精確 AR(1) 長期變異數修正（$\frac{1+\beta_1}{1-\beta_1}$）
   6. **Colab Drive FUSE 安全落盤與精簡 JSONL**（`DurableJsonlWriter`：偵測 `/content/drive/` 自動本機 `/tmp` spool + `fsync` 原子同步，精簡重複欄位縮減 ~55% 日誌體積，防尾端截斷與半行壞檔）
-* **4 階段乾淨無共線、無炸彈 `HCE_v12` 專用區塊**（搭配新工作台 [`hce_v12_spsa_blocks_colab_runner.ipynb`](hce_v12_spsa_blocks_colab_runner.ipynb) 逐階段串接調優）：
-  1. `v12_stage1_king_danger_core`（**8 維**，精簡高 SNR 王安全核心：`ATTACK_WEIGHT_{N,B,R}`, `SAFE_CHECK_{Q,R}`, `UNSAFE_CHECK`, `OFFSET`, `OUT_MG_NUM`；建議 `100k nodes`, `12k` 對, `lr=0.011`, `A_ratio=0.15`；保留舊 16 維 `v12_stage1_king_danger` 供對照）
-  2. `v12_stage2_threats_mg_scales`（18 維，高頻中局威脅 + Tempo + Imbalance 尺度 + 單一空間尺度，凍結共線 `SPACE_SCALE_DIVISOR` 與 `IMBALANCE_DIVISOR`；建議 `80k nodes`, `16k` 對, `lr=0.012`）
+* **4 階段乾淨無共線、無炸彈 `HCE_v12` 專用區塊**（搭配本機／Colab 雙儲存工作台 [`hce_v12_spsa_blocks_runner.ipynb`](hce_v12_spsa_blocks_runner.ipynb) 逐階段串接調優）：
+  1. `v12_stage1_king_danger_core`（8 維，已於 `200k nodes` × `6,024` 對結案 `STOP_PLATEAU`：$\chi^2/\text{dof}=0.78, p=0.617, \text{H1/H2 } r=-0.579$，`v12_kb_lam80` 現有王安全係數已在平頂）
+  2. `v12_stage2_threats_mg_scales`（**14 維等靈敏度校準**，經 `val_pgn.npz` 10,000 盤實測剔除 4 顆極冷門死軸 `ROOK_Q_MG`/`KING_MG`/`MINOR_Q_MG`/`MINOR_R_MG`，將最大/最小 RMS 失衡由 `18.9×` 壓至 `~2.2×`、目標 `~0.7 cp`；建議 `100k nodes`, `14k` 對, `lr=0.011`, `A_ratio=0.15`）
   3. `v12_stage3_threats_eg`（14 維，高頻殘局威脅；建議 `80k nodes`, `14k` 對, `lr=0.012`）
   4. `v12_stage4_passed_path`（7 維，選配通路兵路徑微調，凍結乘數炸彈 `PASSED_DYNAMICS_MULT/OFFSET` 與 `KING_PROX_FRIENDLY_MULT`；建議 `80k nodes`, `10k` 對, `lr=0.011`）
 * **`v12_stage1_king_danger` 60k 首輪實測結案與 200k 1D 尺度探針（2026-12-31，不採用，維持乾淨 `v12_kb_lam80`）**：
