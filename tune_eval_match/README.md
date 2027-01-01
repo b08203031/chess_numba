@@ -170,7 +170,7 @@ python -u tools/run_eval_param_match.py \
   5. **零初始偏差 Polyak-Ruppert EMA**（`ema_decay=0.9995`，有效尾窗 ~2,000 對，以 $s_t/(1-\rho^t)$ 精確去偏並持久化 `ema_accum`）與 [`../tools/analyze_spsa_log.py`](../tools/analyze_spsa_log.py) / [`summarize_run.py`](summarize_run.py) 同步套用精確 AR(1) 長期變異數修正（$\frac{1+\beta_1}{1-\beta_1}$）
   6. **Colab Drive FUSE 安全落盤與精簡 JSONL**（`DurableJsonlWriter`：偵測 `/content/drive/` 自動本機 `/tmp` spool + `fsync` 原子同步，精簡重複欄位縮減 ~55% 日誌體積，防尾端截斷與半行壞檔）
 * **4 階段乾淨無共線、無炸彈 `HCE_v12` 專用區塊**（搭配本機／Colab 雙儲存工作台 [`hce_v12_spsa_blocks_runner.ipynb`](hce_v12_spsa_blocks_runner.ipynb) 逐階段串接調優）：
-  1. `v12_stage1_king_danger_core`（8 維，已於 `200k nodes` × `6,024` 對結案 `STOP_PLATEAU`：$\chi^2/\text{dof}=0.78, p=0.617, \text{H1/H2 } r=-0.579$，`v12_kb_lam80` 現有王安全係數已在平頂）
+  1. `v12_stage1_king_danger_core`（8 維，已於 `200k nodes` × `7,899` 對及 **2,320 局 @ 200k** 實戰驗收結案，維持 `v12_kb_lam80`：`Elo -3.00 ± 8.56`, `SPRT[0,+10] LLR=-4.194` H0❌，確認現有王安全係數位於平頂高原）
   2. `v12_stage2_threats_mg_scales`（**14 維等靈敏度校準**，經 `val_pgn.npz` 10,000 盤實測剔除 4 顆極冷門死軸 `ROOK_Q_MG`/`KING_MG`/`MINOR_Q_MG`/`MINOR_R_MG`，將最大/最小 RMS 失衡由 `18.9×` 壓至 `~2.2×`、目標 `~0.7 cp`；建議 `100k nodes`, `14k` 對, `lr=0.011`, `A_ratio=0.15`）
   3. `v12_stage3_threats_eg`（14 維，高頻殘局威脅；建議 `80k nodes`, `14k` 對, `lr=0.012`）
   4. `v12_stage4_passed_path`（7 維，選配通路兵路徑微調，凍結乘數炸彈 `PASSED_DYNAMICS_MULT/OFFSET` 與 `KING_PROX_FRIENDLY_MULT`；建議 `80k nodes`, `10k` 對, `lr=0.011`）
@@ -182,5 +182,11 @@ python -u tools/run_eval_param_match.py \
   * **200k 1D 王安全尺度探針（`KING_DANGER_OUT_MG_NUM` vs `141`, 各 100 局 @ 200k, `seed=20268881`）**：
     * `130` vs `141`（`-7.8%`）：`41.5 - 58.5`（`41.50%`）、**`-59.64 ± 42.78 Elo`**（**`LOS = 0.3%`**, `Penta=[3, 20, 19, 7, 1]`）—— **向下存在陡峭懸崖**。
     * `152` vs `141`（`+7.8%`）：`50.0 - 50.0`（`50.00%`）、**`0.00 ± 41.98 Elo`**（`LOS = 50.0%`, `Penta=[2, 10, 27, 8, 3]`）—— 向上平緩安全。
-    * **根因證實**：`60k` 淺搜 SPSA 系統性把 `OUT_MG_NUM` 往下推（`141 → 134`），正中 `200k` 深度下的非對稱向下懸崖；後續王安全改採 8 維 `v12_stage1_king_danger_core` 並拉高至 **`100k nodes`** 訓練。
+    * **根因證實**：`60k` 淺搜 SPSA 系統性把 `OUT_MG_NUM` 往下推（`141 → 134`），正中 `200k` 深度下的非對稱向下懸崖；後續王安全改採 8 維 `v12_stage1_king_danger_core` 並拉高訓練節點數。
   * **系統升級**：已收緊 `analyze_spsa_log.py` 的 `CONVERGED_SIGNAL` 多重檢定門檻（需 `FDR q<0.10` 或 `chi2/dof>=1.55 & r>=0.30` 或 `>=2` 軸顯著），升級去偏 EMA（`0.9995`）、`A_ratio=0.15`、FUSE 本機 spool `DurableJsonlWriter`，並修復 `summarize_run.py` 的 AR(1) `3.51×` `drift_z` 虛膨與 `t0` 回退錯位。
+* **`v12_stage1_king_danger_core` 8 維 200k 複驗結案（2027-01-01，不採用，正式封存 Stage 1 王安全純權重微調）**：
+  * **SPSA 訓練**（`spsa_v12_s1_kd_core8_n100k_adam`, `7,899 / 12,000` 對, `200k nodes`, `A_ratio=0.15`, `ema_decay=0.9995`）：Omnibus $\chi^2=8.20$（`dof=8, ratio=1.03, p=0.414`）、`FDR q<0.10 = 0/8`、`H1/H2 r=-0.299`（`sign_agree=4/8`）、`RW_budget_spent=83.0%`；僅 `KING_DANGER_UNSAFE_CHECK`（`80→88`, `z=+2.03`）與 `SAFE_CHECK_QUEEN`（`446→470`, `z=+1.60`）微幅正向漂移，其餘 6 軸近基準震盪。
+  * **200k nodes 獨立 UHO 驗收（`iter=7900` 官方 EMA 6 權重：`1=470, 2=461, 6=88, 11=-1, 54=52, 56=33` vs `v12_kb_lam80`，`data/uho_30k.epd`, `seed=20269991`, `TT=64MB`）**：
+    * 1,000 局中繼：`507.5 - 492.5`（`50.75%`）、`+5.21 ± 12.86 Elo`（`LOS=78.65%`）。
+    * **2,320 局（1,160 對，不重複開局）終止**：`1150.0 - 1170.0`（`49.57%`）、**`-3.00 ± 8.56 Elo`**（`LOS = 24.63%`）、`Penta=[40, 285, 520, 285, 30]`、`SPRT[0,+10] LLR=-4.194`（**H0❌ 拒絕**）、`SPRT[0,+5] LLR=-1.442`、`SPRT[-3,+3] LLR=-0.943`、`SPRT[-5,0] LLR=-0.130`。
+  * **結案結論**：經重新稽核 `match_worker.cpp`、`spsa_match.py` 與 `sota_spsa.py` 確認權重注入、換邊計分與梯度符號皆無 bug；三組 Stage 1 獨立驗收（`-3.13`, `-5.91`, `-3.00 Elo`）搭配 1D 懸崖/平頂探針與 $\chi^2/\text{dof}=1.03$ 一致證明：**NNUE D8 蒸餾出的 `v12_kb_lam80` 王安全權重本身已達平頂飽和**，在平頂上隨機遊走只會付出二階曲率懲罰（`-2~-4 Elo`）。正式封存 Stage 1 王安全權重微調，保留乾淨 `v12_kb_lam80` 並全面轉往 **Stage 2（14 維 Threats/Imbalance/Space/Tempo）** 與評估結構改良。
