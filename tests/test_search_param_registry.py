@@ -437,6 +437,32 @@ class TestSearchParamRegistry(unittest.TestCase):
         self.assertEqual(rfp.minimum, 70)
         self.assertEqual(rfp.step, 5)
 
+    def test_hce_v12_five_wave_profiles_are_disjoint_runtime_and_safe(self):
+        waves = (
+            ("fishtest_slim_pruning", 6),
+            ("hce_v12_eval_margins", 6),
+            ("fishtest_slim_lmr", 8),
+            ("history_runtime", 5),
+            ("see", 5),
+        )
+        self.assertEqual(
+            profile_names("hce_v12_eval_margins"),
+            profile_names("fishtest_nnue_margins"),
+        )
+        seen = set()
+        for prof, expected_len in waves:
+            names = profile_names(prof)
+            self.assertEqual(len(names), expected_len, prof)
+            self.assertEqual(seen & set(names), set(), f"overlap in {prof}")
+            seen.update(names)
+            for name in names:
+                spec = get_spec(name)
+                self.assertTrue(spec.is_runtime, name)
+                self.assertEqual(spec.kind, "continuous", name)
+                if spec.default != 0:
+                    self.assertLessEqual(spec.step / abs(spec.default), 0.105, name)
+        self.assertEqual(len(seen), 30)
+
     def test_analyze_spsa_log_uses_nnue_code_defaults(self):
         from tools.analyze_spsa_log import compute_deep_stats, load_and_clean_log
 

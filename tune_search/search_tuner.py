@@ -201,8 +201,8 @@ def _save_state(path: Path, optimizer, *, backend, profile, param_names, args, l
         "A": float(optimizer.A),
         "alpha": float(optimizer.alpha),
         "gamma": float(optimizer.gamma),
-        "scale_mode": str(getattr(optimizer, "scale_mode", args.scale_mode)),
-        "rounding_mode": str(getattr(optimizer, "rounding_mode", args.rounding)),
+        "scale_mode": str(getattr(optimizer, "scale_mode", getattr(args, "scale_mode", "integer"))),
+        "rounding_mode": str(getattr(optimizer, "rounding_mode", getattr(args, "rounding", "stochastic"))),
         # ``random`` drives both SPSA Bernoulli signs and opening selection.
         # Saving it prevents a resumed campaign from silently replaying a
         # different/randomly shifted sequence of perturbations.

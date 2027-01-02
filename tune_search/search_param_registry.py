@@ -126,8 +126,8 @@ _RUNTIME_SPECS = [
     _spec("RAZORING_COEFF", "RAZORING_COEFF", 200, 800, 25, "pruning", runtime_attr="TUNE_RAZOR_COEFF", spsa_r_end=0.8),
     _spec("FP_BASE", "FP_BASE", 100, 240, 6, "pruning", runtime_attr="TUNE_FP_BASE", spsa_r_end=0.8),
     _spec("FP_MULTIPLIER", "FP_MULTIPLIER", 60, 140, 4, "pruning", runtime_attr="TUNE_FP_MULT", spsa_r_end=0.8),
-    _spec("PRUNING_CAPTURE_SEE_MARGIN", "PRUNING_CAPTURE_SEE_MARGIN", -280, 0, 20, "pruning", runtime_attr="TUNE_SEE_CAP_MARGIN", spsa_r_end=0.6),
-    _spec("PRUNING_QUIET_SEE_MARGIN", "PRUNING_QUIET_SEE_MARGIN", -200, -5, 8, "pruning", runtime_attr="TUNE_SEE_QUIET_MARGIN", spsa_r_end=0.6),
+    _spec("PRUNING_CAPTURE_SEE_MARGIN", "PRUNING_CAPTURE_SEE_MARGIN", -280, 0, 6, "pruning", runtime_attr="TUNE_SEE_CAP_MARGIN", spsa_r_end=0.6),
+    _spec("PRUNING_QUIET_SEE_MARGIN", "PRUNING_QUIET_SEE_MARGIN", -200, -5, 3, "pruning", runtime_attr="TUNE_SEE_QUIET_MARGIN", spsa_r_end=0.6),
     _spec("LMR_BASE_OFFSET", "LMR_BASE_OFFSET", 250, 700, 20, "lmr", runtime_attr="TUNE_LMR_BASE_OFFSET", spsa_r_end=0.8),
     _spec("LMR_HISTORY_SCALE", "LMR_HISTORY_SCALE", 100, 320, 7, "lmr", runtime_attr="TUNE_LMR_HIST_SCALE", spsa_r_end=0.8),
     _spec("DELTA_PRUNING_MARGIN", "DELTA_PRUNING_MARGIN", 150, 700, 25, "qsearch", runtime_attr="TUNE_DELTA_MARGIN", spsa_r_end=0.8),
@@ -136,13 +136,13 @@ _RUNTIME_SPECS = [
     _spec("LMR_GOOD_CAPTURE_RELIEF", "LMR_GOOD_CAPTURE_RELIEF", 0, 1800, 64, "lmr", runtime_attr="TUNE_GOOD_CAP_RELIEF", spsa_r_end=0.8),
     _spec("LMP_SCALE_PERCENT", "LMP_SCALE_PERCENT", 70, 180, 5, "pruning", runtime_attr="TUNE_LMP_SCALE", spsa_r_end=0.6),
     _spec("LMR_KILLER_COUNTER_RELIEF", "LMR_KILLER_COUNTER_RELIEF", 0, 1800, 64, "lmr", runtime_attr="TUNE_KILLER_RELIEF", spsa_r_end=0.8),
-    _spec("QS_SEE_THRESHOLD", "QS_SEE_THRESHOLD", -220, 0, 10, "qsearch", runtime_attr="TUNE_QS_SEE", spsa_r_end=0.6),
+    _spec("QS_SEE_THRESHOLD", "QS_SEE_THRESHOLD", -220, 0, 6, "qsearch", runtime_attr="TUNE_QS_SEE", spsa_r_end=0.6),
     _spec("LMR_CUTNODE_BONUS", "LMR_CUTNODE_BONUS", 0, 3000, 60, "lmr", runtime_attr="TUNE_LMR_CUTNODE", spsa_r_end=0.8),
     _spec("LMR_NO_TTMOVE_BONUS", "LMR_NO_TTMOVE_BONUS", 0, 2500, 128, "lmr", runtime_attr="TUNE_LMR_NO_TTMOVE", spsa_r_end=0.8),
     _spec("LMR_TTCAPTURE_BONUS", "LMR_TTCAPTURE_BONUS", 0, 2500, 50, "lmr", runtime_attr="TUNE_LMR_TTCAP", spsa_r_end=0.8),
     _spec("LMR_MOVECOUNT_FACTOR", "LMR_MOVECOUNT_FACTOR", 0, 100, 3, "lmr", runtime_attr="TUNE_LMR_MC_FACTOR", spsa_r_end=0.8),
     _spec("LMR_TTMOVE_REDUCTION", "LMR_TTMOVE_REDUCTION", 0, 2500, 128, "lmr", runtime_attr="TUNE_LMR_TTMOVE_RED", spsa_r_end=0.8),
-    _spec("NMP_EVAL_MARGIN_DIV", "NMP_EVAL_MARGIN_DIV", 90, 450, 16, "nmp", runtime_attr="TUNE_NMP_EVAL_DIV", spsa_r_end=0.8),
+    _spec("NMP_EVAL_MARGIN_DIV", "NMP_EVAL_MARGIN_DIV", 90, 450, 10, "nmp", runtime_attr="TUNE_NMP_EVAL_DIV", spsa_r_end=0.8),
     _spec("SINGULAR_MARGIN_BASE", "SINGULAR_MARGIN_BASE", 20, 120, 4, "extensions", runtime_attr="TUNE_SINGULAR_MARGIN_BASE", spsa_r_end=0.8),
     _spec("SINGULAR_TTPV_BONUS", "SINGULAR_TTPV_BONUS", 0, 140, 4, "extensions", runtime_attr="TUNE_SINGULAR_TTPV_BONUS", spsa_r_end=0.8),
     _spec("PROBCUT_STYLE_MODE", "PROBCUT_STYLE_MODE", 0, 2, 1, "pruning", kind="discrete", runtime_attr="TUNE_PROBCUT_STYLE", spsa_r_end=0.4),
@@ -169,8 +169,8 @@ _RUNTIME_SPECS = [
     _spec("LMR_DIVISOR_DEPTH_STEP", "LMR_DIVISOR_DEPTH_STEP", 0, 256, 16, "lmr", runtime_attr="TUNE_LMR_DIV_STEP", spsa_r_end=0.8),
     _spec("HISTORY_QUIET_MALUS_SCALE_NUM", "HISTORY_QUIET_MALUS_SCALE_NUM", 768, 1280, 32, "history", runtime_attr="TUNE_HIST_MALUS_SCALE", spsa_r_end=0.8),
     # SEE-related runtime slots (slots 42-43; rescaled for MG_MATERIAL_VALUES SEE)
-    _spec("CHECK_SEE_THRESHOLD", "CHECK_SEE_THRESHOLD", -220, 0, 10, "ordering", runtime_attr="TUNE_CHECK_SEE_THR", spsa_r_end=0.6),
-    _spec("CAP_SEE_CAPTHIST_NUM", "CAP_SEE_CAPTHIST_NUM", 0, 96, 4, "pruning", runtime_attr="TUNE_CAP_SEE_HIST_NUM", spsa_r_end=0.6),
+    _spec("CHECK_SEE_THRESHOLD", "CHECK_SEE_THRESHOLD", -220, 0, 6, "ordering", runtime_attr="TUNE_CHECK_SEE_THR", spsa_r_end=0.6),
+    _spec("CAP_SEE_CAPTHIST_NUM", "CAP_SEE_CAPTHIST_NUM", 0, 96, 3, "pruning", runtime_attr="TUNE_CAP_SEE_HIST_NUM", spsa_r_end=0.6),
     # Slots 44-49 promoted for zero-recompile Fishtest SPSA
     _spec("RFP_MAX_DEPTH", "RFP_MAX_DEPTH", 3, 20, 1, "pruning", kind="discrete", runtime_attr="TUNE_RFP_MAX_DEPTH", spsa_r_end=0.4),
     _spec("RFP_NO_TT_PENALTY", "RFP_NO_TT_PENALTY", -40, 0, 2, "pruning", runtime_attr="TUNE_RFP_NO_TT_PENALTY", spsa_r_end=0.5),
@@ -263,6 +263,7 @@ PROFILE_NAMES = (
     "fishtest_slim_lmr",
     "fishtest_slim_pruning",
     "fishtest_nnue_margins",
+    "hce_v12_eval_margins",
     "see",
     "pruning",
     "nmp",
@@ -271,6 +272,7 @@ PROFILE_NAMES = (
     "lmr_compile",
     "qsearch",
     "history",
+    "history_runtime",
     "ordering",
     "safeguards",
     "aspiration",
@@ -453,8 +455,14 @@ def profile_names(profile: str = DEFAULT_PROFILE) -> Tuple[str, ...]:
         return FISHTEST_SLIM_LMR_PARAMS
     if key == "fishtest_slim_pruning":
         return FISHTEST_SLIM_PRUNING_PARAMS
-    if key == "fishtest_nnue_margins":
+    if key in ("fishtest_nnue_margins", "hce_v12_eval_margins"):
         return FISHTEST_NNUE_MARGINS_PARAMS
+    if key == "history_runtime":
+        return tuple(
+            spec.name
+            for spec in SEARCH_PARAM_SPECS
+            if spec.group == "history" and spec.is_runtime
+        )
     if key == "see":
         return (
             "PRUNING_CAPTURE_SEE_MARGIN",
