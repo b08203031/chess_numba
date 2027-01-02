@@ -69,6 +69,7 @@ python tools/run_sts.py --suite v6 --limit n50000 -c 4   # Strategic Test Suite 
 * **[Classical 搜尋單項實驗日誌](tournament_analysis/SEARCH_EXP_LOG.md)**（E1+ 連續 A/B 實驗流水紀錄）
 * **[2026-11-22 Classical 引擎深度審計報告](chess_engine/classical/CLASSICAL_ENGINE_AUDIT_20261122.md)**（31 項 BUG、11 項純 NPS 加速、死碼清單與 19 項 SF19/SF11 強化提案）與 **[Classical 除錯與優化實驗日誌](chess_engine/classical/CLASSICAL_OPTIMIZATION_EXP_LOG.md)**（Wave 2+ 修復與 NPS／SPRT 實測紀錄）
 * **[2026-12-13 Classical 搜尋反空洞化計畫](chess_engine/classical/SEARCH_ANTI_HOLLOWING_PLAN_20261213.md)**（外部 HCE 實戰暴露之虛深／時間早停診斷、7 大根因對標與 Wave 5-0+ 修復路線圖）
+* **[2027-01-02 C++ 搜尋引擎深度審計報告](cpp_engine/docs/SEARCH_AUDIT_20270102.md)**（23 項已驗證 Bug、`bk01` 4T SMP 漏殺根因、NNUE 2.1× 跨尺度錯配、ASan/UBSan/TSan 與 `-DPROFILE_HOTSPOTS` 實測、HCE/NNUE/共用核心改進與原創潔淨室 Wave 0–3 路線圖）
 
 ### 3. 已結案報告（歸檔，不進日常維護）
 * **[結案報告總覽](archive/closed_reports_2026/README.md)**：10 份已結案的搜尋／歷史啟發／NMP 階段計畫與戰役報告，每份附最終結論與現行取代文件（Phase 7/8、E47–E50、歷史啟發重構、搜尋審計與 07 月戰役等）。

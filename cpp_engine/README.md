@@ -81,6 +81,8 @@ cpp_engine/
 │   ├── profiler.h          # Opt-in RDTSC cycle profiler (-DPROFILE_HOTSPOTS; zero overhead otherwise)
 │   ├── tables_generated.h  # Auto-generated constants from chess_numba
 │   └── main.cpp            # UCI / perft / parity / eval / search-parity / bench / nnue-{eval,parity,bench} / match-worker driver
+├── docs/
+│   └── SEARCH_AUDIT_20270102.md # C++ search deep audit (23 verified bugs, HCE/NNUE/Core roadmap & clean-room policy)
 ├── tests/
 │   ├── reference_checksums.txt
 │   ├── eval_reference.txt
