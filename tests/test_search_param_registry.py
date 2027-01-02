@@ -440,15 +440,17 @@ class TestSearchParamRegistry(unittest.TestCase):
     def test_hce_v12_five_wave_profiles_are_disjoint_runtime_and_safe(self):
         waves = (
             ("fishtest_slim_pruning", 6),
-            ("hce_v12_eval_margins", 6),
+            ("hce_v12_eval_margins", 5),
             ("fishtest_slim_lmr", 8),
-            ("history_runtime", 5),
-            ("see", 5),
+            ("history_runtime", 4),
+            ("see_runtime", 4),
         )
-        self.assertEqual(
-            profile_names("hce_v12_eval_margins"),
-            profile_names("fishtest_nnue_margins"),
-        )
+        # 200k-node-calibrated clean waves drop weak/dead axes while keeping legacy profiles intact.
+        self.assertNotIn("NMP_EVAL_MARGIN_DIV", profile_names("hce_v12_eval_margins"))
+        self.assertNotIn("HISTORY_BONUS_CAP", profile_names("history_runtime"))
+        self.assertNotIn("CHECK_SEE_THRESHOLD", profile_names("see_runtime"))
+        self.assertEqual(len(profile_names("fishtest_nnue_margins")), 6)
+        self.assertEqual(len(profile_names("see")), 5)
         seen = set()
         for prof, expected_len in waves:
             names = profile_names(prof)
@@ -461,7 +463,7 @@ class TestSearchParamRegistry(unittest.TestCase):
                 self.assertEqual(spec.kind, "continuous", name)
                 if spec.default != 0:
                     self.assertLessEqual(spec.step / abs(spec.default), 0.105, name)
-        self.assertEqual(len(seen), 30)
+        self.assertEqual(len(seen), 27)
 
     def test_analyze_spsa_log_uses_nnue_code_defaults(self):
         from tools.analyze_spsa_log import compute_deep_stats, load_and_clean_log

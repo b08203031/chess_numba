@@ -143,18 +143,18 @@ python -u -m tune_search.search_tuner \
 
 ## 7. Classical HCE (`v12_kb_lam80`) 5-Wave 搜尋調參路線（2027-01-02）
 
-由於 `DEFAULT_SEARCH_TUNE_HCE[50]` 是在 `v12_kb_lam80`（4-Bucket KPST + NNUE D8 蒸餾，靜態評估 `+21+ Elo`）之前調優的，為避免 E155 耦合過剪並對齊 Stockfish Fishtest 方法論，新增 2 個純 runtime 分組別名與專用雙棲 Notebook：
+由於 `DEFAULT_SEARCH_TUNE_HCE[50]` 是在 `v12_kb_lam80`（4-Bucket KPST + NNUE D8 蒸餾，靜態評估 `+21+ Elo`）之前調優的，為避免 E155 耦合過剪並對齊 Stockfish Fishtest 方法論，已以 **`val_pgn.npz` 1,000 盤 × `200k nodes`**（基準 `mean_depth = 16.596`）實測校準全 30 個候選軸，並淨化為 **27 個全高響應軸**（命中率 `89.1%–100.0%`、`|ΔScore| = 6.93–8.25 cp`、最大/最小比 `1.19×`、`c_end / |default| ≤ 10%`）：
 
-* **新增 Profile**：
-  * `hce_v12_eval_margins`（6 軸，與 `fishtest_nnue_margins` 同軸，對應 HCE 靜態評估耦合邊界：`RAZORING_COEFF`, `DELTA_PRUNING_MARGIN`, `PROBCUT_MARGIN`, `NMP_EVAL_MARGIN_DIV`, `SINGULAR_MARGIN_BASE`, `RFP_SCORE_BETA_WEIGHT`）。
-  * `history_runtime`（5 軸純 runtime 歷史阻尼：`HISTORY_BONUS_SCALE`, `HISTORY_BONUS_CAP`, `HISTORY_MALUS_CAP`, `HISTORY_QUIET_MALUS_DECAY_NUM`, `HISTORY_QUIET_MALUS_SCALE_NUM`，剔除 11 個 compile-time 軸）。
-  * 同步收緊 `see` 5 軸與 `NMP_EVAL_MARGIN_DIV` 的 `c_end`（全 30 軸 `c_end / |default| <= 10%`），防範 SEE / NMP 非對稱有限差分斷崖。
-* **5-Wave 互不相交路線（共 30 個高槓桿 Runtime 軸）**：
-  1. **Wave 1** `fishtest_slim_pruning`（6 軸，`15,000` 對 = `30k` 盤）
-  2. **Wave 2** `hce_v12_eval_margins`（6 軸，`15,000` 對 = `30k` 盤）
-  3. **Wave 3** `fishtest_slim_lmr`（8 軸，`18,000` 對 = `36k` 盤）
-  4. **Wave 4** `history_runtime`（5 軸，`12,000` 對 = `24k` 盤）
-  5. **Wave 5** `see`（5 軸，`12,000` 對 = `24k` 盤）
+* **新增與淨化 Profile**：
+  * `hce_v12_eval_margins`（**5 軸**：`RAZORING_COEFF`, `DELTA_PRUNING_MARGIN`, `PROBCUT_MARGIN`, `SINGULAR_MARGIN_BASE`, `RFP_SCORE_BETA_WEIGHT`；剔除 200k 下僅 173/1000 命中、`1.18 cp` 之弱軸 `NMP_EVAL_MARGIN_DIV`）。
+  * `history_runtime`（**4 軸**：`HISTORY_BONUS_SCALE`, `HISTORY_MALUS_CAP`, `HISTORY_QUIET_MALUS_DECAY_NUM`, `HISTORY_QUIET_MALUS_SCALE_NUM`；剔除 compile-time 軸與需 `depth ≥ 15` 僅 279/1000 命中、`1.47 cp` 之弱軸 `HISTORY_BONUS_CAP`）。
+  * `see_runtime`（**4 軸**：`PRUNING_CAPTURE_SEE_MARGIN`, `PRUNING_QUIET_SEE_MARGIN`, `QS_SEE_THRESHOLD`, `CAP_SEE_CAPTHIST_NUM`；同步收緊 `c_end` 並剔除 0/1000 命中之完全死軸 `CHECK_SEE_THRESHOLD`，舊 `see` 5 軸仍保留相容）。
+* **5-Wave 互不相交淨化路線（共 27 個高響應 Runtime 軸）**：
+  1. **Wave 1** `fishtest_slim_pruning`（**6 軸**，`15,000` 對 = `30k` 盤）
+  2. **Wave 2** `hce_v12_eval_margins`（**5 軸**，`15,000` 對 = `30k` 盤）
+  3. **Wave 3** `fishtest_slim_lmr`（**8 軸**，`18,000` 對 = `36k` 盤）
+  4. **Wave 4** `history_runtime`（**4 軸**，`12,000` 對 = `24k` 盤）
+  5. **Wave 5** `see_runtime`（**4 軸**，`12,000` 對 = `24k` 盤）
 * **標準超參數**：`--spsa-algo classic`、`--scale-mode integer --rounding stochastic`、`--r-scale 0.25`（有效 `r_end ≈ 0.0020`）、`--spsa-a-ratio 0.10`、真實時控 `--nodes 0 --movetime-ms 250`（Colab 8 核約 `210k–260k nodes/步`，亦可切 `--nodes 250000`）。
 * **Colab + 本機雙棲執行檔**：[`hce_v12_search_spsa_colab_runner.ipynb`](hce_v12_search_spsa_colab_runner.ipynb)（本機 SSD 主寫入 + 每 `60s` 原子鏡像至 Google Drive / OneDrive、`make pgo-hce`、`tools/analyze_spsa_log.py` 9 圖表 + `h1h2_consistent_candidate.json` 匯出、`tools/tournament.py --param-mode search` `350ms`/`300k` 獨立驗收）。
 

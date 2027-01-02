@@ -265,6 +265,7 @@ PROFILE_NAMES = (
     "fishtest_nnue_margins",
     "hce_v12_eval_margins",
     "see",
+    "see_runtime",
     "pruning",
     "nmp",
     "lmr",
@@ -339,6 +340,32 @@ FISHTEST_NNUE_MARGINS_PARAMS = (
     "NMP_EVAL_MARGIN_DIV",
     "SINGULAR_MARGIN_BASE",
     "RFP_SCORE_BETA_WEIGHT",
+)
+
+# 200k-node-calibrated Classical HCE v12_kb_lam80 clean waves (1,000 val_pgn pos):
+# - HCE_V12_EVAL_MARGINS_PARAMS drops weak NMP_EVAL_MARGIN_DIV (173/1000 hit, 1.18 cp).
+# - HISTORY_RUNTIME_PARAMS drops weak HISTORY_BONUS_CAP (279/1000 hit, 1.47 cp, depth>=15).
+# - SEE_RUNTIME_PARAMS drops dead CHECK_SEE_THRESHOLD (0/1000 hit, quiet-SEE gap [-90,-78]).
+HCE_V12_EVAL_MARGINS_PARAMS = (
+    "RAZORING_COEFF",
+    "DELTA_PRUNING_MARGIN",
+    "PROBCUT_MARGIN",
+    "SINGULAR_MARGIN_BASE",
+    "RFP_SCORE_BETA_WEIGHT",
+)
+
+HISTORY_RUNTIME_PARAMS = (
+    "HISTORY_BONUS_SCALE",
+    "HISTORY_MALUS_CAP",
+    "HISTORY_QUIET_MALUS_DECAY_NUM",
+    "HISTORY_QUIET_MALUS_SCALE_NUM",
+)
+
+SEE_RUNTIME_PARAMS = (
+    "PRUNING_CAPTURE_SEE_MARGIN",
+    "PRUNING_QUIET_SEE_MARGIN",
+    "QS_SEE_THRESHOLD",
+    "CAP_SEE_CAPTHIST_NUM",
 )
 
 # Curated 14 high-SNR continuous runtime axes (LMR + core pruning + NMP base),
@@ -455,14 +482,14 @@ def profile_names(profile: str = DEFAULT_PROFILE) -> Tuple[str, ...]:
         return FISHTEST_SLIM_LMR_PARAMS
     if key == "fishtest_slim_pruning":
         return FISHTEST_SLIM_PRUNING_PARAMS
-    if key in ("fishtest_nnue_margins", "hce_v12_eval_margins"):
+    if key == "fishtest_nnue_margins":
         return FISHTEST_NNUE_MARGINS_PARAMS
+    if key == "hce_v12_eval_margins":
+        return HCE_V12_EVAL_MARGINS_PARAMS
     if key == "history_runtime":
-        return tuple(
-            spec.name
-            for spec in SEARCH_PARAM_SPECS
-            if spec.group == "history" and spec.is_runtime
-        )
+        return HISTORY_RUNTIME_PARAMS
+    if key == "see_runtime":
+        return SEE_RUNTIME_PARAMS
     if key == "see":
         return (
             "PRUNING_CAPTURE_SEE_MARGIN",
