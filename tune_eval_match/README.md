@@ -172,8 +172,9 @@ python -u tools/run_eval_param_match.py \
 * **4 階段乾淨無共線、無炸彈 `HCE_v12` 專用區塊**（搭配本機／Colab 雙儲存工作台 [`hce_v12_spsa_blocks_runner.ipynb`](hce_v12_spsa_blocks_runner.ipynb) 逐階段串接調優）：
   1. `v12_stage1_king_danger_core`（8 維，已於 `200k nodes` × `7,899` 對及 **2,320 局 @ 200k** 實戰驗收結案，維持 `v12_kb_lam80`：`Elo -3.00 ± 8.56`, `SPRT[0,+10] LLR=-4.194` H0❌，確認現有王安全係數位於平頂高原）
   2. `v12_stage2_threats_mg_scales`（**14 維等靈敏度校準**，經 `val_pgn.npz` 10,000 盤剔除 4 顆死軸；100k SPSA 實戰驗收：`iter=7327` 2,000 局 @ 200k **`+5.91 ± 9.60 Elo`** LOS `88.6%`，`iter=11225` 1,520 局 @ 300k **`-1.83 ± 10.53 Elo`** `SPRT[0,+10] LLR=-2.367`，維持 `v12_kb_lam80`）
-  3. `v12_stage3_threats_eg`（**11 維等靈敏度校準**，經 `val_pgn.npz` 10,000 盤剔除 3 顆極冷門死軸 `MINOR_Q_EG`/`ROOK_R_EG`/`ROOK_Q_EG`（NZ `<0.7%`），將最大/最小 RMS 失衡由 `~13×` 壓至 **`1.37×`**、對齊 `0.63–0.86 cp`；建議 `100k nodes`, `12k` 對, `lr=0.011`, `A_ratio=0.15`）
-  4. `v12_stage4_passed_path`（**6 維校準**，經 `val_pgn.npz` 10,000 盤**剔除 `5.51 cp/step` 乘數炸彈 `KING_PROX_ENEMY_MULT`**（NZ `38.8%`），並調升 `PASSED_FILE_BONUS_MG` `c_end: 2→3` 對齊 `~1.4 cp`（最大/最小 RMS 由 `5.86×` 壓至 `2.15×`）；建議 `100k nodes`, `10k` 對, `lr=0.008`, `A_ratio=0.15`）
+  3. `v12_stage3_threats_eg`（**11 維等靈敏度校準**，已於 `200k nodes` × `4,725` 對觸發 `WARN_WEAK_SIGNAL` 早停：$\chi^2/\text{dof}=0.85, p=0.588, \text{H1/H2 } r=-0.125$；僅前 2 軸 `THREAT_HANGING_EG`/`THREAT_BY_MINOR_B_EG` 前後半同向納入 Stage 5 複驗）
+  4. `v12_stage4_passed_path`（**6 維校準**，經 10,000 盤實測剔除 `5.51 cp/step` 乘數炸彈 `KING_PROX_ENEMY_MULT`，且 200k 單軸 1D 掃描 6/7/9/10 vs 8 各 120 局全敗 `-17 ~ -41 Elo`，確認基準 `8` 已在尖峰；本階段實測偏雜訊暫跳過）
+  5. `v12_s123_top7_polish`（**7 維 S1–S3 聯合獨立複驗塊 — 選項 A Stockfish 經典規格**，採「大探針 `c_end ≈ 1.35 cp`（10,000 盤 `val_pgn.npz` 實測 `1.02–1.38 cp`, `1.35×` max/min, 7 維總 RMS `3.45 cp`）＋低雜訊步長 `classic` `r_scale=1.5` (`r_end=0.003`, `A_ratio=0.10`, `RW1σ ≈ 0.41 c_end`)」，對比先前 `c=0.70 cp + Adam lr=0.011` 可將雜訊稅壓低 ~75% 並提升單局 SNR `+70%`；建議 `200k nodes`, `10k` 對, `seed=20270501`）
 * **`v12_stage1_king_danger` 60k 首輪實測結案與 200k 1D 尺度探針（2026-12-31，不採用，維持乾淨 `v12_kb_lam80`）**：
   * **SPSA 訓練**（`16,000` 對, `60k nodes`, `A_ratio=0.10`, `ema_decay=0.9997`）：`14,692` 對報告顯示 Omnibus $\chi^2=24.10$（`dof=16, ratio=1.51, p=0.0873`）、`FDR q<0.10 = 0/16`、`H1/H2 r=+0.300`（前 4 軸 `ATTACK_WEIGHT_B`, `OFFSET`, `UNSAFE_CHECK`, `OUT_MG_NUM` 全同向，後 7 軸純雜訊）。
   * **200k nodes 獨立 UHO 驗收（`data/uho_30k.epd`, `seed=20269991`, `TT=64MB`）**：

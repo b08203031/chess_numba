@@ -679,6 +679,31 @@ BLOCK_V12_STAGE4_PASSED_PATH = _block_with_overrides(
     },
 )
 
+BLOCK_V12_S123_TOP7_POLISH = _block_with_overrides(
+    [
+        # Independent replication polish block combining the top H1/H2-consistent axes
+        # across v12 Stage 1 (king danger), Stage 2 (MG threats), and Stage 3 (EG threats).
+        # Option A (Stockfish Fishtest regime: large c_end ~1.35 cp + low step r_end=0.003):
+        # 10,000-position val_pgn.npz RMS(+-c_end) = 1.022..1.378 cp (1.35x max/min, 7d RMS=3.45 cp).
+        "THREAT_BY_MINOR_B_MG",
+        "KING_DANGER_UNSAFE_CHECK",
+        "SAFE_CHECK_QUEEN",
+        "THREAT_HANGING_EG",
+        "THREAT_BY_MINOR_B_EG",
+        "THREAT_BY_ROOK_N_MG",
+        "THREAT_PAWN_PUSH_MG",
+    ],
+    overrides={
+        "THREAT_BY_MINOR_B_MG": (10, 110, 15),      # 1.375 cp
+        "KING_DANGER_UNSAFE_CHECK": (20, 225, 12),  # 1.319 cp (nonlinear kd^2)
+        "SAFE_CHECK_QUEEN": (150, 850, 28),         # 1.341 cp (nonlinear kd^2)
+        "THREAT_HANGING_EG": (0, 70, 3),            # 1.195 cp
+        "THREAT_BY_MINOR_B_EG": (0, 85, 14),        # 1.375 cp
+        "THREAT_BY_ROOK_N_MG": (0, 80, 14),         # 1.022 cp (clip-free below t0=22)
+        "THREAT_PAWN_PUSH_MG": (5, 65, 5),          # 1.378 cp
+    },
+)
+
 BLOCK_KING_DANGER_CORE = _block([
     "KING_ATTACK_WEIGHT_N",
     "KING_ATTACK_WEIGHT_B",
@@ -735,6 +760,7 @@ BLOCKS: Dict[str, Dict[str, ParamSpec]] = {
     "v12_stage2_threats_mg_scales": BLOCK_V12_STAGE2_THREATS_MG_SCALES,
     "v12_stage3_threats_eg": BLOCK_V12_STAGE3_THREATS_EG,
     "v12_stage4_passed_path": BLOCK_V12_STAGE4_PASSED_PATH,
+    "v12_s123_top7_polish": BLOCK_V12_S123_TOP7_POLISH,
     "king_danger_core": BLOCK_KING_DANGER_CORE,
     "dynamic_non_ks": BLOCK_DYNAMIC_NON_KS,
     "dynamic_all": BLOCK_DYNAMIC_ALL,
@@ -767,6 +793,7 @@ BLOCK_ORDER = (
     "v12_stage2_threats_mg_scales",
     "v12_stage3_threats_eg",
     "v12_stage4_passed_path",
+    "v12_s123_top7_polish",
     "king_danger_core",
     "dynamic_non_ks",
     "dynamic_all",

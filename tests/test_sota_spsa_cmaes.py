@@ -94,6 +94,20 @@ class TestHeaderSyncAndBlocks(unittest.TestCase):
         core8 = BLOCKS["v12_stage1_king_danger_core"]
         self.assertEqual(len(core8), 8)
         self.assertTrue(set(core8.keys()).issubset(set(BLOCKS["v12_stage1_king_danger"].keys())))
+        top7 = BLOCKS["v12_s123_top7_polish"]
+        self.assertEqual(len(top7), 7)
+        s123_union = (
+            set(BLOCKS["v12_stage1_king_danger_core"].keys())
+            | set(BLOCKS["v12_stage2_threats_mg_scales"].keys())
+            | set(BLOCKS["v12_stage3_threats_eg"].keys())
+        )
+        self.assertTrue(set(top7.keys()).issubset(s123_union))
+        for pname, (_fb, lo, hi, c, _r) in top7.items():
+            self.assertGreater(c, 0)
+            if ew is not None:
+                cur = ew[EVAL_PARAM_INDEX[pname]]
+                self.assertGreaterEqual(cur, lo, f"{pname}={cur} < lo={lo}")
+                self.assertLessEqual(cur, hi, f"{pname}={cur} > hi={hi}")
 
 
 class TestCalibratedAdamSPSA(unittest.TestCase):
